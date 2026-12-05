@@ -42,7 +42,7 @@ static inline __attribute__((always_inline)) int exec_seq(dec_t *s, uint32_t ll,
     return 0;
 }
 
-typedef struct { int valid, tlog; fd_t dt[1 << FSE_MAXLOG]; } dtab_t;
+typedef struct { int valid[NTAB], tlog[NTAB]; fd_t dt[NTAB][1 << FSE_MAXLOG]; } dtab_t;
 
 /* Backward bit reader over [base, base + ptr): the 64-bit window ends at byte ptr and `consumed` bits are used from its top.
  * Bits left = 8 * ptr - consumed. Near the start the window is clamped and consumed absorbs the offset. */
@@ -86,7 +86,7 @@ static int read_norm(br_t *b, uint16_t *norm, int alpha, int tlog) {
     return rem ? -1 : 0;
 }
 
-static int seqs_run(dec_t *s, dtab_t tabs[3], const uint8_t **pp, const uint8_t *end, unsigned mode, uint32_t nseq) {
+static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *end, unsigned mode, uint32_t nseq) {
     const uint8_t *p = *pp;
     if (mode == SM_RAW) {
         for (uint32_t i = 0; i < nseq; i++) {
@@ -97,25 +97,30 @@ static int seqs_run(dec_t *s, dtab_t tabs[3], const uint8_t **pp, const uint8_t 
         *pp = p;
         return 0;
     }
-    static const int alpha[3] = { HF_LL_ALPHA, HF_ML_ALPHA, HF_OF_ALPHA };
+    static const int alpha[3] = { HF_LL_ALPHA, HF_ML_ALPHA, OF_ALPHA };
     br_t hb;
     br_init(&hb, p, (size_t)(end - p));
-    unsigned kind[3];
-    for (int k = 0; k < 3; k++) kind[k] = hb_get(&hb, 2);
+    unsigned kind[NTAB];
+    int slog[3];
+    for (int t = 0; t < NTAB; t++) kind[t] = hb_get(&hb, 2);
     for (int k = 0; k < 3; k++) {
+        slog[k] = (int)hb_get(&hb, 4);
+        if (slog[k] > FSE_MAXLOG || (slog[k] && slog[k] < FSE_MINLOG)) return -1;
+    }
+    for (int t = 0; t < NTAB; t++) {
+        int k = t < 2 ? t : 2;
         uint16_t norm[FSE_MAXALPHA];
-        if (kind[k] == 0) {
-            int tlog = FSE_MINLOG + (int)hb_get(&hb, 3);
-            if (tlog > FSE_MAXLOG || read_norm(&hb, norm, alpha[k], tlog)) return -1;
-            fse_build_dt(norm, alpha[k], tlog, tabs[k].dt);
-            tabs[k].tlog = tlog; tabs[k].valid = 1;
-        } else if (kind[k] == 2) {
-            unsigned sym = hb_get(&hb, 6);
+        if (kind[t] == 0) {
+            if (!slog[k] || read_norm(&hb, norm, alpha[k], slog[k])) return -1;
+            fse_build_dt(norm, alpha[k], slog[k], k == 2, tabs->dt[t]);
+            tabs->tlog[t] = slog[k]; tabs->valid[t] = 1;
+        } else if (kind[t] == 2) {
+            unsigned sym = hb_get(&hb, 7);
             if ((int)sym >= alpha[k]) return -1;
-            memset(norm, 0, sizeof norm); norm[sym] = 1;
-            fse_build_dt(norm, alpha[k], 0, tabs[k].dt);
-            tabs[k].tlog = 0; tabs[k].valid = 1;
-        } else if (kind[k] != 1 || !tabs[k].valid) return -1;
+            memset(norm, 0, sizeof norm); norm[sym] = (uint16_t)(1u << slog[k]);
+            fse_build_dt(norm, alpha[k], slog[k], k == 2, tabs->dt[t]);
+            tabs->tlog[t] = slog[k]; tabs->valid[t] = 1;
+        } else if (kind[t] == 1 && (!tabs->valid[t] || tabs->tlog[t] != slog[k])) return -1;
     }
     if (br_overrun(&hb)) return -1;
     p += (((size_t)(hb.p - hb.start) * 8 + (size_t)hb.fake - (size_t)hb.nb) + 7) / 8;
@@ -125,13 +130,13 @@ static int seqs_run(dec_t *s, dtab_t tabs[3], const uint8_t **pp, const uint8_t 
     rb_t r;
     r.base = p; r.ptr = ssize;
     r.consumed = 8 * (int64_t)ssize - (8 * ((int64_t)ssize - 1) + (31 - __builtin_clz(p[ssize - 1])));
-    const fd_t *dl = tabs[0].dt, *dm = tabs[1].dt, *dof = tabs[2].dt;
+    const fd_t *dl = tabs->dt[0], *dm = tabs->dt[1], *dof = tabs->dt[2];
     rb_refill(&r);
-    uint32_t sl = rb_get(&r, (unsigned)tabs[0].tlog), sm = rb_get(&r, (unsigned)tabs[1].tlog), so = rb_get(&r, (unsigned)tabs[2].tlog);
+    uint32_t sl = rb_get(&r, (unsigned)slog[0]), sm = rb_get(&r, (unsigned)slog[1]), so = rb_get(&r, (unsigned)slog[2]);
     uint32_t i = 0;
     for (; i + 1 < nseq; i++) {
         rb_refill(&r);
-        fd_t el = dl[sl], em = dm[sm], eo = dof[so];
+        fd_t el = dl[sl], em = dm[sm], eo = dof[((size_t)of_ctx(em.vbase) << FSE_MAXLOG) + so];
         uint32_t ofv = eo.vbase + rb_get(&r, eo.xbits);
         uint32_t ml = em.vbase + rb_get(&r, em.xbits);
         rb_refill(&r);
@@ -143,7 +148,7 @@ static int seqs_run(dec_t *s, dtab_t tabs[3], const uint8_t **pp, const uint8_t 
     }
     {
         rb_refill(&r);
-        fd_t el = dl[sl], em = dm[sm], eo = dof[so];
+        fd_t el = dl[sl], em = dm[sm], eo = dof[((size_t)of_ctx(em.vbase) << FSE_MAXLOG) + so];
         uint32_t ofv = eo.vbase + rb_get(&r, eo.xbits);
         uint32_t ml = em.vbase + rb_get(&r, em.xbits);
         rb_refill(&r);
@@ -160,7 +165,7 @@ int hf_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n) {
     dec_t s = { out, out + out_n, out, NULL, NULL, { 1, 4, 8 } };
     int rc = -1;
     uint8_t *litbuf = (uint8_t *)malloc(HF_BLOCK + HF_SLACK);
-    dtab_t *tabs = (dtab_t *)calloc(3, sizeof *tabs);
+    dtab_t *tabs = (dtab_t *)calloc(1, sizeof *tabs);
     if (!litbuf || !tabs) { free(litbuf); free(tabs); return -1; }
     while (s.op < s.oend) {
         if (ip >= iend) goto done;

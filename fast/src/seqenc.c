@@ -23,10 +23,11 @@ static int fw_flush(fw_t *w) {
 }
 
 typedef struct { int valid, tlog; uint16_t norm[FSE_MAXALPHA]; } tab_t;
-static tab_t g_prev[3];
+static tab_t g_prev[NTAB];
 void seqs_reset(void) { memset(g_prev, 0, sizeof g_prev); }
 
-static const int g_alpha[3] = { HF_LL_ALPHA, HF_ML_ALPHA, HF_OF_ALPHA };
+static const int g_alpha[3] = { HF_LL_ALPHA, HF_ML_ALPHA, OF_ALPHA };
+static inline int tab_stream(int t) { return t < 2 ? t : 2; }
 
 /* Truncated binary code of v in [0, range). */
 static int put_tb(fw_t *w, uint32_t v, uint32_t range) {
@@ -57,7 +58,7 @@ static int write_norm(fw_t *w, const uint16_t *norm, int alpha, int tlog) {
 }
 
 static int normalize(const uint32_t *f, int alpha, uint32_t total, int tlog, uint16_t *norm) {
-    int64_t L = 1 << tlog, sum = 0;
+    int64_t L = (int64_t)1 << tlog, sum = 0;
     int used = 0;
     for (int s = 0; s < alpha; s++) {
         if (!f[s]) { norm[s] = 0; continue; }
@@ -71,9 +72,9 @@ static int normalize(const uint32_t *f, int alpha, uint32_t total, int tlog, uin
         double bv = 0;
         for (int s = 0; s < alpha; s++) {
             if (!f[s]) continue;
-            double n = norm[s], v;
-            if (sum > L) { if (norm[s] < 2) continue; v = -(double)f[s] * log2(n / (n - 1)); }
-            else v = (double)f[s] * log2((n + 1) / n);
+            double v;
+            if (sum > L) { if (norm[s] < 2) continue; v = -(double)f[s] / (norm[s] - 0.5); }
+            else v = (double)f[s] / (norm[s] + 0.5);
             if (best < 0 || v > bv) { best = s; bv = v; }
         }
         if (sum > L) { norm[best]--; sum--; } else { norm[best]++; sum++; }
@@ -87,36 +88,39 @@ static double data_bits(const uint32_t *f, int alpha, const uint16_t *norm, int 
     return bits;
 }
 
-/* Table kinds: 0 new, 1 reuse previous, 2 RLE. Fills cur and returns the kind (or -1 on allocation failure). */
-static int choose_table(const uint32_t *f, int alpha, uint32_t n, const tab_t *prev, tab_t *cur) {
+/* Table kinds: 0 new, 1 reuse previous, 2 RLE, 3 unused. */
+enum { TK_NEW, TK_REUSE, TK_RLE, TK_NONE };
+#define SYMBITS 7
+
+/* Best way to code table t at stream log tl; returns the cost in bits (1e30 if impossible) and fills kind and tab. */
+static double table_cost(const uint32_t *f, int alpha, uint32_t n, const tab_t *prev, int tl, int *kind, tab_t *tab) {
     int used = 0, only = 0;
     for (int s = 0; s < alpha; s++) if (f[s]) { used++; only = s; }
-    if (used == 1) {
-        if (prev->valid && !prev->tlog && prev->norm[only]) { *cur = *prev; return 1; }
-        memset(cur, 0, sizeof *cur); cur->valid = 1; cur->tlog = 0; cur->norm[only] = 1;
-        return 2;
-    }
+    if (!used) { *kind = TK_NONE; return 0; }
     double best = 1e30;
-    int kind = 0;
-    if (prev->valid) {
+    *kind = TK_NEW;
+    if (prev->valid && prev->tlog == tl) {
         int ok = 1;
         for (int s = 0; s < alpha; s++) if (f[s] && !prev->norm[s]) ok = 0;
-        if (ok) { best = data_bits(f, alpha, prev->norm, prev->tlog); kind = 1; *cur = *prev; }
+        if (ok) { best = data_bits(f, alpha, prev->norm, tl); *kind = TK_REUSE; *tab = *prev; }
     }
-    for (int tl = FSE_MINLOG; tl <= FSE_MAXLOG; tl++) {
-        tab_t t;
-        memset(&t, 0, sizeof t);
-        if (normalize(f, alpha, n, tl, t.norm)) continue;
-        t.valid = 1; t.tlog = tl;
-        buf_t tmp = { 0, 0, 0 };
-        fw_t w = { 0, 0, &tmp, 0 };
-        int rc = fw_put(&w, (uint32_t)(tl - FSE_MINLOG), 3) || write_norm(&w, t.norm, alpha, tl);
-        free(tmp.p);
-        if (rc) return -1;
-        double c = (double)w.nbits + data_bits(f, alpha, t.norm, tl);
-        if (c < best) { best = c; kind = 0; *cur = t; }
+    if (used == 1) {
+        if (SYMBITS < best) { best = SYMBITS; *kind = TK_RLE; memset(tab, 0, sizeof *tab); tab->valid = 1; tab->tlog = tl; tab->norm[only] = (uint16_t)(1u << tl); }
+        return best;
     }
-    return kind;
+    if (tl == 0) return 1e30;
+    tab_t t;
+    memset(&t, 0, sizeof t);
+    if (normalize(f, alpha, n, tl, t.norm)) return best;
+    t.valid = 1; t.tlog = tl;
+    buf_t tmp = { 0, 0, 0 };
+    fw_t w = { 0, 0, &tmp, 0 };
+    int rc = write_norm(&w, t.norm, alpha, tl);
+    free(tmp.p);
+    if (rc) return 1e30;
+    double c = (double)w.nbits + data_bits(f, alpha, t.norm, tl);
+    if (c < best) { best = c; *kind = TK_NEW; *tab = t; }
+    return best;
 }
 
 static inline uint32_t enc_state(const fct_t *ct, uint32_t x, uint32_t s, uint32_t *nbo) {
@@ -126,45 +130,77 @@ static inline uint32_t enc_state(const fct_t *ct, uint32_t x, uint32_t s, uint32
 }
 
 int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode) {
-    uint32_t freq[3][FSE_MAXALPHA] = { { 0 } };
-    for (uint32_t i = 0; i < n; i++) { freq[0][vcode(s[i].ll)]++; freq[1][vcode(s[i].ml)]++; freq[2][vcode(s[i].ofv)]++; }
-    tab_t cur[3];
-    int kind[3];
+    static uint32_t freq[NTAB][FSE_MAXALPHA];
+    memset(freq, 0, sizeof freq);
+    uint32_t ntot[NTAB] = { 0 };
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t mc = vcode(s[i].ml), oc = 2u + of_ctx(vcode_base(mc));
+        freq[0][vcode(s[i].ll)]++; freq[1][mc]++; freq[oc][of_code(s[i].ofv)]++;
+        ntot[0]++; ntot[1]++; ntot[oc]++;
+    }
+    tab_t cur[NTAB];
+    int kind[NTAB], slog[3];
     for (int k = 0; k < 3; k++) {
-        kind[k] = choose_table(freq[k], g_alpha[k], n, &g_prev[k], &cur[k]);
-        if (kind[k] < 0) return -1;
+        int t0 = k < 2 ? k : 2, t1 = k < 2 ? k + 1 : NTAB;
+        uint32_t tot = 0;
+        for (int t = t0; t < t1; t++) tot += ntot[t];
+        int c0 = 0;
+        while ((2u << c0) <= tot && c0 < 30) c0++; /* floor(log2 tot) */
+        c0 = c0 - 1 < FSE_MINLOG ? FSE_MINLOG : c0 - 1 > FSE_MAXLOG ? FSE_MAXLOG : c0 - 1;
+        int cand[6], nc = 0;
+        cand[nc++] = 0; cand[nc++] = c0;
+        if (c0 > FSE_MINLOG) cand[nc++] = c0 - 1;
+        if (c0 < FSE_MAXLOG) cand[nc++] = c0 + 1;
+        if (g_prev[t0].valid) { int p = g_prev[t0].tlog; int dup = 0; for (int j = 0; j < nc; j++) if (cand[j] == p) dup = 1; if (!dup) cand[nc++] = p; }
+        double bestc = 1e30;
+        slog[k] = -1;
+        for (int j = 0; j < nc; j++) {
+            int tl = cand[j];
+            double c = tl;
+            int kd[NTAB];
+            tab_t tb[NTAB];
+            for (int t = t0; t < t1 && c < 1e29; t++) c += table_cost(freq[t], g_alpha[k], ntot[t], &g_prev[t], tl, &kd[t], &tb[t]);
+            if (c < bestc) { bestc = c; slog[k] = tl; for (int t = t0; t < t1; t++) { kind[t] = kd[t]; cur[t] = tb[t]; } }
+        }
+        if (slog[k] < 0) return -1;
     }
     buf_t hdr = { 0, 0, 0 }, str = { 0, 0, 0 }, raw = { 0, 0, 0 };
-    fct_t *ct = (fct_t *)malloc(3 * sizeof *ct);
+    fct_t *ct = (fct_t *)malloc(NTAB * sizeof *ct);
     int rc = ct ? 0 : -1;
     fw_t hw = { 0, 0, &hdr, 0 };
-    for (int k = 0; k < 3 && !rc; k++) rc = fw_put(&hw, (uint32_t)kind[k], 2);
-    for (int k = 0; k < 3 && !rc; k++) {
-        if (kind[k] == 0) rc = fw_put(&hw, (uint32_t)(cur[k].tlog - FSE_MINLOG), 3) || write_norm(&hw, cur[k].norm, g_alpha[k], cur[k].tlog);
-        else if (kind[k] == 2) { int sym = 0; while (!cur[k].norm[sym]) sym++; rc = fw_put(&hw, (uint32_t)sym, 6); }
-        if (!rc && cur[k].tlog) fse_build_ct(cur[k].norm, g_alpha[k], cur[k].tlog, &ct[k]);
+    for (int t = 0; t < NTAB && !rc; t++) rc = fw_put(&hw, (uint32_t)kind[t], 2);
+    for (int k = 0; k < 3 && !rc; k++) rc = fw_put(&hw, (uint32_t)slog[k], 4);
+    for (int t = 0; t < NTAB && !rc; t++) {
+        int k = tab_stream(t);
+        if (kind[t] == TK_NEW) rc = write_norm(&hw, cur[t].norm, g_alpha[k], slog[k]);
+        else if (kind[t] == TK_RLE) { int sym = 0; while (!cur[t].norm[sym]) sym++; rc = fw_put(&hw, (uint32_t)sym, SYMBITS); }
+        if (!rc && kind[t] != TK_NONE && slog[k]) fse_build_ct(cur[t].norm, g_alpha[k], slog[k], &ct[t]);
     }
     if (!rc) rc = fw_flush(&hw);
     fw_t w = { 0, 0, &str, 0 };
     uint32_t x[3] = { 0, 0, 0 };
     for (uint32_t i = n; i-- > 0 && !rc;) {
-        const uint32_t f[3] = { s[i].ll, s[i].ml, s[i].ofv };
-        uint32_t c[3] = { vcode(f[0]), vcode(f[1]), vcode(f[2]) };
+        uint32_t cl = vcode(s[i].ll), cm = vcode(s[i].ml), co = of_code(s[i].ofv);
+        const uint32_t c[3] = { cl, cm, co };
+        const int tix[3] = { 0, 1, 2 + (int)of_ctx(vcode_base(cm)) };
         for (int k = 2; k >= 0 && !rc; k--) {
-            if (!cur[k].tlog) continue;
+            if (!slog[k]) continue;
+            const fct_t *tc = &ct[tix[k]];
             if (i == n - 1) { /* initial state for the last symbol */
-                uint32_t nb = (uint32_t)(ct[k].dnb[c[k]] + (1 << 15)) >> 16;
-                uint32_t value = (nb << 16) - (uint32_t)ct[k].dnb[c[k]];
-                x[k] = ct[k].st[(int32_t)(value >> nb) + ct[k].dfs[c[k]]];
+                uint32_t nb = (uint32_t)(tc->dnb[c[k]] + (1 << 15)) >> 16;
+                uint32_t value = (nb << 16) - (uint32_t)tc->dnb[c[k]];
+                x[k] = tc->st[(int32_t)(value >> nb) + tc->dfs[c[k]]];
             } else {
-                uint32_t nb, ns = enc_state(&ct[k], x[k], c[k], &nb);
+                uint32_t nb, ns = enc_state(tc, x[k], c[k], &nb);
                 rc = fw_put(&w, x[k] & ((1u << nb) - 1), (int)nb);
                 x[k] = ns;
             }
         }
-        for (int k = 0; k < 3 && !rc; k++) rc = fw_put(&w, f[k] - vcode_base(c[k]), (int)vcode_xbits(c[k]));
+        if (!rc) rc = fw_put(&w, s[i].ll - vcode_base(cl), (int)vcode_xbits(cl));
+        if (!rc) rc = fw_put(&w, s[i].ml - vcode_base(cm), (int)vcode_xbits(cm));
+        if (!rc) rc = fw_put(&w, s[i].ofv - of_base(co), (int)of_xbits(co));
     }
-    for (int k = 2; k >= 0 && !rc; k--) if (cur[k].tlog) rc = fw_put(&w, x[k] - (1u << cur[k].tlog), cur[k].tlog);
+    for (int k = 2; k >= 0 && !rc; k--) if (slog[k]) rc = fw_put(&w, x[k] - (1u << slog[k]), slog[k]);
     if (!rc) rc = fw_put(&w, 1, 1);
     if (!rc) rc = fw_flush(&w);
     if (rc) { free(hdr.p); free(str.p); free(ct); return -1; }
@@ -180,7 +216,7 @@ int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode) {
         rc = buf_put(out, hdr.p, hdr.n);
         if (!rc) rc = buf_varint(out, (uint32_t)str.n);
         if (!rc) rc = buf_put(out, str.p, str.n);
-        if (!rc) for (int k = 0; k < 3; k++) g_prev[k] = cur[k];
+        if (!rc) for (int t = 0; t < NTAB; t++) if (kind[t] != TK_NONE) g_prev[t] = cur[t];
     }
     free(hdr.p); free(str.p); free(raw.p); free(ct);
     return rc ? -1 : 0;
