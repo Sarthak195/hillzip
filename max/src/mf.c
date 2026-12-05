@@ -105,7 +105,11 @@ static inline void lane_init(mf *m, lane *L, size_t pos, uint32_t v, uint32_t i3
 
 /* One tree node of the walk. Clears L->active when the walk ends (and finishes the match list). */
 static inline void lane_step(const mf *m, lane *L) {
-    const size_t pos = L->pos, wsize = m->wsize;
+    /* Candidates older than wsize - MF_BATCH are dropped. A lane that inserts pos + j overwrites the child slot of
+     * pos + j - wsize; an earlier lane of the same batch (distance <= MF_BATCH - 1 less) must not be able to reach that
+     * node, or the lockstep walk would differ from the one-by-one walk. With this margin the batches stay exact
+     * after the window has wrapped, so no batch has to fall back to a single lane. */
+    const size_t pos = L->pos, wsize = m->wsize - MF_BATCH;
     const uint8_t *cur = L->cur, *buf = m->buf;
     const uint32_t cand = L->cand, limit = L->limit;
     if (cand == NIL || pos - cand >= wsize || L->depth-- <= 0) {
@@ -196,7 +200,6 @@ static void bt_batch(mf *m, size_t pos, unsigned nb, const uint32_t *vs, const u
  * with distinct hash groups: positions in one group share a tree, so their walks depend on each other). Fills the per-lane hashes. */
 static inline unsigned batch_prepare(const mf *m, size_t pos, unsigned want, uint32_t *vs, uint32_t *i3s, uint32_t *i4s) {
     unsigned nb = 0;
-    if (pos + want > m->wsize) want = 1; /* a slot of the cyclic child array would be reused within the batch */
     while (nb < want && pos + nb + 4 <= m->n) {
         uint32_t v;
         memcpy(&v, m->buf + pos + nb, 4);
