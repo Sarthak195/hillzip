@@ -1,8 +1,9 @@
-/* main.c: CLI ("hz c" / "hz d", stdin to stdout), stream header (magic "HZ", version, u64 size) and I/O. */
+/* main.c: CLI ("hz c" / "hz d", stdin to stdout), stream header (magic "HZ", version, u64 size, u32 CRC32C) and I/O. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "hz.h"
+#include "crc.h"
 
 static int read_all(FILE *f, uint8_t **buf, size_t *len) {
     size_t cap = (size_t)1 << 20, n = 0;
@@ -38,6 +39,8 @@ static int do_compress(void) {
     if (lz_compress(in, n, &p, &body, &bn) < 0) { fprintf(stderr, "hz: out of memory\n"); return 1; }
     uint8_t hdr[HZ_HEADER_SIZE] = { HZ_MAGIC0, HZ_MAGIC1, HZ_VERSION };
     for (int i = 0; i < 8; i++) hdr[3 + i] = (uint8_t)((uint64_t)n >> (8 * i));
+    uint32_t crc = hz_crc32c(in, n);
+    for (int i = 0; i < 4; i++) hdr[11 + i] = (uint8_t)(crc >> (8 * i));
     if (write_all(hdr, sizeof hdr) < 0 || write_all(body, bn) < 0 || fflush(stdout) != 0) {
         fprintf(stderr, "hz: write error\n"); return 1;
     }
@@ -52,11 +55,15 @@ static int do_decompress(void) {
         fprintf(stderr, "hz: not a hz stream (bad magic or truncated header)\n"); return 1;
     }
     if (in[2] != HZ_VERSION) { fprintf(stderr, "hz: unsupported version %u\n", in[2]); return 1; }
+    uint32_t want = 0;
+    for (int i = 0; i < 4; i++) want |= (uint32_t)in[11 + i] << (8 * i);
     uint64_t size = 0;
     for (int i = 0; i < 8; i++) size |= (uint64_t)in[3 + i] << (8 * i);
     if (size > (uint64_t)SIZE_MAX / 2) { fprintf(stderr, "hz: declared size too large\n"); return 1; }
     if (size == 0) {
         if (n != HZ_HEADER_SIZE) { fprintf(stderr, "hz: trailing data after empty stream\n"); return 1; }
+        if (want != hz_crc32c(NULL, 0)) { fprintf(stderr, "hz: checksum mismatch
+"); return 1; }
         free(in);
         return fflush(stdout) != 0;
     }
@@ -66,6 +73,8 @@ static int do_decompress(void) {
     if (lz_decompress(in + HZ_HEADER_SIZE, n - HZ_HEADER_SIZE, out, (size_t)size, &p) < 0) {
         fprintf(stderr, "hz: corrupt or truncated stream\n"); return 1;
     }
+    if (hz_crc32c(out, (size_t)size) != want) { fprintf(stderr, "hz: checksum mismatch (data corrupt)
+"); return 1; }
     if (write_all(out, (size_t)size) < 0 || fflush(stdout) != 0) { fprintf(stderr, "hz: write error\n"); return 1; }
     free(out); free(in);
     return 0;
