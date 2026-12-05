@@ -19,34 +19,52 @@ static const unsigned char FLT_STRIDE[] = { 1, 2, 3, 4, 6, 8 };
 #define FLT_NSTRIDE ((int)sizeof FLT_STRIDE)
 
 /* ---- x86 BCJ ----
- * CALL/JMP (E8/E9 rel32); conditional jumps (0F 8x) were tried and are worse as absolute. When the top byte of the 32-bit displacement is 00 or FF,
- * the displacement becomes an absolute address (low 25 bits, sign kept in the top byte).
- * A skipped opcode looked at a byte that a later conversion could rewrite between encoder and decoder,
- * so a conversion within 3 bytes after a visited opcode is blocked (both sides see the same opcodes).
+ * CALL/JMP (E8/E9 rel32): when the top byte of the 32-bit displacement is 00 or FF, the displacement
+ * becomes an absolute address (low 25 bits, sign kept in the top byte). Conditional jumps (0F 8x) were
+ * tried and are worse as absolute addresses.
+ * A visited E8/E9 that was not converted looked at the byte 4 positions on. A later conversion within
+ * 3 bytes rewrites that byte, and the decoder must still see the opcode as unconverted. So when such
+ * opcodes precede a conversion, the address is walked through the (permutation) conversion again until
+ * the bytes they inspect are neither 00 nor FF; the decoder walks back the same way.
  * mode 0: statistics only (p is not modified), 1: encode, 2: decode. */
+#define BCJ_M25 0x1FFFFFFu
+static inline uint32_t bcj_sext(uint32_t x25) { return (x25 ^ 0x1000000u) - 0x1000000u; }
+
 static int bcj_scan(uint8_t *p, size_t n, uint32_t base, int mode, uint8_t *tab, unsigned *stat) {
     unsigned c = 0, r_rel = 0, r_abs = 0;
-    ptrdiff_t last = -10;
+    unsigned pm = 0; /* bit k: position i-1-k was a visited, unconverted opcode */
     if (mode == 0) memset(tab, 0, 2 * 65536);
     for (size_t i = 0; i + 5 <= n;) {
-        size_t f = (p[i] & 0xFE) == 0xE8 ? i + 1 : 0; /* offset of the 32-bit field */
-        if (f && (ptrdiff_t)i - last > 3 && (p[f + 3] == 0 || p[f + 3] == 0xFF)) {
-            uint32_t v = (uint32_t)p[f] | (uint32_t)p[f + 1] << 8 | (uint32_t)p[f + 2] << 16 | (uint32_t)p[f + 3] << 24;
-            uint32_t off = base + (uint32_t)f + 4;
-            if (mode == 0) {
-                uint32_t rel = v & 0xFFFFFF, ab = (rel + off) & 0xFFFFFF;
-                uint32_t h1 = (rel * 2654435761u) >> 16, h2 = (ab * 2654435761u) >> 16;
-                c++; r_rel += tab[h1]; tab[h1] = 1; r_abs += tab[65536 + h2]; tab[65536 + h2] = 1;
-            } else {
-                v = mode == 1 ? v + off : v - off;
-                p[f] = (uint8_t)v; p[f + 1] = (uint8_t)(v >> 8); p[f + 2] = (uint8_t)(v >> 16);
-                p[f + 3] = (uint8_t)(0 - ((v >> 24) & 1));
+        if ((p[i] & 0xFE) == 0xE8) {
+            if (p[i + 4] == 0 || p[i + 4] == 0xFF) {
+                uint32_t v = (uint32_t)p[i + 1] | (uint32_t)p[i + 2] << 8 | (uint32_t)p[i + 3] << 16 | (uint32_t)p[i + 4] << 24;
+                uint32_t off = base + (uint32_t)i + 5;
+                if (mode == 0) {
+                    uint32_t rel = v & 0xFFFFFF, ab = (rel + off) & 0xFFFFFF;
+                    uint32_t h1 = (rel * 2654435761u) >> 16, h2 = (ab * 2654435761u) >> 16;
+                    c++; r_rel += tab[h1]; tab[h1] = 1; r_abs += tab[65536 + h2]; tab[65536 + h2] = 1;
+                } else {
+                    uint32_t x = v & BCJ_M25;
+                    for (;;) {
+                        x = (mode == 1 ? x + off : x - off) & BCJ_M25;
+                        uint32_t s = bcj_sext(x);
+                        int bad = 0;
+                        for (unsigned k = 0; k < 3; k++) {
+                            unsigned b = (s >> (8 * (2 - k))) & 0xFF;
+                            if ((pm >> k & 1) && (b == 0 || b == 0xFF)) bad = 1;
+                        }
+                        if (!bad) break;
+                    }
+                    uint32_t s = bcj_sext(x);
+                    p[i + 1] = (uint8_t)s; p[i + 2] = (uint8_t)(s >> 8); p[i + 3] = (uint8_t)(s >> 16);
+                    p[i + 4] = (uint8_t)(0 - ((s >> 24) & 1));
+                }
+                i += 5; pm = 0;
+                continue;
             }
-            i = f + 4;
-        } else {
-            if (f) last = (ptrdiff_t)i;
-            i++;
-        }
+            pm = ((pm << 1) | 1) & 7;
+        } else pm = (pm << 1) & 7;
+        i++;
     }
     /* BCJ pays when targets repeat noticeably more often as absolute addresses than as displacements */
     if (stat) *stat = r_abs >= r_rel + 32 + c / 8;
@@ -197,9 +215,9 @@ static void apply_inv(uint8_t *p, size_t L, unsigned mode, unsigned arg, uint32_
 }
 
 /* quick LZ size of the block after a candidate filter */
-static size_t trial_with(const uint8_t *p, size_t L, unsigned mode, unsigned arg, uint8_t *smp, uint8_t *tmp) {
+static size_t trial_with(const uint8_t *p, size_t L, unsigned mode, unsigned arg, uint32_t base, uint8_t *smp, uint8_t *tmp) {
     memcpy(smp, p, L);
-    apply_fwd(smp, L, mode, arg, 0, tmp);
+    apply_fwd(smp, L, mode, arg, base, tmp);
     return trial_size(smp, L);
 }
 
@@ -218,6 +236,8 @@ int filter_encode(uint8_t *buf, size_t n, uint8_t **side, size_t *side_n) {
     if (!modes || !args || !tmp || !cnt || !tab || !smp || !wbuf) goto done;
     int hk = -1, hage = 0;           /* stride that last won/lost a trial, and how many blocks reused it */
     unsigned hmode = FM_NONE, harg = 0;
+    int bage = -1, bok = 0;          /* blocks since the last BCJ trial (-1: none in progress) and its verdict */
+    size_t budget = n / 4 + ((size_t)1 << 20); /* bytes the trials may compress: bounds the encoder slowdown */
     for (size_t b = 0; b < nb; b++) {
         uint8_t *p = buf + b * FLT_BLK;
         size_t L = n - b * FLT_BLK < FLT_BLK ? n - b * FLT_BLK : FLT_BLK;
@@ -226,11 +246,24 @@ int filter_encode(uint8_t *buf, size_t n, uint8_t **side, size_t *side_n) {
         unsigned pay = 0;
         bcj_scan(p, L, base, 0, tab, &pay);
         if (pay) {
-            bcj_scan(p, L, base, 1, NULL, NULL);
-            modes[b] = FM_BCJ; any = 1;
-            hk = -1;
-            continue;
-        }
+            /* the repeat statistic nominates x86 code; a trial confirms it at the start of a run of blocks */
+            if (bage >= 16 || bage < 0) {
+                bage = 0; bok = 0;
+                if (budget >= 2 * L) {
+                    budget -= 2 * L;
+                    size_t raw = trial_with(p, L, FM_NONE, 0, base, smp, tmp);
+                    size_t bj = trial_with(p, L, FM_BCJ, 0, base, smp, tmp);
+                    bok = raw != (size_t)-1 && bj != (size_t)-1 && (double)bj < 0.99 * (double)raw;
+                } else bage = -1;
+            } else bage++;
+            if (bok) {
+                bcj_scan(p, L, base, 1, NULL, NULL);
+                modes[b] = FM_BCJ; any = 1;
+                hk = -1;
+                continue;
+            }
+        } else bage = -1;
+
         size_t S = L < FLT_SAMPLE ? L : FLT_SAMPLE;
         const uint8_t *sp = p + (L - S) / 2;
         double h1 = h1_raw(sp, S, cnt), best = 1e9; int bk = -1;
@@ -242,7 +275,6 @@ int filter_encode(uint8_t *buf, size_t n, uint8_t **side, size_t *side_n) {
         /* the statistics only nominate a stride; a quick LZ pass over the whole block decides.
          * The verdict carries over to the following blocks that nominate the same stride. */
         if (!(hk == bk && hage < 16)) {
-            size_t raw = trial_with(p, L, FM_NONE, 0, smp, tmp), bsz = raw;
             unsigned cm[4], ca[4], nc = 0;
             if (FLT_STRIDE[bk] == 2 || FLT_STRIDE[bk] == 4) {
                 /* 16-bit samples: mono, interleaved stereo, and (mono) images with a detected row width */
@@ -253,8 +285,11 @@ int filter_encode(uint8_t *buf, size_t n, uint8_t **side, size_t *side_n) {
                 if (FLT_STRIDE[bk] == 4) { cm[nc] = (unsigned)(FM_TD + bk); ca[nc++] = 0; }
             } else { cm[nc] = (unsigned)(FM_TD + bk); ca[nc++] = 0; }
             hmode = FM_NONE; harg = 0; hk = bk; hage = 0;
+            if (budget < (size_t)(nc + 1) * L) { hk = -1; continue; }
+            budget -= (size_t)(nc + 1) * L;
+            size_t raw = trial_with(p, L, FM_NONE, 0, base, smp, tmp), bsz = raw;
             for (unsigned c = 0; c < nc; c++) {
-                size_t sz = trial_with(p, L, cm[c], ca[c], smp, tmp);
+                size_t sz = trial_with(p, L, cm[c], ca[c], base, smp, tmp);
                 if (sz != (size_t)-1 && raw != (size_t)-1 && (double)sz < 0.97 * (double)raw && sz < bsz) {
                     bsz = sz; hmode = cm[c]; harg = ca[c];
                 }
