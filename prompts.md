@@ -1,0 +1,88 @@
+# How this was built with AI (prompt log)
+
+This file is the faithful record of how I (Sarthak) worked with an AI coding agent on this take-home.
+
+- **My prompts** are copied verbatim, typos included.
+- **Questions the agent asked me**, and my answers, are verbatim.
+- **Briefs the agent wrote for its sub-agents** are included in full and marked as agent-written. They are not my words.
+- **Decisions** list who made each one: me, the agent, or the agent after a review step.
+
+Setup: Claude Code in a Windows terminal. The main agent is Claude Opus. Sub-agents are mostly the Sonnet tier, with Opus reserved for the hardest stages; that follows the tiering rules in my global agent instructions. "Ultracode" mode was on, which lets the main agent run multi-agent workflows. Builds and benchmarks run on a Google Cloud ARM VM.
+
+---
+
+## 1. The brief
+
+**Me (2026-12-05):**
+> I just finished my interview and am given a take home project
+> https://x.com/saksham_sarda/status/2128888078395965801
+
+**What the agent did:**
+- x.com refuses automated fetches (HTTP 402). The post text through the fxtwitter API was only "side quest for anyone on the timelime."
+- The real brief was the attached image. The agent downloaded and read it: a Slack thread in #random.
+
+> **Shashwat:** github.com/google/brotli better than gzip apparently
+> **saksham:** it is
+> there is one from facebook that's even far better
+> but interestingly I think you can just hill climb a much better compression algorithm using neon now
+> because the biggest blocker to having better compression is simply the amount of JIT-style code you have to write for squeezing the last bit
+> and agent can do it so you can come up with much more novel compression algorithms
+
+The agent also researched the open terms:
+- **"neon":** Google released *Gemini 4 Neon*, a coding-agent model, on 2026-11-18. ARM NEON is the SIMD instruction set on ARM CPUs. Either reading fits.
+- **"the one from facebook":** most likely Zstandard; Meta's newer OpenZL is the other candidate.
+- **The benchmarks** to measure against.
+
+## 2. Clarifying questions the agent asked me
+
+| Question (agent) | Options offered | My answer |
+|---|---|---|
+| What deadline were you given? | Within 24 hours / 2-3 days / No deadline stated | **No deadline stated** |
+| Which "neon": Gemini 4 Neon (model) or ARM NEON (SIMD)? | Gemini 4 Neon / ARM NEON / Not sure | **Not sure** |
+| Which agent should drive the hill-climbing loop? | Claude is fine / Must use Gemini Neon / Both, compare | **Claude (me) is fine** |
+| No compiler on the laptop: where to build and benchmark? | WSL Ubuntu / MSYS2 gcc / Rust | **"I have added gcp free tier account"** (my own answer) |
+
+## 3. Mid-course instructions from me
+
+**Me:**
+> make a new git repo for this and a new folder and new terminal there too,
+
+The agent created this repo (`hillzip`), opened a terminal tab in it, and moved all project work here.
+
+**Me (forwarding a note from a side agent, then my own words):**
+> Here is a note offered by a side agent:
+>
+> > You should know · Making files smaller than brotli and zstd is easy if the compressor is allowed to be very slow, so "better" also has to cover speed.
+> >
+> > **A smaller file alone won't prove "better"**
+> > * A compressor is judged on two things: **how small** it makes files, and **how fast** it packs and unpacks them.
+> > * Some research compressors, such as cmix and paq, already make files much smaller than brotli or zstd. They are also far too slow for real use, so nobody treats them as replacements.
+> > * brotli and zstd are popular because they are **small enough and also fast**. A take-home that only wins on size can be dismissed in one question.
+> > * **Before the work starts, agree on a speed target** (for example, "unpacks at least 50 MB per second"). Then report size and speed side by side against brotli and zstd.
+>
+> i cant stick to a target, also i was thinking about something best of both world- good speed and low time and greater compression
+
+**Me:**
+> Also it is a "How I use AI" project, so i want u to actually keep in the circle, ask me questions and maintain a prompts.md, they will literally feed my repo to their agent to test my abilities
+
+## 4. Decision log
+
+| # | Decision | Made by | Why |
+|---|---|---|---|
+| 1 | Climb with Claude agents; keep the harness model-agnostic so another model (e.g. Gemini Neon) can be a proposer | Me | My answer in section 2 |
+| 2 | Benchmark on a GCP **c4a-standard-8** (Google Axion, ARM Neoverse-V2, NEON + SVE), not my laptop | Me (GCP), agent (machine type) | "neon" was ambiguous. An ARM box covers the SIMD reading, and a dedicated VM gives quieter timings than a laptop running agents. |
+| 3 | Climb corpus: **Silesia** (12 files, 211.9 MB, the standard benchmark) | Agent | It is mixed text, binaries, images and databases, and it is the corpus published tables use. |
+| 4 | **Held-out corpus** the climbing agents never see: enwik8, Canterbury, JS/CSS/HTML/JSON web files, a CSV, an ARM64 binary | Agent | Hill-climbing overfits. Headline numbers must come from data the climb never touched. |
+| 5 | Every candidate goes through one script (`bench/score`): build on the VM, byte-exact round-trip of every file, sizes and CPU-time speeds as JSON. Agents only relay its numbers. | Agent | An agent cannot report a number the script did not produce. |
+| 6 | Started from a from-scratch seed (LZ77 + adaptive binary range coder), not a fork of an existing compressor | Agent | The climb should show the agent finding the gains, starting from a clean baseline. |
+| 7 | Count speed, not only size, and use no invented target: gate each candidate on the competitors' own measured speeds | Me ("best of both worlds", no fixed target), agent plus a reviewer model (the gating rule) | A size-only win can be dismissed in one question. "Beats X" will mean smaller **and** at least as fast as X at both compressing and decompressing. |
+| 8 | Harness fixes before any speed claim: microsecond CPU timer with repeats, baselines built from source with the same compiler and flags, a trusted copy of the scorer that candidates cannot edit | Agent, after the reviewer model found the flaws | The first harness had a 10 ms timer, floors that never reached the VM, and candidate-shipped scoring scripts. |
+
+## 5. Agent-written briefs for sub-agents
+
+The exact prompts the main agent gave its sub-agents, in full, are in [`prompts/agents/`](prompts/agents/), one file per brief. Each file states the model tier and what came back. They were written by the agent, not by me.
+
+| Brief | Tier | Outcome |
+|---|---|---|
+| [01-research.md](prompts/agents/01-research.md): state of the art, corpora, baselines | Sonnet | Report with sources: zstd vs OpenZL, Silesia/enwik numbers, prior LLM-evolved compressors |
+| [02-seed.md](prompts/agents/02-seed.md): write the from-scratch seed compressor hz v0 | Sonnet | 55,508,642 bytes on Silesia (ratio 3.82), 3.66 MB/s compress, 107 MB/s decompress. Round-trip and malformed-input checks passed; the main agent re-ran the score itself. |
