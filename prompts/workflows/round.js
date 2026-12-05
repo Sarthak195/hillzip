@@ -93,6 +93,13 @@ Loop: implement, run \`bench/score ${job.track} ${wt}\`, adjust. Use at most ${j
 ${ret}`
 }
 
+const DEFAULT_RULE = `Acceptance rule (apply it exactly). A verified result V improves on X when V.ok is true and one of these holds:
+- V.total_out < X.total_out;
+- V.total_out <= X.total_out and (V.d_mbps >= 1.05 * X.d_mbps or V.c_mbps >= 1.05 * X.c_mbps);
+- V.total_out <= 1.0001 * X.total_out and V.d_mbps >= 1.10 * X.d_mbps (a decode-speed enabler: at most 0.01% bigger, at least 10% faster to decompress).
+If X.ok is false, or X is none, any ok V improves on it.
+`
+
 function integratorPrompt(track, cands) {
   const b = A.best[track]
   const host = A.refHost && (typeof A.refHost === 'object' ? A.refHost[track] : A.refHost)
@@ -106,12 +113,7 @@ Candidate results from this round's jobs follow. They are claims: only scores yo
 ${A.integratorTimeLimit ? A.integratorTimeLimit + '\n' : ''}${host ? `Measure everything on one VM, so every comparison shares a machine: every score you run, in every step below, is \`${SC} ...\`. If that VM cannot be reached, do not switch VMs: stop, and report it in notes with improved false.
 ` : ''}${host && b ? `Before step 1, score main's ${track} code on that VM: \`${SC} ${track} ${REPO}\`. Its total_out must equal ${b.total_out}; if it does not, stop, and report it in notes with improved false. Use its ok, c_mbps and d_mbps as the current best's in the rule below. If its ok is false, or its c_mbps or d_mbps is more than 6% below the values above, wait 90 s and score it again, up to 4 tries in all (busy results do not count): the VMs have short slow spells. Use the first try that is within 6%. If none is, that VM is not measuring normally: stop, and report it in notes with improved false.
 ` : ''}${JSON.stringify(cands, null, 1)}
-Acceptance rule (apply it exactly). A verified result V improves on X when V.ok is true and one of these holds:
-- V.total_out < X.total_out;
-- V.total_out <= X.total_out and (V.d_mbps >= 1.05 * X.d_mbps or V.c_mbps >= 1.05 * X.c_mbps);
-- V.total_out <= 1.0001 * X.total_out and V.d_mbps >= 1.10 * X.d_mbps (a decode-speed enabler: at most 0.01% bigger, at least 10% faster to decompress).
-If X.ok is false, or X is none, any ok V improves on it.
-Steps:
+${A.acceptRule ? 'Acceptance rule for this round, set by the main agent for the goal the owner approved (apply it exactly). ' + A.acceptRule + '\n' : DEFAULT_RULE}Steps:
 1. For each candidate that claims to improve on the current best, re-score its branch tip yourself: \`${SC} ${track} <its worktree path>\`. The worktree path is ${WT}/r${R}-<id>. If it is missing, create a fresh worktree from the branch.
 2. Combine. Create a worktree ${WT}/r${R}-${track}-merge on a new branch climb/r${R}-${track}-merge, starting at the best verified improver's tip. Try adding each other verified improver with git merge or cherry-pick, resolving conflicts so that both ideas work. Re-score after each addition (\`${SC} ${track} ${WT}/r${R}-${track}-merge\`). Keep it only if the combined result improves on the running candidate by the rule; otherwise \`git reset --hard\` back. When it is cheap, also try a non-improving candidate that complements an accepted one, for example a decoder speed-up that lets a model gain fit under the decode gate. Use at most ${A.integratorRuns || 6} score runs in this step.
 Candidates with kind "feature" are owner-approved features, not size improvements. Apply each one last, on top of the combined candidate; if no candidate improved, start the merge branch at main and apply the feature alone. Keep it if the re-score is ok and total_out grew by at most the feature's maxGrowth (in its candidate entry; 48 bytes if absent) over the candidate it was applied to. A feature that fixes code another job also changed or ported (for example a fix in max/src/filter.c when fast gained a port of that file) should be applied to that port too: that counts as porting an approved job. A kept feature counts as an improvement for step 3, so it is merged even when it is the only change. A feature whose track is "both" changed max/ and fast/ on one branch: take only your track's half, as a patch: \`git diff $(git merge-base HEAD <branch>) <branch> -- ${track}/ | git apply --3way\`, resolve any conflicts so that the feature and the merged jobs both work, then commit. Never use \`git checkout <branch> -- <dir>\`: it replaces the whole directory with the branch's older files and silently drops the merged jobs.

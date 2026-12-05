@@ -1,0 +1,72 @@
+{
+ "round": 4,
+ "refHost": {
+  "fast": "hzb3"
+ },
+ "best": {
+  "max": {
+   "commit": "862c494",
+   "total_out": 46108996,
+   "c_mbps": 2.769,
+   "d_mbps": 109.27,
+   "ok": true
+  },
+  "fast": {
+   "commit": "862c494",
+   "total_out": 48560452,
+   "c_mbps": 1.458,
+   "d_mbps": 402.26,
+   "ok": true
+  }
+ },
+ "jobs": [
+  {
+   "id": "P1",
+   "track": "fast",
+   "kind": "propose",
+   "idea": "Faster packing",
+   "detail": "Round 4 has one goal, approved by the owner: make fast beat paca -9 (Runable's compressor) on Silesia on all three counts. paca -9 measured on hzb3: 48,882,035 bytes, compress 3.366 MB/s, decompress 479.5 MB/s; with the usual 3% margin the target is total_out < 48,882,035, c_mbps >= 3.47 and d_mbps >= 494. fast's current best is 48,560,452 bytes at c 1.46 and d 402 (hzb3), so there is a 0.66% size margin to spend on speed. The integrator keeps a change only if total_out stays under 48,882,035 and it raises decode speed by at least 3% (compress not more than 3% slower), or compress speed by at least 5% (decode not more than 2% slower), or makes the output smaller with both speeds held within 2%. The brotli gates still apply (ok must stay true). Make fast's encoder much faster: the target is c_mbps >= 3.47, from 1.46 today, while total_out stays under 48,882,035 and decode speed drops by at most 2%. perf is blocked on the VMs (perf_event_paranoid=4), so time the encoder's stages yourself (for example clock_gettime around the filter trial, the match finder, the parser passes, the literal-plan search and the entropy coding, printed to stderr in a build you do not commit). Then cut the biggest costs: fewer parser passes (3 today), a shallower match search (depth 48, nice length 256), a cheaper filter decision than trial compression, skipping the literal-plan search where it rarely wins. Measure each knob's size and speed and keep the best point under the size line; report the curve in your summary.",
+   "maxRuns": 6
+  },
+  {
+   "id": "P2",
+   "track": "fast",
+   "kind": "propose",
+   "idea": "Faster unpacking",
+   "detail": "Round 4 has one goal, approved by the owner: make fast beat paca -9 (Runable's compressor) on Silesia on all three counts. paca -9 measured on hzb3: 48,882,035 bytes, compress 3.366 MB/s, decompress 479.5 MB/s; with the usual 3% margin the target is total_out < 48,882,035, c_mbps >= 3.47 and d_mbps >= 494. fast's current best is 48,560,452 bytes at c 1.46 and d 402 (hzb3), so there is a 0.66% size margin to spend on speed. The integrator keeps a change only if total_out stays under 48,882,035 and it raises decode speed by at least 3% (compress not more than 3% slower), or compress speed by at least 5% (decode not more than 2% slower), or makes the output smaller with both speeds held within 2%. The brotli gates still apply (ok must stay true). Make fast's decoder faster: the target is d_mbps >= 494 on hzb3, from 402 today, with total_out under 48,882,035 and compression speed held. Round 3's DEC job decoded the round-2 stream at 497 MB/s; since then the context-literal tables (F2R lite: at most 4 tables, codes of at most 9 bits) and PR's parser (a different token mix) cost decode speed. perf is blocked on the VMs, so time the decode stages yourself: literal decode, sequence decode, match copy, table builds, CRC. Then speed up the dominant ones, for example decoding context-selected literals with interleaved streams like the single-table path, table layouts that give two symbols per lookup, or fewer table builds. A format change is fine if the decoder stays bounds-checked.",
+   "maxRuns": 6
+  },
+  {
+   "id": "P3",
+   "track": "fast",
+   "kind": "propose",
+   "idea": "Decode-cost-aware parser",
+   "detail": "Round 4 has one goal, approved by the owner: make fast beat paca -9 (Runable's compressor) on Silesia on all three counts. paca -9 measured on hzb3: 48,882,035 bytes, compress 3.366 MB/s, decompress 479.5 MB/s; with the usual 3% margin the target is total_out < 48,882,035, c_mbps >= 3.47 and d_mbps >= 494. fast's current best is 48,560,452 bytes at c 1.46 and d 402 (hzb3), so there is a 0.66% size margin to spend on speed. The integrator keeps a change only if total_out stays under 48,882,035 and it raises decode speed by at least 3% (compress not more than 3% slower), or compress speed by at least 5% (decode not more than 2% slower), or makes the output smaller with both speeds held within 2%. The brotli gates still apply (ok must stay true). Make the parser price decoding time as well as bits. Each sequence costs the decoder a roughly fixed amount of work, plus work per literal and per match byte, so many short matches and short literal runs decode slowly. Add a per-sequence cost (in bit-equivalents, a tunable lambda) to the DP's prices so it prefers fewer, longer sequences, then sweep lambda: report total_out, c_mbps and d_mbps for each value, and keep the value that raises decode speed most while total_out stays under 48,882,035. Compression speed must not drop more than 2%.",
+   "maxRuns": 6
+  },
+  {
+   "id": "P4",
+   "track": "fast",
+   "kind": "propose",
+   "idea": "Bigger blocks",
+   "detail": "Round 4 has one goal, approved by the owner: make fast beat paca -9 (Runable's compressor) on Silesia on all three counts. paca -9 measured on hzb3: 48,882,035 bytes, compress 3.366 MB/s, decompress 479.5 MB/s; with the usual 3% margin the target is total_out < 48,882,035, c_mbps >= 3.47 and d_mbps >= 494. fast's current best is 48,560,452 bytes at c 1.46 and d 402 (hzb3), so there is a 0.66% size margin to spend on speed. The integrator keeps a change only if total_out stays under 48,882,035 and it raises decode speed by at least 3% (compress not more than 3% slower), or compress speed by at least 5% (decode not more than 2% slower), or makes the output smaller with both speeds held within 2%. The brotli gates still apply (ok must stay true). Try larger blocks: fast codes 128 KiB blocks (HF_BLOCK_LOG 17 in fast/src/hf.h), each with its own tables. DEC's profile put table builds at about 5% of decode time, and per-block headers cost bytes. Measure 256 KiB and 512 KiB blocks (and 1 MiB if the trend continues), changing whatever the format and the decoder's limits need (literal and match lengths are bounded by the block size today), and keep the best size and speed point. Report total_out, c_mbps and d_mbps for each block size.",
+   "maxRuns": 6
+  }
+ ],
+ "perfile": {
+  "fast": "file: fast bytes (c MB/s, d MB/s) | paca -9 bytes (c, d), from the final run, each file's codecs on one VM\nmozilla: 14,220,394 (1.32, 340) | 15,815,192 (1.53, 471)\nwebster: 8,405,763 (1.35, 398) | 8,218,527 (5.65, 455)\nnci: 1,602,746 (1.52, 934) | 1,611,460 (9.70, 1078)\nsamba: 3,868,400 (2.01, 514) | 4,076,403 (3.23, 493)\ndickens: 2,824,061 (1.42, 294) | 2,683,447 (7.29, 362)\nosdb: 2,931,890 (1.64, 540) | 2,947,532 (3.71, 299)\nmr: 2,284,420 (2.47, 268) | 2,216,701 (91.28, 506)\nx-ray: 3,749,264 (3.88, 290) | 3,613,222 (75.39, 430)\nsao: 4,716,195 (1.45, 308) | 3,807,096 (6.76, 687)\nreymont: 1,312,971 (1.72, 374) | 1,192,229 (9.49, 456)\nooffice: 2,193,548 (1.21, 183) | 2,238,342 (2.09, 282)\nxml: 450,800 (2.27, 612) | 461,884 (6.50, 574)"
+ },
+ "tracks": [
+  "fast"
+ ],
+ "integratorRuns": 8,
+ "integratorTier": {
+  "fast": "standard"
+ },
+ "timeLimit": "Time limit: the owner submits at 20:00 IST today. Run `date +%H:%M` (Git Bash shows IST) before each step. Start no new work after 18:45 IST; commit your best measured variant and return by 18:50 IST.",
+ "integratorTimeLimit": "Time limit: the owner submits at 20:00 IST today. Run `date +%H:%M` (Git Bash shows IST) before each step. After 19:15 IST, try no new combinations: take the best verified candidate you have through steps 3 to 5. Be done by 19:25 IST.",
+ "acceptRule": "This round's goal is to beat paca -9 on Silesia: total_out < 48,882,035, c_mbps >= 3.47, d_mbps >= 494 (paca -9 measured on hzb3, plus 3%). A verified result V improves on X when V.ok is true, V.total_out < 48882035, and one of these holds:\n- V.d_mbps >= 1.03 * X.d_mbps and V.c_mbps >= 0.97 * X.c_mbps;\n- V.c_mbps >= 1.05 * X.c_mbps and V.d_mbps >= 0.98 * X.d_mbps;\n- V.total_out < X.total_out and V.c_mbps >= 0.98 * X.c_mbps and V.d_mbps >= 0.98 * X.d_mbps.\nIf X.ok is false, any ok V under the size line improves on it. In notes, say for the final candidate which of paca's three numbers it beats.",
+ "integratorNotes": {
+  "fast": "Several jobs spend the same 0.66% size margin, so re-check the size line after every addition. Suggested order: P2 (decoder) first if it verifies, then P4 (blocks), then P1 (encoder speed), then P3 (parser lambda) last, with its lambda set to the value that keeps total_out under 48,882,035 with the others merged. Among combinations that pass the rule, prefer the one that beats more of paca's three numbers; if equal, the one with the higher min(c_mbps / 3.47, d_mbps / 494)."
+ }
+}
