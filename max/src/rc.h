@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <math.h>
 
 /* A context is a 16-bit state: a 14-bit probability of a zero bit in the high bits and a
  * saturating 2-bit use count in the low bits. The adaptation shift comes from the count
@@ -31,15 +32,21 @@ typedef uint16_t prob_t;
 #define RC_T0 (16384u - RC_F + RC_STALL) /* target after a zero bit */
 #define RC_T1 RC_F                       /* target after a one bit */
 
-#ifndef RC_SHTAB_INIT
-#define RC_SHTAB_INIT 2, 3, 4, 5
-#endif
-static const uint8_t rc_shtab[1 << RC_CB] = { RC_SHTAB_INIT };
+/* Adaptation ladders: a candidate gives the shift for use count 0, 1, 2, 3 (the last is the floor).
+ * Each of the four model groups (literals, flags, lengths, distances) picks one candidate per file;
+ * the encoder tunes the choice and stores it, the decoder only indexes the table. Candidate 0 is the default. */
+#define RC_NGROUP 4
+enum { RG_LIT = 0, RG_FLAG = 1, RG_LEN = 2, RG_DIST = 3 };
+#define RC_NCAND 8
+static const uint8_t rc_shcand[RC_NCAND][1 << RC_CB] = {
+    { 2, 3, 4, 5 }, { 2, 3, 4, 4 }, { 2, 3, 3, 4 }, { 2, 3, 4, 6 },
+    { 2, 3, 5, 7 }, { 2, 4, 6, 7 }, { 2, 3, 5, 6 }, { 3, 4, 5, 6 },
+};
 
 /* State after a bit with target t (RC_T0 or RC_T1): p moves a 1/2^shift step toward t. */
-static inline uint32_t rc_upd(uint32_t e, uint32_t t) {
+static inline uint32_t rc_upd(uint32_t e, uint32_t t, const uint8_t *sh) {
     uint32_t c = e & RC_CMAX, p = e >> RC_CB;
-    int32_t d = (int32_t)(t - p) >> rc_shtab[c];
+    int32_t d = (int32_t)(t - p) >> sh[c];
     return ((p + (uint32_t)d) << RC_CB) | (c + (c < RC_CMAX));
 }
 /* coding probability of a zero bit */
@@ -54,11 +61,23 @@ typedef struct {
     uint8_t *buf;
     size_t len, cap;
     int err; /* set on allocation failure */
+    uint8_t sh[RC_NGROUP][1 << RC_CB]; /* adaptation ladder per model group */
+    int dry;                           /* cost-only mode: no output, accumulate cost[] (1/256 bit) per group */
+    uint64_t cost[RC_NGROUP];
 } rc_enc;
+
+/* cost of coding an event of probability p / 65536, in 1/256 bit (encoder tuning only) */
+static uint16_t rc_cost_tab[4097];
+static inline void rc_cost_init(void) {
+    if (rc_cost_tab[1]) return;
+    for (unsigned p = 1; p <= 4096; p++) rc_cost_tab[p] = (uint16_t)(-log2((double)p / 4096) * 256 + 0.5);
+    rc_cost_tab[0] = rc_cost_tab[1];
+}
 
 static inline void rc_enc_init(rc_enc *e) {
     e->low = 0; e->range = 0xFFFFFFFFu; e->cache = 0; e->cache_size = 1;
-    e->buf = NULL; e->len = e->cap = 0; e->err = 0;
+    e->buf = NULL; e->len = e->cap = 0; e->err = 0; e->dry = 0;
+    for (int g = 0; g < RC_NGROUP; g++) { e->cost[g] = 0; for (int i = 0; i < (1 << RC_CB); i++) e->sh[g][i] = rc_shcand[0][i]; }
 }
 
 static inline void rc_enc_put(rc_enc *e, uint8_t b) {
@@ -82,15 +101,22 @@ static inline void rc_enc_shift_low(rc_enc *e) {
     e->low = (e->low & 0x00FFFFFFu) << 8;
 }
 
-static inline void rc_enc_bit(rc_enc *e, prob_t *p, unsigned bit) {
+static inline void rc_enc_bit(rc_enc *e, int g, prob_t *p, unsigned bit) {
+    if (e->dry) {
+        uint32_t q = rc_pr(p) >> 4;
+        e->cost[g] += rc_cost_tab[bit ? 4096 - q : q];
+        *p = rc_upd(*p, bit ? RC_T1 : RC_T0, e->sh[g]);
+        return;
+    }
     uint32_t bound = (e->range >> RC_PROB_BITS) * rc_pr(p);
-    if (!bit) { e->range = bound; *p = rc_upd(*p, RC_T0); }
-    else { e->low += bound; e->range -= bound; *p = rc_upd(*p, RC_T1); }
+    if (!bit) { e->range = bound; *p = rc_upd(*p, RC_T0, e->sh[g]); }
+    else { e->low += bound; e->range -= bound; *p = rc_upd(*p, RC_T1, e->sh[g]); }
     while (e->range < RC_TOP) { e->range <<= 8; rc_enc_shift_low(e); }
 }
 
 /* nbits equiprobable bits, MSB first */
 static inline void rc_enc_direct(rc_enc *e, uint32_t v, int nbits) {
+    if (e->dry) { e->cost[RG_DIST] += (uint64_t)nbits * 256; return; }
     for (int i = nbits - 1; i >= 0; i--) {
         e->range >>= 1;
         if ((v >> i) & 1) e->low += e->range;
@@ -103,21 +129,21 @@ static inline void rc_enc_flush(rc_enc *e) {
 }
 
 /* probs must hold 1<<nbits entries */
-static inline void rc_enc_tree(rc_enc *e, prob_t *probs, int nbits, uint32_t sym) {
+static inline void rc_enc_tree(rc_enc *e, int g, prob_t *probs, int nbits, uint32_t sym) {
     uint32_t m = 1;
     for (int i = nbits - 1; i >= 0; i--) {
         unsigned b = (sym >> i) & 1;
-        rc_enc_bit(e, &probs[m], b);
+        rc_enc_bit(e, g, &probs[m], b);
         m = (m << 1) | b;
     }
 }
 
-static inline void rc_enc_rtree(rc_enc *e, prob_t *probs, int nbits, uint32_t sym) {
+static inline void rc_enc_rtree(rc_enc *e, int g, prob_t *probs, int nbits, uint32_t sym) {
     uint32_t m = 1;
     for (int i = 0; i < nbits; i++) {
         unsigned b = sym & 1;
         sym >>= 1;
-        rc_enc_bit(e, &probs[m], b);
+        rc_enc_bit(e, g, &probs[m], b);
         m = (m << 1) | b;
     }
 }
@@ -146,11 +172,11 @@ static inline void rc_dec_norm(rc_dec *d) {
     }
 }
 
-static inline unsigned rc_dec_bit(rc_dec *d, prob_t *p) {
+static inline unsigned rc_dec_bit(rc_dec *d, prob_t *p, const uint8_t *sh) {
     uint32_t bound = (d->range >> RC_PROB_BITS) * rc_pr(p);
     unsigned bit;
-    if (d->code < bound) { d->range = bound; *p = rc_upd(*p, RC_T0); bit = 0; }
-    else { d->code -= bound; d->range -= bound; *p = rc_upd(*p, RC_T1); bit = 1; }
+    if (d->code < bound) { d->range = bound; *p = rc_upd(*p, RC_T0, sh); bit = 0; }
+    else { d->code -= bound; d->range -= bound; *p = rc_upd(*p, RC_T1, sh); bit = 1; }
     rc_dec_norm(d);
     return bit;
 }
@@ -167,16 +193,16 @@ static inline uint32_t rc_dec_direct(rc_dec *d, int nbits) {
     return v;
 }
 
-static inline uint32_t rc_dec_tree(rc_dec *d, prob_t *probs, int nbits) {
+static inline uint32_t rc_dec_tree(rc_dec *d, prob_t *probs, int nbits, const uint8_t *sh) {
     uint32_t m = 1;
-    for (int i = 0; i < nbits; i++) m = (m << 1) | rc_dec_bit(d, &probs[m]);
+    for (int i = 0; i < nbits; i++) m = (m << 1) | rc_dec_bit(d, &probs[m], sh);
     return m - (1u << nbits);
 }
 
-static inline uint32_t rc_dec_rtree(rc_dec *d, prob_t *probs, int nbits) {
+static inline uint32_t rc_dec_rtree(rc_dec *d, prob_t *probs, int nbits, const uint8_t *sh) {
     uint32_t m = 1, sym = 0;
     for (int i = 0; i < nbits; i++) {
-        unsigned b = rc_dec_bit(d, &probs[m]);
+        unsigned b = rc_dec_bit(d, &probs[m], sh);
         m = (m << 1) | b;
         sym |= b << i;
     }
@@ -199,11 +225,11 @@ HZ_AI void rcf_norm(rc_dec *d) {
     if (d->range < RC_TOP) { d->range <<= 8; d->code = (d->code << 8) | *d->p++; }
 }
 
-HZ_AI unsigned rcf_flag(rc_dec *d, prob_t *pp) {
+HZ_AI unsigned rcf_flag(rc_dec *d, prob_t *pp, const uint8_t *sh) {
     uint32_t bound = (d->range >> RC_PROB_BITS) * rc_pr(pp);
     unsigned bit;
-    if (d->code < bound) { d->range = bound; *pp = rc_upd(*pp, RC_T0); bit = 0; }
-    else { d->code -= bound; d->range -= bound; *pp = rc_upd(*pp, RC_T1); bit = 1; }
+    if (d->code < bound) { d->range = bound; *pp = rc_upd(*pp, RC_T0, sh); bit = 0; }
+    else { d->code -= bound; d->range -= bound; *pp = rc_upd(*pp, RC_T1, sh); bit = 1; }
     rcf_norm(d);
     return bit;
 }
@@ -232,9 +258,9 @@ HZ_AI uint32_t rcf_direct(rc_dec *d, int nbits) {
     return v;
 }
 
-HZ_AI uint32_t rcf_tree(rc_dec *d, prob_t *probs, int nbits) {
+HZ_AI uint32_t rcf_tree(rc_dec *d, prob_t *probs, int nbits, const uint8_t *sh) {
     uint32_t m = 1;
-    for (int i = 0; i < nbits; i++) m = (m << 1) | rcf_flag(d, &probs[m]);
+    for (int i = 0; i < nbits; i++) m = (m << 1) | rcf_flag(d, &probs[m], sh);
     return m - (1u << nbits);
 }
 
@@ -260,7 +286,7 @@ HZ_AI uint32_t rcf_tree(rc_dec *d, prob_t *probs, int nbits) {
  * dependency chain is multiply, compare, select (no load). The last level
  * skips the fetch, which would read past the tree. Returns the tree symbol,
  * or the bit-reversed symbol when rev is set. */
-HZ_AI uint32_t rcf_tree_bl_gen(rc_dec *d, prob_t *probs, const int nbits, const int rev) {
+HZ_AI uint32_t rcf_tree_bl_gen(rc_dec *d, prob_t *probs, const int nbits, const int rev, const uint8_t *sh) {
     uint32_t m = 1, sym = 0, range = d->range, code = d->code, p = rc_pr(&probs[1]);
 #pragma GCC unroll 8
     for (int i = 0; i < nbits; i++) {
@@ -279,13 +305,13 @@ HZ_AI uint32_t rcf_tree_bl_gen(rc_dec *d, prob_t *probs, const int nbits, const 
         } else {
             __asm__(HZ_TREE_CSEL : HZ_TREE_OUT : HZ_TREE_IN : "cc");
         }
-        range = nr; code = nc; probs[m] = (prob_t)rc_upd(p, pu); p = pn; m = mn;
+        range = nr; code = nc; probs[m] = (prob_t)rc_upd(p, pu, sh); p = pn; m = mn;
 #else
         uint32_t bit = code >= bound;
         uint32_t mask = 0u - bit;
         range = bound ^ ((bound ^ (range - bound)) & mask);
         code -= bound & mask;
-        probs[m] = (prob_t)rc_upd(p, RC_T0 ^ ((RC_T0 ^ RC_T1) & mask));
+        probs[m] = (prob_t)rc_upd(p, RC_T0 ^ ((RC_T0 ^ RC_T1) & mask), sh);
         p = lo ^ ((lo ^ hi) & mask);
         m = (m << 1) | bit;
         sym |= bit << i;
@@ -295,7 +321,7 @@ HZ_AI uint32_t rcf_tree_bl_gen(rc_dec *d, prob_t *probs, const int nbits, const 
     d->range = range; d->code = code;
     return rev ? sym : m - (1u << nbits);
 }
-HZ_AI uint32_t rcf_tree_bl(rc_dec *d, prob_t *probs, const int nbits) { return rcf_tree_bl_gen(d, probs, nbits, 0); }
-HZ_AI uint32_t rcf_rtree_bl(rc_dec *d, prob_t *probs, const int nbits) { return rcf_tree_bl_gen(d, probs, nbits, 1); }
+HZ_AI uint32_t rcf_tree_bl(rc_dec *d, prob_t *probs, const int nbits, const uint8_t *sh) { return rcf_tree_bl_gen(d, probs, nbits, 0, sh); }
+HZ_AI uint32_t rcf_rtree_bl(rc_dec *d, prob_t *probs, const int nbits, const uint8_t *sh) { return rcf_tree_bl_gen(d, probs, nbits, 1, sh); }
 
 #endif

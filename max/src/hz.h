@@ -6,7 +6,7 @@
 
 #define HZ_MAGIC0 'H'
 #define HZ_MAGIC1 'Z'
-#define HZ_VERSION 3
+#define HZ_VERSION 4
 #define HZ_HEADER_SIZE 15 /* "HZ" + version byte + u64 LE original size + u32 LE CRC32C of the original data; a u32 LE filter side length and the side bytes follow */
 
 /* Tunables. Fields marked FORMAT change the bitstream: the decoder uses the
@@ -15,7 +15,10 @@
 typedef struct {
     int lc;          /* FORMAT: literal context = top lc bits of previous byte (0..8) */
     int lp;          /* FORMAT: low position bits in the literal context (0..4, lc + lp <= 8) */
+    int lit_mode;    /* FORMAT: literal context function, LC_MODE_* in litctx.h (lc/lp apply to its tables) */
     int pb;          /* FORMAT: low position bits in is-match / short-len context (0..4) */
+    uint8_t sh[4];   /* FORMAT: adaptation ladder (rc_shcand index) for literals, flags, lengths, distances */
+    int tune;        /* encoder: choose lc/lp/pb and the ladders per file from a sample */
     int chain_depth; /* max binary-tree nodes visited per position */
     int nice_len;    /* stop searching, and stop optimising, at a match this long */
     int hash_bits;   /* log2 of hash head table size (upper bound; shrunk for small inputs) */
