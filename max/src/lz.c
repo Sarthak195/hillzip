@@ -27,7 +27,7 @@ enum { K_LIT = 0, K_MATCH = 1, K_REP = 2 };
 hz_params hz_params_default(void) {
     hz_params p = {
         .lc = 5, .lp = 2, .pb = 2,
-        .chain_depth = 96, .nice_len = 273,
+        .chain_depth = 128, .nice_len = 273,
         .hash_bits = 22, .window_log = 26,
     };
     return p;
