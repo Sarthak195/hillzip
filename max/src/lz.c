@@ -24,6 +24,7 @@
 #define LZ_SPEC_SLOTS 14 /* slots < 14 code all footer bits with a reverse bit-tree */
 #define LZ_ALIGN_BITS 4
 #define LIT_MARGIN 0.995
+#define LZ_HDR (3 + RC_NGROUP) /* [lc|lp][pb, bit 7: stored pieces][lit_mode][ladder per group] */
 
 enum { K_LIT = 0, K_MATCH = 1, K_REP = 2 };
 
@@ -409,6 +410,90 @@ static inline void relax_run(uint32_t *price, int32_t *prev, int32_t *back, cons
     }
 }
 
+/* ---- stored chunks ----
+ * The encoder codes every chunk of about LZ_CHUNK bytes tentatively (model, rep state and range coder are
+ * snapshotted first) and rolls the chunk back when coding would not save a margin: those bytes are then
+ * emitted raw. Stored bytes still feed the match finder, so later data can match into them.
+ * Without a stored chunk the stream is just [lc|lp][pb][lit_mode][4 ladder bytes][range coder bytes]. With one, bit 7 of the pb
+ * byte is set and the body is a list of pieces: varint n (bytes decoded by this piece's range coder),
+ * varint rc_len, varint raw_len, rc_len coder bytes, raw_len raw bytes. Model and rep state carry
+ * across pieces; only the range coder restarts. */
+#define LZ_CHUNK (64u << 10)
+
+typedef struct { uint8_t *b; size_t n, cap; int err; } obuf;
+
+static void ob_put(obuf *o, const uint8_t *p, size_t k) {
+    if (o->err) return;
+    if (k > o->cap - o->n) {
+        size_t nc = o->cap ? o->cap : 4096;
+        while (nc < o->n + k) nc *= 2;
+        uint8_t *nb = (uint8_t *)realloc(o->b, nc);
+        if (!nb) { o->err = 1; return; }
+        o->b = nb; o->cap = nc;
+    }
+    if (k) memcpy(o->b + o->n, p, k);
+    o->n += k;
+}
+
+static void ob_varint(obuf *o, uint64_t v) {
+    uint8_t t[10];
+    int k = 0;
+    while (v >= 0x80) { t[k++] = (uint8_t)(v | 0x80); v >>= 7; }
+    t[k++] = (uint8_t)v;
+    ob_put(o, t, (size_t)k);
+}
+
+typedef struct {
+    lz_model *snap; rc_enc esnap; unsigned st; uint32_t rep[LZ_NREP];
+    size_t t_start, t_end; int trial;
+    size_t piece_start;                 /* first byte of the current coded piece */
+    int pend, used;                     /* a closed piece with its raw run awaits writing; any raw run ever */
+    size_t run_start, run_end, hold_delta, hold_n;
+    uint8_t *hold;
+    obuf ob;
+} stor_t;
+
+static void stor_commit(stor_t *S, const uint8_t *in) {
+    if (!S->pend) return;
+    ob_varint(&S->ob, S->hold_delta); ob_varint(&S->ob, S->hold_n); ob_varint(&S->ob, S->run_end - S->run_start);
+    ob_put(&S->ob, S->hold, S->hold_n);
+    ob_put(&S->ob, in + S->run_start, S->run_end - S->run_start);
+    free(S->hold); S->hold = NULL; S->pend = 0;
+}
+
+static void stor_begin(stor_t *S, const lz_ctx *c, const rc_enc *e, size_t pos, size_t n) {
+    memcpy(S->snap, c->m, sizeof(lz_model));
+    S->esnap = *e; S->st = c->st; memcpy(S->rep, c->rep, sizeof S->rep);
+    S->t_start = pos; S->t_end = n - pos > LZ_CHUNK ? pos + LZ_CHUNK : n; S->trial = 1;
+}
+
+/* The tentative chunk ends at pos: keep its coding, or roll back and store it raw. Returns 1 when stored. */
+static int stor_end(stor_t *S, lz_ctx *c, rc_enc *e, const uint8_t *in, size_t pos) {
+    size_t raw = pos - S->t_start;
+    size_t coded = (e->len - S->esnap.len) + (size_t)e->cache_size + 4;
+    S->trial = 0;
+    /* store only when coding clearly expands the chunk (random data costs about 1.5% in an untrained model):
+     * a rolled-back chunk teaches the model nothing, which costs the chunks after it more than a small saving gains */
+    if (coded < raw + raw / 80) return 0;
+    memcpy(c->m, S->snap, sizeof(lz_model));
+    c->st = S->st; memcpy(c->rep, S->rep, sizeof c->rep);
+    e->low = S->esnap.low; e->range = S->esnap.range; e->cache = S->esnap.cache; e->cache_size = S->esnap.cache_size; e->len = S->esnap.len;
+    S->used = 1;
+    if (S->pend && S->piece_start == S->t_start) { S->run_end = pos; }
+    else {
+        stor_commit(S, in);
+        if (S->t_start > S->piece_start) { rc_enc_flush(e); S->hold = e->buf; S->hold_n = e->len; }
+        else { free(e->buf); S->hold = NULL; S->hold_n = 0; }
+        S->hold_delta = S->t_start - S->piece_start;
+        S->pend = 1; S->run_start = S->t_start; S->run_end = pos;
+        rc_enc_init(e);
+        for (int g = 0; g < RC_NGROUP; g++) memcpy(e->sh[g], c->sh[g], sizeof e->sh[g]);
+    }
+    S->piece_start = pos;
+    return 1;
+}
+
+
 typedef struct { uint32_t pos, len; int32_t bk; } lz_tok; /* bk as in the parser: -1 literal, 0..3 rep slot, 4 + distance */
 typedef struct { lz_tok *t; size_t n, cap; int err; } lz_toks;
 
@@ -435,10 +520,11 @@ static int lz_encode(const uint8_t *in, size_t n, const hz_params *p, uint8_t **
     int32_t *stk_back = (int32_t *)malloc(OPT_CAP * sizeof *stk_back);
     rc_enc e;
     rc_enc_init(&e);
-    rc_enc_put(&e, (uint8_t)(p->lc | (p->lp << 4))); /* model parameters travel in the stream */
-    rc_enc_put(&e, (uint8_t)p->pb);
-    rc_enc_put(&e, (uint8_t)p->lit_mode);
-    for (int g = 0; g < RC_NGROUP; g++) { rc_enc_put(&e, p->sh[g]); memcpy(e.sh[g], c.sh[g], sizeof e.sh[g]); }
+    for (int g = 0; g < RC_NGROUP; g++) memcpy(e.sh[g], c.sh[g], sizeof e.sh[g]);
+    stor_t S;
+    memset(&S, 0, sizeof S);
+    S.snap = (lz_model *)malloc(sizeof(lz_model));
+    if (!S.snap) goto fail;
     if (!mf || !pr || !oprice || !oprev || !oback || !ost || !orep || !stk_len || !stk_back) goto fail;
 
     const lz_model *model = c.m;
@@ -447,6 +533,10 @@ static int lz_encode(const uint8_t *in, size_t n, const hz_params *p, uint8_t **
     size_t pos = 0, last_refresh = 0;
     build_prices(pr, model, npctx);
     while (pos < n) {
+        if (pos >= S.t_end) {
+            if (S.trial && stor_end(&S, &c, &e, in, pos)) { build_prices(pr, model, npctx); last_refresh = pos; }
+            stor_begin(&S, &c, &e, pos, n);
+        }
         if (pos - last_refresh >= 512) { build_prices(pr, model, npctx); last_refresh = pos; }
         uint32_t cur = 0, lenend = 0, end;
         oprice[0] = 0;
@@ -577,15 +667,41 @@ static int lz_encode(const uint8_t *in, size_t n, const hz_params *p, uint8_t **
         }
         pos += end;
     }
-    rc_enc_flush(&e);
+    if (S.trial) stor_end(&S, &c, &e, in, pos);
     mf_free(mf); free(pr); free(oprice); free(oprev); free(oback); free(ost); free(orep); free(stk_len); free(stk_back);
-    free(c.m); free(copy);
-    if (e.err) { free(e.buf); return -1; }
-    *out = e.buf; *out_n = e.len;
+    free(c.m); free(S.snap);
+    uint8_t *res = NULL; size_t rn = 0;
+    int bad = e.err;
+    if (!S.used) { /* no stored chunk: the plain stream */
+        rc_enc_flush(&e);
+        bad = e.err;
+        res = (uint8_t *)malloc(e.len + LZ_HDR);
+        if (res) { memcpy(res + LZ_HDR, e.buf, e.len); rn = e.len + LZ_HDR; }
+        free(e.buf);
+    } else {
+        stor_commit(&S, in);
+        if (S.piece_start < n) {
+            rc_enc_flush(&e);
+            ob_varint(&S.ob, n - S.piece_start); ob_varint(&S.ob, e.len); ob_varint(&S.ob, 0);
+            ob_put(&S.ob, e.buf, e.len);
+        }
+        bad |= e.err | S.ob.err;
+        free(e.buf);
+        res = (uint8_t *)malloc(S.ob.n + LZ_HDR);
+        if (res) { memcpy(res + LZ_HDR, S.ob.b, S.ob.n); rn = S.ob.n + LZ_HDR; }
+        free(S.ob.b); free(S.hold);
+    }
+    free(copy);
+    if (!res || bad) { free(res); return -1; }
+    res[0] = (uint8_t)(p->lc | (p->lp << 4)); /* model parameters travel in the stream */
+    res[1] = (uint8_t)(p->pb | (S.used ? 0x80 : 0));
+    res[2] = (uint8_t)p->lit_mode;
+    for (int g = 0; g < RC_NGROUP; g++) res[3 + g] = p->sh[g];
+    *out = res; *out_n = rn;
     return 0;
 fail:
     mf_free(mf); free(pr); free(oprice); free(oprev); free(oback); free(ost); free(orep); free(stk_len); free(stk_back);
-    free(c.m); free(copy); free(e.buf);
+    free(c.m); free(copy); free(e.buf); free(S.snap);
     return -1;
 }
 
@@ -844,59 +960,93 @@ static int dec_fast(lz_ctx *c, rc_dec *dp, uint8_t *out, size_t *ppos, size_t ou
     return dec_fast_impl(c, dp, out, ppos, out_n, 0);
 }
 
+/* Decodes one range-coder piece: output bytes [*ppos, stop) from buf[0..len). */
+static int dec_piece(lz_ctx *c, const uint8_t *buf, size_t len, uint8_t *out, size_t *ppos, size_t stop) {
+    lz_model *m = c->m;
+    rc_dec d;
+    if (rc_dec_init(&d, buf, len) < 0) return -1;
+    size_t pos = *ppos;
+    if (dec_fast(c, &d, out, &pos, stop) < 0) return -1;
+    while (pos < stop) {
+        unsigned pctx = (unsigned)pos & c->pmask;
+        if (!rc_dec_bit(&d, &m->is_match[c->st][pctx], c->sh[RG_FLAG])) {
+            prob_t *probs = m->lit[lit_ctx(c, pos, out)];
+            if (c->st % 3 != K_LIT) out[pos] = (uint8_t)dec_matched_lit(&d, probs, out[pos - c->rep[0] - 1], c->sh[RG_LIT]);
+            else out[pos] = (uint8_t)rc_dec_tree(&d, probs, 8, c->sh[RG_LIT]);
+            pos++;
+            hist_push(c, K_LIT);
+        } else {
+            uint32_t len2, dist;
+            if (rc_dec_bit(&d, &m->is_rep[c->st], c->sh[RG_FLAG])) {
+                int r = 0, one = 0;
+                if (rc_dec_bit(&d, &m->rep_sel[c->st][0], c->sh[RG_FLAG])) {
+                    r = 1;
+                    if (rc_dec_bit(&d, &m->rep_sel[c->st][1], c->sh[RG_FLAG])) r = 2 + (int)rc_dec_bit(&d, &m->rep_sel[c->st][2], c->sh[RG_FLAG]);
+                } else {
+                    one = !rc_dec_bit(&d, &m->rep0_long[c->st][pctx], c->sh[RG_FLAG]);
+                }
+                len2 = one ? 1 : LZ_MIN_LEN + dec_len(&d, &m->rep_len, pctx, c->sh[RG_LEN]);
+                dist = c->rep[r];
+                rep_touch(c, r);
+                hist_push(c, K_REP);
+            } else {
+                len2 = LZ_MIN_LEN + dec_len(&d, &m->len, pctx, c->sh[RG_LEN]);
+                dist = dec_dist(&d, m, len2, c->sh[RG_DIST]);
+                rep_push(c, dist);
+                hist_push(c, K_MATCH);
+            }
+            if (d.err) return -1;
+            if (dist >= pos || len2 > stop - pos) return -1; /* distance beyond output / overrun */
+            uint8_t *dst = out + pos;
+            const uint8_t *src = dst - dist - 1;
+            if (dist + 1 >= len2) memcpy(dst, src, len2);
+            else for (uint32_t i = 0; i < len2; i++) dst[i] = src[i];
+            pos += len2;
+        }
+        if (d.err) return -1;
+    }
+    *ppos = pos;
+    return 0;
+}
+
+static int get_vi(const uint8_t **pp, const uint8_t *end, uint64_t *v) {
+    const uint8_t *p = *pp;
+    uint64_t r = 0;
+    for (int sh = 0; sh < 70; sh += 7) {
+        if (p >= end) return -1;
+        uint8_t b = *p++;
+        r |= (uint64_t)(b & 0x7F) << sh;
+        if (!(b & 0x80)) { *pp = p; *v = r; return 0; }
+    }
+    return -1;
+}
+
 int lz_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n, const hz_params *p) {
     if (out_n == 0) return 0;
     (void)p;
-    if (in_n < 3 + RC_NGROUP) return -1;
+    if (in_n < LZ_HDR) return -1;
     hz_params sp = hz_params_default();
-    sp.lc = in[0] & 15; sp.lp = in[0] >> 4; sp.pb = in[1]; sp.lit_mode = in[2];
+    sp.lc = in[0] & 15; sp.lp = in[0] >> 4; sp.pb = in[1] & 0x7F; sp.lit_mode = in[2];
     for (int g = 0; g < RC_NGROUP; g++) sp.sh[g] = in[3 + g];
     lz_ctx c;
     if (ctx_init(&c, &sp) < 0) return -1;
-    lz_model *m = c.m;
-    rc_dec d;
     int rc = -1;
-    if (rc_dec_init(&d, in + 3 + RC_NGROUP, in_n - 3 - RC_NGROUP) < 0) goto done;
-
     size_t pos = 0;
-    if (dec_fast(&c, &d, out, &pos, out_n) < 0) goto done;
-    while (pos < out_n) {
-        unsigned pctx = (unsigned)pos & c.pmask;
-        if (!rc_dec_bit(&d, &m->is_match[c.st][pctx], c.sh[RG_FLAG])) {
-            prob_t *probs = m->lit[lit_ctx(&c, pos, out)];
-            if (c.st % 3 != K_LIT) out[pos] = (uint8_t)dec_matched_lit(&d, probs, out[pos - c.rep[0] - 1], c.sh[RG_LIT]);
-            else out[pos] = (uint8_t)rc_dec_tree(&d, probs, 8, c.sh[RG_LIT]);
-            pos++;
-            hist_push(&c, K_LIT);
-        } else {
-            uint32_t len, dist;
-            if (rc_dec_bit(&d, &m->is_rep[c.st], c.sh[RG_FLAG])) {
-                int r = 0, one = 0;
-                if (rc_dec_bit(&d, &m->rep_sel[c.st][0], c.sh[RG_FLAG])) {
-                    r = 1;
-                    if (rc_dec_bit(&d, &m->rep_sel[c.st][1], c.sh[RG_FLAG])) r = 2 + (int)rc_dec_bit(&d, &m->rep_sel[c.st][2], c.sh[RG_FLAG]);
-                } else {
-                    one = !rc_dec_bit(&d, &m->rep0_long[c.st][pctx], c.sh[RG_FLAG]);
-                }
-                len = one ? 1 : LZ_MIN_LEN + dec_len(&d, &m->rep_len, pctx, c.sh[RG_LEN]);
-                dist = c.rep[r];
-                rep_touch(&c, r);
-                hist_push(&c, K_REP);
-            } else {
-                len = LZ_MIN_LEN + dec_len(&d, &m->len, pctx, c.sh[RG_LEN]);
-                dist = dec_dist(&d, m, len, c.sh[RG_DIST]);
-                rep_push(&c, dist);
-                hist_push(&c, K_MATCH);
-            }
-            if (d.err) goto done;
-            if (dist >= pos || len > out_n - pos) goto done; /* distance beyond output / overrun */
-            uint8_t *dst = out + pos;
-            const uint8_t *src = dst - dist - 1;
-            if (dist + 1 >= len) memcpy(dst, src, len);
-            else for (uint32_t i = 0; i < len; i++) dst[i] = src[i];
-            pos += len;
+    const uint8_t *ip = in + LZ_HDR, *iend = in + in_n;
+    if (!(in[1] & 0x80)) {
+        if (dec_piece(&c, ip, in_n - LZ_HDR, out, &pos, out_n) < 0) goto done;
+    } else {
+        while (pos < out_n) { /* pieces: coded part, then a raw run */
+            uint64_t dl, rl, raw;
+            if (get_vi(&ip, iend, &dl) || get_vi(&ip, iend, &rl) || get_vi(&ip, iend, &raw)) goto done;
+            if (dl > out_n - pos || raw > out_n - pos - dl) goto done;
+            if (rl > (size_t)(iend - ip) || raw > (size_t)(iend - ip) - rl) goto done;
+            if (dl == 0 && raw == 0) goto done; /* no progress */
+            if (dl && dec_piece(&c, ip, (size_t)rl, out, &pos, pos + (size_t)dl) < 0) goto done;
+            ip += rl;
+            memcpy(out + pos, ip, (size_t)raw);
+            ip += raw; pos += (size_t)raw;
         }
-        if (d.err) goto done;
     }
     rc = 0;
 done:
