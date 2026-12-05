@@ -20,8 +20,8 @@
  *        sequence are the block's tail. Repeat offsets persist across blocks. */
 #define HF_MAGIC0 'H'
 #define HF_MAGIC1 'F'
-#define HF_VERSION 0
-#define HF_HEADER_SIZE 11
+#define HF_VERSION 1
+#define HF_HEADER_SIZE 15
 
 #define HF_BLOCK_LOG 17
 #define HF_BLOCK (1u << HF_BLOCK_LOG) /* input bytes per block; also bounds every literal/match length */
