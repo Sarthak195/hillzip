@@ -40,19 +40,26 @@ static int put_tb(fw_t *w, uint32_t v, uint32_t range) {
     return fw_put(w, x & 1, 1);
 }
 
-/* Counts: truncated binary over the remaining total; a zero is followed by a run of further zeros in 2-bit chunks. */
+/* Counts: bit length class then mantissa, both truncated binary bounded by the remaining total; a zero is
+ * followed by a run of further zeros in 2-bit chunks. */
 static int write_norm(fw_t *w, const uint16_t *norm, int alpha, int tlog) {
     uint32_t rem = 1u << tlog;
     for (int s = 0; s < alpha && rem; s++) {
-        if (put_tb(w, norm[s], rem + 1)) return -1;
-        if (norm[s] == 0) {
+        uint32_t v = norm[s], maxe = 32u - (uint32_t)__builtin_clz(rem), e = v ? 32u - (uint32_t)__builtin_clz(v) : 0;
+        if (put_tb(w, e, maxe + 1)) return -1;
+        if (e >= 2) {
+            uint32_t lo = 1u << (e - 1), hi = (1u << e) - 1;
+            if (hi > rem) hi = rem;
+            if (put_tb(w, v - lo, hi - lo + 1)) return -1;
+        }
+        if (v == 0) {
             int r = 0;
             while (s + 1 + r < alpha && norm[s + 1 + r] == 0) r++;
             s += r;
             for (; r >= 3; r -= 3) if (fw_put(w, 3, 2)) return -1;
             if (fw_put(w, (uint32_t)r, 2)) return -1;
         }
-        rem -= norm[s];
+        rem -= v;
     }
     return 0;
 }

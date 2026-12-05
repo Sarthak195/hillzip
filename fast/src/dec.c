@@ -65,16 +65,27 @@ static inline uint32_t hb_get(br_t *b, unsigned n) {
     b->bits >>= n; b->nb -= (int)n;
     return v;
 }
+static inline uint32_t get_tb(br_t *b, uint32_t range) { /* truncated binary in [0, range) */
+    if (range <= 1) return 0;
+    int k = 31 - __builtin_clz(range);
+    uint32_t u = (2u << k) - range, v = hb_get(b, (unsigned)k);
+    if (v >= u) v = ((v << 1) | hb_get(b, 1)) - u;
+    return v;
+}
 static int read_norm(br_t *b, uint16_t *norm, int alpha, int tlog) {
     uint32_t rem = 1u << tlog;
     memset(norm, 0, FSE_MAXALPHA * sizeof *norm);
     for (int s = 0; s < alpha && rem; s++) {
-        uint32_t range = rem + 1, v;
-        int k = 31 - __builtin_clz(range);
-        uint32_t u = (2u << k) - range;
-        v = hb_get(b, (unsigned)k);
-        if (v >= u) v = ((v << 1) | hb_get(b, 1)) - u;
-        if (v > rem) return -1;
+        uint32_t maxe = 32u - (uint32_t)__builtin_clz(rem), e = get_tb(b, maxe + 1), v = 0;
+        if (e > maxe) return -1;
+        if (e == 1) v = 1;
+        else if (e >= 2) {
+            uint32_t lo = 1u << (e - 1), hi = (1u << e) - 1;
+            if (hi > rem) hi = rem;
+            if (lo > hi) return -1;
+            v = lo + get_tb(b, hi - lo + 1);
+            if (v > hi) return -1;
+        }
         norm[s] = (uint16_t)v; rem -= v;
         if (v == 0) {
             uint32_t r = 0, c;
