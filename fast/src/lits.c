@@ -4,12 +4,14 @@
  * the cheapest plan. Every table entry stores the offset of the next table, so within a run of literals the
  * context costs no extra lookup on the dependency chain. */
 #include <math.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include "hf.h"
 
 #define LC_NMODES 8 /* bits 0-1: context function, bit 2: separate contexts for the first literal of a run */
 #define LC_BASE 64
+#ifndef LC_MINGAIN
+#define LC_MINGAIN 15 /* per mille */
+#endif
 
 /* ctx = f(previous literal), always < LC_NCTX. */
 static void lc_map(int mode, uint8_t *m) {
@@ -366,7 +368,10 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode, cons
             for (uint32_t k = 0; k < ll; k++, q++) { pf[li] = k == 0; pv[li++] = q ? blk[q - 1] : prev0; }
             if (j < nseq) q += (size_t)seqs[j].ml + HF_MINMATCH;
         }
+        lplan base = pl;
+        pl.cost = pl.cost - pl.cost * LC_MINGAIN / 1000; /* a context plan must beat one table clearly: it decodes slower */
         if (plan_search(lit, pv, pf, n, &pl)) { free(pv); return -1; }
+        if (pl.mode < 0) pl = base;
     }
     int rc = 0, reuse = 0;
     if (pv && last->K >= 2) { /* can the previous block's tables code this one, and is that cheaper than a new header? */
