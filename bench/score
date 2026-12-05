@@ -1,14 +1,45 @@
 #!/bin/bash
-# Score one track of a hillzip tree on the bench VM.
+# Score one track of a hillzip tree on a bench VM.
 # usage: bench/score <max|fast> [tree=.] [corpus=/data/climb]   -> JSON on stdout
 # Ships only <tree>/<track>/{src,Makefile}; the VM runs its own trusted scorer
 # (/opt/hzbench, installed from main by bench/install-vm.sh), so a candidate
 # cannot change how it is measured. Exit 0 = ran; read .ok / .err in the JSON.
+# VMs: HZ_HOST pins one ssh alias; otherwise the first free VM of HZ_HOSTS (default
+# "hzb hzb2 hzb3", tried from a random start) is used. A run holds its VM exclusively
+# (flock on the directory /opt/hzbench, which every VM user can open; a lock file in /tmp
+# made by one user cannot be opened by another under fs.protected_regular), so two
+# measurements never share a VM. Ad-hoc work on a VM takes the same lock shared:
+# flock -s -n -E 75 /opt/hzbench <cmd>. When every VM stays busy for HZ_MAXWAIT seconds
+# (default 240) it prints {"ok":false,"err":"busy: ..."}, which is not a measurement:
+# run it again. The VM used is printed on stderr.
 set -euo pipefail
 TRACK=${1:?usage: bench/score <max|fast> [tree] [corpus]}
 T=$(cd "${2:-.}" && pwd); CORPUS=${3:-/data/climb}
 [ -d "$T/$TRACK/src" ] || { echo "{\"ok\":false,\"err\":\"no $TRACK/src in $T\"}"; exit 1; }
 TAG="$TRACK-$(basename "$T")-$$-$RANDOM"
-tar -C "$T/$TRACK" -cf - src Makefile | ssh -o ConnectTimeout=30 hzb \
-  "mkdir -p /work/$TAG && tar -xf - -C /work/$TAG && cd /work/$TAG && \
-   bash /opt/hzbench/score-vm.sh $TRACK $CORPUS 4; rc=\$?; cd / && rm -rf /work/$TAG; exit \$rc"
+PKG=$(mktemp); OUT=$(mktemp); trap 'rm -f "$PKG" "$OUT"' EXIT
+tar -C "$T/$TRACK" -cf "$PKG" src Makefile
+read -r -a HOSTS <<< "${HZ_HOST:-${HZ_HOSTS:-hzb hzb2 hzb3}}"
+N=${#HOSTS[@]}; MAXWAIT=${HZ_MAXWAIT:-240}
+REMOTE="mkdir -p /work/$TAG && tar -xf - -C /work/$TAG && cd /work/$TAG && bash /opt/hzbench/score-vm.sh $TRACK $CORPUS 4; rc=\$?; cd / && rm -rf /work/$TAG; exit \$rc"
+SSH=(ssh -o ConnectTimeout=10 -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
+start=$((RANDOM % N)); down=0
+while :; do
+  bad=0
+  for i in $(seq 0 $((N - 1))); do
+    h=${HOSTS[$(( (start + i) % N ))]}
+    rc=0
+    # -o: the lock stays with flock itself, so nothing the candidate starts can release or keep it.
+    "${SSH[@]}" "$h" "flock -o -n -E 75 /opt/hzbench bash -c '$REMOTE'" < "$PKG" > "$OUT" || rc=$?
+    [ "$rc" = 75 ] && continue                                             # busy: try the next VM
+    if [ "$rc" = 255 ] || [ ! -s "$OUT" ]; then                            # unreachable, or no JSON
+      bad=$((bad + 1)); echo "bench/score: no result from $h (exit $rc)" >&2; continue
+    fi
+    echo "bench/score: measured on $h" >&2
+    cat "$OUT"; exit "$rc"
+  done
+  [ "$bad" = "$N" ] && down=$((down + 1)) || down=0
+  [ "$down" -ge 3 ] && { echo "{\"ok\":false,\"err\":\"cannot reach any bench VM (${HOSTS[*]})\"}"; exit 1; }
+  [ "$SECONDS" -ge "$MAXWAIT" ] && { echo "{\"ok\":false,\"err\":\"busy: no bench VM was free for $MAXWAIT s; not a measurement, run again\"}"; exit 1; }
+  sleep $((20 + RANDOM % 20))
+done

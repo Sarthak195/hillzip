@@ -13,6 +13,7 @@ const A = args
 const REPO = 'C:/Users/Sarthak/Documents/hillzip'
 const WT = 'C:/Users/Sarthak/Documents/hillzip-wt'
 const R = A.round
+const SC = A.refHost ? `HZ_HOST=${A.refHost} bench/score` : 'bench/score'   // the integrator's scorer: one fixed VM
 
 const RESULT = {
   type: 'object',
@@ -39,13 +40,13 @@ Two tracks live side by side, each in its own directory with src/ and a Makefile
 - max/: LZ77 + adaptive binary range coder. Goal: beat xz -9e, i.e. smaller than 48,456,004 bytes on Silesia while compressing at >= 2.28 MB/s and decompressing at >= 100 MB/s.
 - fast/: brotli/zstd-class design. Goal: beat brotli -11, i.e. smaller than 49,564,563 bytes while compressing at >= 0.67 MB/s and decompressing at >= 376 MB/s.
 Speeds are single-thread CPU time over the whole corpus (the gates are the competitors' own measured speeds plus 3%).
-Scoring: \`bench/score <track> <tree>\` (Git Bash) ships <tree>/<track>/{src,Makefile} to the aarch64 bench VM (Neoverse-V2, Ubuntu 24.04, gcc 13; ssh alias hzb). It builds there, round-trips all 12 Silesia files (211,938,580 bytes) byte-exactly through the CLI (\`hz c\` / \`hz d\` on stdin/stdout, no file names), and prints one JSON object: ok (round-trip AND both speed gates), total_out, c_mbps, d_mbps, err, files[]. A run takes 0.5-4 minutes. The scorer on the VM is root-owned and fixed; only its JSON counts. This Windows laptop has no C compiler and no jq: parse the JSON with python, and for ad-hoc tests use \`ssh hzb\` in /work/<your-own-dir>.
+Scoring: \`bench/score <track> <tree>\` (Git Bash) ships <tree>/<track>/{src,Makefile} to one of three identical aarch64 bench VMs (Neoverse-V2, 4 cores, Ubuntu 24.04, gcc 13; ssh aliases hzb, hzb2, hzb3), whichever is free. It builds there, round-trips all 12 Silesia files (211,938,580 bytes) byte-exactly through the CLI (\`hz c\` / \`hz d\` on stdin/stdout, no file names), and prints one JSON object: ok (round-trip AND both speed gates), total_out, c_mbps, d_mbps, err, files[]. A run takes 0.5-4 minutes and holds its VM alone. When all three VMs are busy it waits, and after 4 minutes of waiting it returns ok:false with an err starting \"busy\": that is not a measurement and does not count against your score runs, so run it again. Give every bench/score call a Bash timeout of 600000 ms. The scorer on the VM is root-owned and fixed; only its JSON counts. This Windows laptop has no C compiler and no jq: parse the JSON with python. For ad-hoc tests use any of the VMs, in /work/<your-own-dir>, always in this form, so they never run during a measurement: \`ssh hzb2 \"cd /work/<dir> && flock -s -n -E 75 /opt/hzbench timeout 120 bash -c '<commands>'\"\`. Exit code 75 means a measurement is running on that VM: use another VM, or wait 30 s. Keep each such command under 2 minutes.
 Rules:
 - One idea, done well. Keep the change focused, so it can be combined with other agents' changes.
 - Generic only: no detection of specific corpus files (no file sizes, hashes, magic strings or tables tuned on Silesia content). A held-out corpus you cannot see checks that gains generalise.
 - Output stays self-contained. The decoder stays bounds-checked on malformed input: it never crashes and never reads or writes out of bounds. Single-threaded C (gnu11), libc and libm only. ARM NEON intrinsics are allowed only with a portable #else path.
 - Do not modify bench/. Makefile changes are limited to the CFLAGS of your own track.
-- Keep speeds a few % above the gates: other agents share the VM, so timings jitter.
+- Keep speeds a few % above the gates: the VMs differ by a few % and timings jitter.
 - Never touch main, other worktrees, or sudo. /srv on the VM holds the held-out corpus and is readable by root only: do not list or read it.
 - Never open or edit prompts.md, anything under prompts/, or results/: they hold the owner's notes and held-out data, which must stay unseen. Never edit README.md or bench/. If you have questions for the owner, or suggestions, put them in your returned summary or notes; the main agent asks the owner.
 - Git: stage explicit paths (never -A or .), use conventional commit messages, and commit after each working step. Do not use em-dashes in anything you write (code comments, commits).`
@@ -101,15 +102,17 @@ function integratorPrompt(track, cands) {
 
 You integrate round ${R} for track "${track}". ${cur}
 Candidate results from this round's jobs follow. They are claims: only scores you run yourself count.
-${JSON.stringify(cands, null, 1)}
+${A.refHost ? `Measure everything on one VM, so every comparison shares a machine: every score you run, in every step below, is \`${SC} ...\`. If that VM cannot be reached, do not switch VMs: stop, and report it in notes with improved false.
+` : ''}${A.refHost && b ? `Before step 1, score main's ${track} code on that VM: \`${SC} ${track} ${REPO}\`. Its total_out must equal ${b.total_out}; if it does not, stop, and report it in notes with improved false. Use its ok, c_mbps and d_mbps as the current best's in the rule below.
+` : ''}${JSON.stringify(cands, null, 1)}
 Acceptance rule (apply it exactly). A verified result V improves on X when V.ok is true and one of these holds:
 - V.total_out < X.total_out;
 - V.total_out <= X.total_out and (V.d_mbps >= 1.05 * X.d_mbps or V.c_mbps >= 1.05 * X.c_mbps);
 - V.total_out <= 1.0001 * X.total_out and V.d_mbps >= 1.10 * X.d_mbps (a decode-speed enabler: at most 0.01% bigger, at least 10% faster to decompress).
 If X.ok is false, or X is none, any ok V improves on it.
 Steps:
-1. For each candidate that claims to improve on the current best, re-score its branch tip yourself: \`bench/score ${track} <its worktree path>\`. The worktree path is ${WT}/r${R}-<id>. If it is missing, create a fresh worktree from the branch.
-2. Combine. Create a worktree ${WT}/r${R}-${track}-merge on a new branch climb/r${R}-${track}-merge, starting at the best verified improver's tip. Try adding each other verified improver with git merge or cherry-pick, resolving conflicts so that both ideas work. Re-score after each addition. Keep it only if the combined result improves on the running candidate by the rule; otherwise \`git reset --hard\` back. When it is cheap, also try a non-improving candidate that complements an accepted one, for example a decoder speed-up that lets a model gain fit under the decode gate. Use at most ${A.integratorRuns || 6} score runs in this step.
+1. For each candidate that claims to improve on the current best, re-score its branch tip yourself: \`${SC} ${track} <its worktree path>\`. The worktree path is ${WT}/r${R}-<id>. If it is missing, create a fresh worktree from the branch.
+2. Combine. Create a worktree ${WT}/r${R}-${track}-merge on a new branch climb/r${R}-${track}-merge, starting at the best verified improver's tip. Try adding each other verified improver with git merge or cherry-pick, resolving conflicts so that both ideas work. Re-score after each addition (\`${SC} ${track} ${WT}/r${R}-${track}-merge\`). Keep it only if the combined result improves on the running candidate by the rule; otherwise \`git reset --hard\` back. When it is cheap, also try a non-improving candidate that complements an accepted one, for example a decoder speed-up that lets a model gain fit under the decode gate. Use at most ${A.integratorRuns || 6} score runs in this step.
 Candidates with kind "feature" are owner-approved features, not size improvements. Apply each one last, on top of the combined candidate; if no candidate improved, start the merge branch at main and apply the feature alone. Keep it if the re-score is ok and total_out grew by at most the feature's maxGrowth (in its candidate entry; 48 bytes if absent) over the candidate it was applied to. A feature that fixes code another job also changed or ported (for example a fix in max/src/filter.c when fast gained a port of that file) should be applied to that port too: that counts as porting an approved job. A kept feature counts as an improvement for step 3, so it is merged even when it is the only change. A feature whose track is "both" changed max/ and fast/ on one branch: take only your track's half, as a patch: \`git diff $(git merge-base HEAD <branch>) <branch> -- ${track}/ | git apply --3way\`, resolve any conflicts so that the feature and the merged jobs both work, then commit. Never use \`git checkout <branch> -- <dir>\`: it replaces the whole directory with the branch's older files and silently drops the merged jobs.
 ${(A.integratorNotes || {})[track] ? 'Merge order and speed budget for this round, from the main agent: ' + A.integratorNotes[track] : ''}
 Scope: combine only the approved jobs above. Porting an approved job's idea onto the merged base counts as combining when a plain merge does not apply. Do not add ideas of your own, however small; list them in notes as suggestions for the owner's next plan.
