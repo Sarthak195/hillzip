@@ -185,7 +185,7 @@ static void bt_batch(mf *m, size_t pos, unsigned nb, const uint32_t *vs, const u
 }
 
 /* How many positions starting at pos can be walked together (at most want, and only while pos + j + 4 <= n,
- * with distinct hash groups). Fills the per-lane hashes. */
+ * with distinct hash groups: positions in one group share a tree, so their walks depend on each other). Fills the per-lane hashes. */
 static inline unsigned batch_prepare(const mf *m, size_t pos, unsigned want, uint32_t *vs, uint32_t *i3s, uint32_t *i4s) {
     unsigned nb = 0;
     if (pos + want > m->wsize) want = 1; /* a slot of the cyclic child array would be reused within the batch */
@@ -194,7 +194,7 @@ static inline unsigned batch_prepare(const mf *m, size_t pos, unsigned want, uin
         memcpy(&v, m->buf + pos + nb, 4);
         uint32_t a = hash3(v), b = hash4(m, v);
         unsigned j = 0;
-        while (j < nb && i3s[j] != a && i4s[j] != b) j++;
+        while (j < nb && i4s[j] != b) j++;
         if (j < nb) break;
         vs[nb] = v; i3s[nb] = a; i4s[nb] = b; nb++;
     }

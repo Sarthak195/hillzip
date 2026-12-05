@@ -5,6 +5,9 @@
 #include "hz.h"
 #include "mf.h"
 #include "rc.h"
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 #define LZ_NSTATE 27 /* last three symbol kinds */
 #define LZ_NREP 4
@@ -281,13 +284,33 @@ static uint32_t mlit_price(const lz_model *m, unsigned ctx, unsigned byte, unsig
 }
 
 /* ---- optimum parser: forward DP over a window, LZMA style ---- */
-typedef struct {
-    uint32_t price;
-    int32_t prev;  /* node this symbol starts from */
-    int32_t back;  /* -1 literal, 0..3 rep slot, 4 + zero-based distance for a new match */
-} opt_t;
+/* The nodes are kept as three parallel arrays so a run of them can be relaxed with vector ops:
+ * oprice = cheapest cost to reach the node, oprev = node its last symbol starts from,
+ * oback = -1 literal, 0..3 rep slot, 4 + zero-based distance for a new match. */
 
 #define OPT_CAP (OPT_N + LZ_MAX_LEN + 8)
+
+/* Relax nodes cur + lo .. cur + hi with price pp(l) = base + lpz[l - LZ_MIN_LEN] (strictly cheaper wins). */
+static inline void relax_run(uint32_t *price, int32_t *prev, int32_t *back, const uint16_t *lpz, uint32_t base,
+                             uint32_t lo, uint32_t hi, uint32_t cur, int32_t bk) {
+    uint32_t l = lo;
+#if defined(__ARM_NEON)
+    const uint32x4_t vb = vdupq_n_u32(base);
+    const int32x4_t vcur = vdupq_n_s32((int32_t)cur), vbk = vdupq_n_s32(bk);
+    for (; l + 3 <= hi; l += 4) {
+        uint32x4_t pp = vaddq_u32(vb, vmovl_u16(vld1_u16(lpz + (l - LZ_MIN_LEN))));
+        uint32x4_t old = vld1q_u32(price + cur + l);
+        uint32x4_t lt = vcltq_u32(pp, old);
+        vst1q_u32(price + cur + l, vbslq_u32(lt, pp, old));
+        vst1q_s32(prev + cur + l, vbslq_s32(lt, vcur, vld1q_s32(prev + cur + l)));
+        vst1q_s32(back + cur + l, vbslq_s32(lt, vbk, vld1q_s32(back + cur + l)));
+    }
+#endif
+    for (; l <= hi; l++) {
+        uint32_t pp = base + lpz[l - LZ_MIN_LEN];
+        if (pp < price[cur + l]) { price[cur + l] = pp; prev[cur + l] = (int32_t)cur; back[cur + l] = bk; }
+    }
+}
 
 int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, size_t *out_n) {
     *out = NULL; *out_n = 0;
@@ -304,7 +327,8 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
     in = copy;
     mf *mf = mf_new(in, n, p);
     prices *pr = (prices *)malloc(sizeof *pr);
-    opt_t *opt = (opt_t *)malloc(OPT_CAP * sizeof *opt);
+    uint32_t *oprice = (uint32_t *)calloc(OPT_CAP + 8, sizeof *oprice);
+    int32_t *oprev = (int32_t *)calloc(OPT_CAP + 8, sizeof *oprev), *oback = (int32_t *)calloc(OPT_CAP + 8, sizeof *oback);
     uint8_t *ost = (uint8_t *)malloc(OPT_CAP);
     uint32_t (*orep)[LZ_NREP] = (uint32_t (*)[LZ_NREP])malloc(OPT_CAP * sizeof *orep);
     uint32_t *stk_len = (uint32_t *)malloc(OPT_CAP * sizeof *stk_len);
@@ -313,7 +337,7 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
     rc_enc_init(&e);
     rc_enc_put(&e, (uint8_t)(p->lc | (p->lp << 4))); /* model parameters travel in the stream */
     rc_enc_put(&e, (uint8_t)p->pb);
-    if (!mf || !pr || !opt || !ost || !orep || !stk_len || !stk_back) goto fail;
+    if (!mf || !pr || !oprice || !oprev || !oback || !ost || !orep || !stk_len || !stk_back) goto fail;
 
     const lz_model *model = c.m;
     const uint32_t nice = (uint32_t)p->nice_len;
@@ -323,15 +347,15 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
     while (pos < n) {
         if (pos - last_refresh >= 512) { build_prices(pr, model, npctx); last_refresh = pos; }
         uint32_t cur = 0, lenend = 0, end;
-        opt[0].price = 0;
+        oprice[0] = 0;
         ost[0] = (uint8_t)c.st;
         memcpy(orep[0], c.rep, sizeof c.rep);
         for (;;) {
             const size_t ap = pos + cur;
             const uint32_t avail = (uint32_t)(n - ap < LZ_MAX_LEN ? n - ap : LZ_MAX_LEN);
             if (cur > 0) { /* derive this node's state from its predecessor */
-                uint32_t pv = (uint32_t)opt[cur].prev;
-                int32_t bk = opt[cur].back;
+                uint32_t pv = (uint32_t)oprev[cur];
+                int32_t bk = oback[cur];
                 memcpy(orep[cur], orep[pv], sizeof orep[0]);
                 unsigned kind;
                 if (bk < 0) kind = K_LIT;
@@ -347,7 +371,7 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
             }
             const unsigned st = ost[cur], pctx = (unsigned)ap & c.pmask;
             const uint32_t *reps = orep[cur];
-            const uint32_t base = opt[cur].price;
+            const uint32_t base = oprice[cur];
 
             uint32_t nm;
             const mf_match *mm = mf_find(mf, ap, &nm);
@@ -378,7 +402,7 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
                     price = base + pm1 + pbit(model->is_rep[st], 0) + pr->len[0][pctx][len - LZ_MIN_LEN]
                           + pr->slot[len - LZ_MIN_LEN < 3 ? len - LZ_MIN_LEN : 3][slot] + dist_foot_price(pr, d0, slot);
                 }
-                opt[cur + len].price = price; opt[cur + len].prev = (int32_t)cur; opt[cur + len].back = bk;
+                oprice[cur + len] = price; oprev[cur + len] = (int32_t)cur; oback[cur + len] = bk;
                 end = cur + len;
                 mf_skip(mf, pos + end);
                 break;
@@ -387,18 +411,18 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
             uint32_t reach = cur + 1;
             if (mainlen > reach - cur) reach = cur + mainlen;
             if (rbest > reach - cur) reach = cur + rbest;
-            while (lenend < reach) opt[++lenend].price = PRICE_INF;
+            while (lenend < reach) oprice[++lenend] = PRICE_INF;
             {
                 unsigned prev = ap ? in[ap - 1] : 0;
                 const unsigned lctx = (((unsigned)ap & c.lmask) << c.lc) + (prev >> (8 - c.lc));
                 uint32_t lp = base + pbit(model->is_match[st][pctx], 0)
                             + (st % 3 != K_LIT ? mlit_price(model, lctx, in[ap], in[ap - reps[0] - 1])
                                                : lit_price(model, lctx, in[ap]));
-                if (lp < opt[cur + 1].price) { opt[cur + 1].price = lp; opt[cur + 1].prev = (int32_t)cur; opt[cur + 1].back = -1; }
+                if (lp < oprice[cur + 1]) { oprice[cur + 1] = lp; oprev[cur + 1] = (int32_t)cur; oback[cur + 1] = -1; }
             }
             if (short_ok) { /* one-byte rep0 */
                 uint32_t sp = base + pm1 + pbit(model->is_rep[st], 1) + pbit(model->rep_sel[st][0], 0) + pbit(model->rep0_long[st][pctx], 0);
-                if (sp < opt[cur + 1].price) { opt[cur + 1].price = sp; opt[cur + 1].prev = (int32_t)cur; opt[cur + 1].back = 0; }
+                if (sp < oprice[cur + 1]) { oprice[cur + 1] = sp; oprev[cur + 1] = (int32_t)cur; oback[cur + 1] = 0; }
             }
             if (rbest >= LZ_MIN_LEN) {
                 const uint32_t rb = base + pm1 + pbit(model->is_rep[st], 1);
@@ -407,10 +431,7 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
                     uint32_t bp = rb + pbit(model->rep_sel[st][0], r > 0) + (r == 0 ? pbit(model->rep0_long[st][pctx], 1) : 0)
                                 + (r > 0 ? pbit(model->rep_sel[st][1], r > 1) : 0) + (r > 1 ? pbit(model->rep_sel[st][2], r > 2) : 0);
                     const uint16_t *lpz = pr->len[1][pctx];
-                    for (uint32_t l = LZ_MIN_LEN; l <= rl[r]; l++) {
-                        uint32_t pp = bp + lpz[l - LZ_MIN_LEN];
-                        if (pp < opt[cur + l].price) { opt[cur + l].price = pp; opt[cur + l].prev = (int32_t)cur; opt[cur + l].back = r; }
-                    }
+                    relax_run(oprice, oprev, oback, lpz, bp, LZ_MIN_LEN, rl[r], cur, r);
                 }
             }
             if (nm) {
@@ -423,10 +444,11 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
                     uint32_t dp[4];
                     for (int q = 0; q < 4; q++) dp[q] = mb + foot + pr->slot[q][slot];
                     int32_t bk = LZ_NREP + (int32_t)d0;
-                    for (; l <= mm[k].len; l++) {
-                        uint32_t pp = dp[l - LZ_MIN_LEN < 3 ? l - LZ_MIN_LEN : 3] + lpz[l - LZ_MIN_LEN];
-                        if (pp < opt[cur + l].price) { opt[cur + l].price = pp; opt[cur + l].prev = (int32_t)cur; opt[cur + l].back = bk; }
+                    for (; l <= mm[k].len && l < LZ_MIN_LEN + 3; l++) { /* the length class changes the slot price */
+                        uint32_t pp = dp[l - LZ_MIN_LEN] + lpz[l - LZ_MIN_LEN];
+                        if (pp < oprice[cur + l]) { oprice[cur + l] = pp; oprev[cur + l] = (int32_t)cur; oback[cur + l] = bk; }
                     }
+                    if (l <= mm[k].len) { relax_run(oprice, oprev, oback, lpz, dp[3], l, mm[k].len, cur, bk); l = mm[k].len + 1; }
                 }
             }
             cur++;
@@ -434,7 +456,7 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
         }
         /* walk the chosen path back from end, then emit it forwards */
         int k = 0;
-        for (uint32_t i = end; i > 0; i = (uint32_t)opt[i].prev) { stk_len[k] = i - (uint32_t)opt[i].prev; stk_back[k] = opt[i].back; k++; }
+        for (uint32_t i = end; i > 0; i = (uint32_t)oprev[i]) { stk_len[k] = i - (uint32_t)oprev[i]; stk_back[k] = oback[i]; k++; }
         size_t q = pos;
         while (k-- > 0) {
             int32_t bk = stk_back[k];
@@ -447,13 +469,13 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
         pos += end;
     }
     rc_enc_flush(&e);
-    mf_free(mf); free(pr); free(opt); free(ost); free(orep); free(stk_len); free(stk_back);
+    mf_free(mf); free(pr); free(oprice); free(oprev); free(oback); free(ost); free(orep); free(stk_len); free(stk_back);
     free(c.m); free(copy);
     if (e.err) { free(e.buf); return -1; }
     *out = e.buf; *out_n = e.len;
     return 0;
 fail:
-    mf_free(mf); free(pr); free(opt); free(ost); free(orep); free(stk_len); free(stk_back);
+    mf_free(mf); free(pr); free(oprice); free(oprev); free(oback); free(ost); free(orep); free(stk_len); free(stk_back);
     free(c.m); free(copy); free(e.buf);
     return -1;
 }
