@@ -148,23 +148,22 @@ static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *e
 #define SEQ(LAST) do { \
         rb_refill(&r); \
         fd_t el = dl[((size_t)ll_ctx(plb, pmb) << FSE_MAXLOG) + sl]; \
+        if (!(LAST)) sl = (el.nstate + rb_get(&r, el.nb)) & FSE_MAXSTATE; \
         fd_t em = dm[((size_t)ml_ctx(el.vbase) << FSE_MAXLOG) + sm]; \
+        if (!(LAST)) sm = (em.nstate + rb_get(&r, em.nb)) & FSE_MAXSTATE; \
         fd_t eo = dof[((size_t)of_ctx(el.vbase, em.vbase) << FSE_MAXLOG) + so]; \
-        uint32_t ofv = eo.vbase + rb_get(&r, eo.xbits); \
-        uint32_t ml = em.vbase + rb_get(&r, em.xbits); \
+        if (!(LAST)) so = (eo.nstate + rb_get(&r, eo.nb)) & FSE_MAXSTATE; \
+        uint32_t low = 0; \
         if (eo.vbase >= 16) { \
             fd_t ex = dlo[sx]; \
-            ofv = of_join(ofv, ex.vbase); \
+            low = ex.vbase; \
             sx = (ex.nstate + rb_get(&r, ex.nb)) & FSE_MAXSTATE; \
         } \
+        plb = el.vbase; pmb = em.vbase; \
         rb_refill(&r); \
         uint32_t ll = el.vbase + rb_get(&r, el.xbits); \
-        if (!(LAST)) { \
-            sl = (el.nstate + rb_get(&r, el.nb)) & FSE_MAXSTATE; \
-            sm = (em.nstate + rb_get(&r, em.nb)) & FSE_MAXSTATE; \
-            so = (eo.nstate + rb_get(&r, eo.nb)) & FSE_MAXSTATE; \
-            plb = el.vbase; pmb = em.vbase; \
-        } \
+        uint32_t ml = em.vbase + rb_get(&r, em.xbits); \
+        uint32_t ofv = of_join(eo.vbase + rb_get(&r, eo.xbits), low); \
         if (exec_seq(s, ll, ml, ofv)) return -1; \
     } while (0)
     for (uint32_t i = 0; i + 1 < nseq; i++) SEQ(0);

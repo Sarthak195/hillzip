@@ -194,6 +194,15 @@ int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode) {
         uint32_t cl = vcode(s[i].ll), cm = vcode(s[i].ml), co = of_code(hi), lb = vcode_base(cl), mb = vcode_base(cm);
         const uint32_t c[3] = { cl, cm, co };
         const int tix[3] = { (int)ll_ctx(i ? vcode_base(vcode(s[i - 1].ll)) : 0, i ? vcode_base(vcode(s[i - 1].ml)) : 0), T_ML + (int)ml_ctx(lb), T_OF + (int)of_ctx(lb, mb) };
+        /* decoder reads: state transitions ll, ml, of, lo; then extra bits ll, ml, of. Written in reverse. */
+        if (!rc) rc = fw_put(&w, hi - of_base(co), (int)of_xbits(co));
+        if (!rc) rc = fw_put(&w, s[i].ml - vcode_base(cm), (int)vcode_xbits(cm));
+        if (!rc) rc = fw_put(&w, s[i].ll - vcode_base(cl), (int)vcode_xbits(cl));
+        if (!rc && hi >= 16 && slog[3]) {
+            uint32_t nb, ns = enc_state(&ct[T_LO], x[3], low, &nb);
+            rc = fw_put(&w, x[3] & ((1u << nb) - 1), (int)nb);
+            x[3] = ns;
+        }
         for (int k = 2; k >= 0 && !rc; k--) {
             if (!slog[k]) continue;
             const fct_t *tc = &ct[tix[k]];
@@ -207,14 +216,6 @@ int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode) {
                 x[k] = ns;
             }
         }
-        if (!rc) rc = fw_put(&w, s[i].ll - vcode_base(cl), (int)vcode_xbits(cl));
-        if (!rc && hi >= 16 && slog[3]) {
-            uint32_t nb, ns = enc_state(&ct[T_LO], x[3], low, &nb);
-            rc = fw_put(&w, x[3] & ((1u << nb) - 1), (int)nb);
-            x[3] = ns;
-        }
-        if (!rc) rc = fw_put(&w, s[i].ml - vcode_base(cm), (int)vcode_xbits(cm));
-        if (!rc) rc = fw_put(&w, hi - of_base(co), (int)of_xbits(co));
     }
     for (int k = NS - 1; k >= 0 && !rc; k--) if (slog[k]) rc = fw_put(&w, x[k] - (1u << slog[k]), slog[k]);
     if (!rc) rc = fw_put(&w, 1, 1);
