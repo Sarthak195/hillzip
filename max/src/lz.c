@@ -42,6 +42,7 @@ typedef struct {
     prob_t is_match[LZ_NSTATE][1 << LZ_PB_MAX];
     prob_t is_rep[LZ_NSTATE];
     prob_t rep_sel[LZ_NSTATE][LZ_NREP - 1];
+    prob_t rep0_long[LZ_NSTATE][1 << LZ_PB_MAX]; /* rep0: 0 = one-byte short rep, 1 = a match of 2 or more */
     prob_t lit[1 << LZ_LIT_BITS][LZ_LIT_SIZE];
     len_model len, rep_len;
     prob_t dist_slot[4][LZ_SLOTS];          /* by min(len-2, 3) */
@@ -182,8 +183,10 @@ static void put_rep(rc_enc *e, lz_ctx *c, size_t pos, int r, uint32_t len) {
     if (r > 0) {
         rc_enc_bit(e, &m->rep_sel[c->st][1], r > 1);
         if (r > 1) rc_enc_bit(e, &m->rep_sel[c->st][2], r > 2);
+    } else {
+        rc_enc_bit(e, &m->rep0_long[c->st][pctx], len > 1);
     }
-    enc_len(e, &m->rep_len, len - LZ_MIN_LEN, pctx);
+    if (len > 1) enc_len(e, &m->rep_len, len - LZ_MIN_LEN, pctx);
     rep_touch(c, r);
     hist_push(c, K_REP);
 }
@@ -349,11 +352,12 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
             uint32_t nm = mf_find(mf, ap, avail, mm);
             uint32_t mainlen = nm ? mm[nm - 1].len : 0;
             uint32_t rl[LZ_NREP], rbest = 0;
-            int rbi = 0;
+            int rbi = 0, short_ok = 0;
             for (int r = 0; r < LZ_NREP; r++) {
                 rl[r] = 0;
                 if (reps[r] >= ap) continue;
                 uint32_t l = mf_match_len(in + ap, in + ap - 1 - reps[r], avail);
+                if (r == 0 && l >= 1) short_ok = 1;
                 if (l < LZ_MIN_LEN) continue;
                 rl[r] = l;
                 if (l > rbest) { rbest = l; rbi = r; }
@@ -365,7 +369,8 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
                     len = rbest; bk = rbi;
                     price = base + pm1 + pbit(model->is_rep[st], 1) + pbit(model->rep_sel[st][0], rbi > 0)
                           + (rbi > 0 ? pbit(model->rep_sel[st][1], rbi > 1) : 0)
-                          + (rbi > 1 ? pbit(model->rep_sel[st][2], rbi > 2) : 0) + pr->len[1][pctx][len - LZ_MIN_LEN];
+                          + (rbi > 1 ? pbit(model->rep_sel[st][2], rbi > 2) : 0) + (rbi == 0 ? pbit(model->rep0_long[st][pctx], 1) : 0)
+                          + pr->len[1][pctx][len - LZ_MIN_LEN];
                 } else {
                     len = mainlen; bk = LZ_NREP + (int32_t)mm[nm - 1].dist - 1;
                     uint32_t d0 = mm[nm - 1].dist - 1, slot = dist_slot_of(d0);
@@ -390,11 +395,15 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
                                                : lit_price(model, lctx, in[ap]));
                 if (lp < opt[cur + 1].price) { opt[cur + 1].price = lp; opt[cur + 1].prev = (int32_t)cur; opt[cur + 1].back = -1; }
             }
+            if (short_ok) { /* one-byte rep0 */
+                uint32_t sp = base + pm1 + pbit(model->is_rep[st], 1) + pbit(model->rep_sel[st][0], 0) + pbit(model->rep0_long[st][pctx], 0);
+                if (sp < opt[cur + 1].price) { opt[cur + 1].price = sp; opt[cur + 1].prev = (int32_t)cur; opt[cur + 1].back = 0; }
+            }
             if (rbest >= LZ_MIN_LEN) {
                 const uint32_t rb = base + pm1 + pbit(model->is_rep[st], 1);
                 for (int r = 0; r < LZ_NREP; r++) {
                     if (!rl[r]) continue;
-                    uint32_t bp = rb + pbit(model->rep_sel[st][0], r > 0)
+                    uint32_t bp = rb + pbit(model->rep_sel[st][0], r > 0) + (r == 0 ? pbit(model->rep0_long[st][pctx], 1) : 0)
                                 + (r > 0 ? pbit(model->rep_sel[st][1], r > 1) : 0) + (r > 1 ? pbit(model->rep_sel[st][2], r > 2) : 0);
                     const uint16_t *lpz = pr->len[1][pctx];
                     for (uint32_t l = LZ_MIN_LEN; l <= rl[r]; l++) {
@@ -558,6 +567,13 @@ static int dec_fast(lz_ctx *c, rc_dec *dp, uint8_t *out, size_t *ppos, size_t ou
         if (rcf_flag(&d, &m->is_rep[st])) {
             if (!rcf_flag(&d, &m->rep_sel[st][0])) {
                 dist = rep0;
+                if (!rcf_flag(&d, &m->rep0_long[st][pctx])) { /* short rep: one byte */
+                    if (dist >= pos) { rc = -1; break; }
+                    out[pos] = out[pos - dist - 1];
+                    pos++;
+                    st = st_next[st][K_REP];
+                    continue;
+                }
             } else if (!rcf_flag(&d, &m->rep_sel[st][1])) {
                 dist = rep1; rep1 = rep0; rep0 = dist;
             } else if (!rcf_flag(&d, &m->rep_sel[st][2])) {
@@ -611,12 +627,14 @@ int lz_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n, co
         } else {
             uint32_t len, dist;
             if (rc_dec_bit(&d, &m->is_rep[c.st])) {
-                int r = 0;
+                int r = 0, one = 0;
                 if (rc_dec_bit(&d, &m->rep_sel[c.st][0])) {
                     r = 1;
                     if (rc_dec_bit(&d, &m->rep_sel[c.st][1])) r = 2 + (int)rc_dec_bit(&d, &m->rep_sel[c.st][2]);
+                } else {
+                    one = !rc_dec_bit(&d, &m->rep0_long[c.st][pctx]);
                 }
-                len = LZ_MIN_LEN + dec_len(&d, &m->rep_len, pctx);
+                len = one ? 1 : LZ_MIN_LEN + dec_len(&d, &m->rep_len, pctx);
                 dist = c.rep[r];
                 rep_touch(&c, r);
                 hist_push(&c, K_REP);
