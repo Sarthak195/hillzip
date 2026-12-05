@@ -1,0 +1,49 @@
+diff --git a/compiler/arm64_emit.c b/compiler/arm64_emit.c
+index c2818a2..24f0889 100644
+--- a/compiler/arm64_emit.c
++++ b/compiler/arm64_emit.c
+@@ -1,18 +1,29 @@
++#if !defined(__APPLE__)
++#define _GNU_SOURCE
++#endif
+ #include "arm64_emit.h"
+ 
+ #include <errno.h>
++#if defined(__APPLE__)
+ #include <libkern/OSCacheControl.h>
+ #include <mach/mach_time.h>
+-#include <pthread.h>
+ #include <pthread/qos.h>
++#else
++#include <time.h>
++#endif
++#include <pthread.h>
+ #include <string.h>
+ #include <sys/mman.h>
++#ifndef MAP_JIT
++#define MAP_JIT 0
++#endif
+ #include <unistd.h>
+ 
+ /* ============================================================================
+  * Timing & Apple Silicon Clock Calibration
+  * ============================================================================ */
+ 
++#if defined(__APPLE__)
+ static mach_timebase_info_data_t g_tb = {0, 0};
+ 
+ uint64_t paca_now_ns(void) {
+@@ -23,6 +34,13 @@ uint64_t paca_now_ns(void) {
+     if (g_tb.numer == g_tb.denom) return t;
+     return (uint64_t)(((__uint128_t)t * g_tb.numer) / g_tb.denom);
+ }
++#else
++uint64_t paca_now_ns(void) {
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
++}
++#endif
+ 
+ void paca_request_pcore(void) {
+ #if defined(__APPLE__)

@@ -94,10 +94,28 @@ The agent answered from the workflow's progress journal and git, without interru
 
 The agent held round 3 and checked both points: a research workflow on brotli's own benchmark data, and the quiet head-to-head timing that was already running (see section 3b, "Round 2 results").
 
+Its answer on brotli's own data: partly. The brotli authors' 2015 study used Canterbury (11 files, a geometric mean of per-file results), a crawl of 1,285 web pages that was never published, and enwik8. Our held-out set has enwik8, and Canterbury only as one concatenated file. Their 2019 journal paper reportedly used 1 GiB blocks of Mingw, Census and Wikipedia data (only the Mingw use is backed by quoted paper text). None of these are in our sets, and the exact blocks are not published. Silesia appears in none of their sources. The full table, with sources and download links, is in `results/brotli-datasets.json`.
+
 **Me (while those checks ran):**
 > go through this one, and test it against ours https://github.com/runablehq/paca
 
-The agent cloned the repository into a separate folder outside this repo, had a review workflow read it, and built and timed it on the same VM with the same harness as our tracks.
+The agent cloned the repository into a separate folder outside this repo, had a review workflow read it, and built and timed it on the same VM with the same harness as our tracks. Its first timing attempt overlapped with a held-out run, because a finish marker left by an aborted first start let the next step begin early. The agent stopped both runs, discarded their numbers and reran everything from one sequential script.
+
+Results, with all seven codecs in one run per corpus (`results/paca/NOTES.md`): paca -9 is within 0.9% of xz -9e's size on Silesia and 0.6% on held-out, and decompresses 3.6 to 5 times faster than xz. It beats our fast track on size (3.7 to 5.1% smaller) and on compression speed. Our max track is still the smallest of all seven codecs on both corpora (4.6% smaller than paca -9 on Silesia, 0.7% on held-out), but paca -9 decompresses 3 to 4 times faster than max. A malformed-input test of 21,600 cases, 9,201 of them past paca's checksums into its block decoders, found no memory error, crash or hang.
+
+**Me (while paca was being timed):**
+> u may also run up more VM's to reduce wait time, create another 8 core vm
+
+GCP refused the second 8-core VM, and the agent asked:
+
+| Question | Options | My answer |
+|---|---|---|
+| GCP caps this project at 12 vCPUs in total, and the bench VM already uses 8, so a second 8-core VM is refused by quota. I've started copying the bench VM's disk, which any second VM needs. How should I add capacity? | 4-core VM now (recommended) / Raise quota, then 8-core / Both / No second VM | **Raise quota, then 8-core** |
+
+Before the agent acted on that answer, I changed it:
+> only use 3 4 core vms, honor the 12 core limit
+
+The agent requested no quota increase. It shrank the bench VM from 8 to 4 cores and added two 4-core clones of its disk. The first clone is in Delhi: GCP also caps Axion VMs at 8 vCPUs per region, and the 8-core bench VM still filled Mumbai's 8 at the time. After the shrink, the second clone fit in Mumbai. Before scoring on them, the agent timed our two tracks, xz and brotli on each VM against the 8-core reference (section 4, rows 29 to 31).
 
 ## 3b. Round plans I approved
 
@@ -179,14 +197,16 @@ Correction: when it first reported round 1, the main agent told me the held-out 
 
 The main agent then re-timed both tracks against their competitors on the idle VM, with the same method as round 1: one job at a time, interleaved file by file, fastest of 3 compress and 5 decompress runs (`bench/compare-vm.sh`, raw data in `results/r2/compare-*.jsonl`):
 
-| Pair | Corpus | hz (compress / decompress) | Competitor | Speed margin |
-|---|---|---|---|---|
-| max vs xz -9e | Silesia | 3.58 / 113.5 MB/s | 2.24 / 95.8 MB/s | +60% compress, +18% decompress; faster on 12/12 and 11/12 files |
-| max vs xz -9e | Held-out | 2.56 / 101.4 MB/s | 1.66 / 92.0 MB/s | +54% compress, +10% decompress; faster on 14/15 and 15/15 files |
-| fast vs brotli -11 | Silesia | 2.09 / 431.5 MB/s | 0.66 / 355.8 MB/s | 3.2x compress, +21% decompress; faster on 12/12 and 10/12 files |
-| fast vs brotli -11 | Held-out | 1.47 / 323.6 MB/s | 0.60 / 334.6 MB/s | 2.5x compress, but **3% slower to decompress in total**: faster on 14 of 15 files, slower on enwik8 (302 vs 364 MB/s), which is 62% of the held-out bytes |
+| Pair | Corpus | Size, hz vs competitor | hz (compress / decompress) | Competitor | Speed margin |
+|---|---|---|---|---|---|
+| max vs xz -9e | Silesia | 46,612,419 vs 48,456,004 bytes (-3.8%); smaller on 9/12 files | 3.58 / 113.5 MB/s | 2.24 / 95.8 MB/s | +60% compress, +18% decompress; faster on 12/12 and 11/12 files |
+| max vs xz -9e | Held-out | 39,908,209 vs 39,952,992 bytes (-0.11%); smaller on 4/15 files | 2.56 / 101.4 MB/s | 1.66 / 92.0 MB/s | +54% compress, +10% decompress; faster on 14/15 and 15/15 files |
+| fast vs brotli -11 | Silesia | 51,508,211 vs 49,564,563 bytes (+3.9%); smaller on 0/12 files | 2.09 / 431.5 MB/s | 0.66 / 355.8 MB/s | 3.2x compress, +21% decompress; faster on 12/12 and 10/12 files |
+| fast vs brotli -11 | Held-out | 41,706,633 vs 41,220,541 bytes (+1.2%); smaller on 1/15 files | 1.47 / 323.6 MB/s | 0.60 / 334.6 MB/s | 2.5x compress, but **3% slower to decompress in total**: faster on 14 of 15 files, slower on enwik8 (302 vs 364 MB/s), which is 62% of the held-out bytes |
 
 Two speed findings. On held-out, max's decompress lead over xz shrank from 22% after round 1 to 10%, while on Silesia it only went from 23% to 18%. And fast does not beat brotli on held-out yet: it is 1.2% bigger and 3% slower to decompress in total.
+
+One size finding matters more than the speeds: max's lead over xz is 3.8% on Silesia but only 0.11% on held-out, where max is smaller on just 4 of 15 files.
 
 What the agents did:
 - **M6** (filters) was the big win, about -3.4% in total. An x86 call/jump filter helps ooffice (14% smaller than after round 1); 16-bit sample predictors help the two medical images (mr 23% smaller, x-ray 15%). The filters switch on per 256 KiB block from data statistics.
@@ -270,6 +290,16 @@ Offered but not chosen: header diet + bigger blocks and brotli-style tANS litera
 | 23 | Round 3 runs all ten offered jobs: M7, M8, M9, M10, FL, DEC, F2R, PR, X2 and X3 | Me | See section 3b |
 | 24 | Climb while it pays: keep running rounds while a round gains at least 0.5% on a track; then a fresh, never-seen test set, a quiet final benchmark and the README | Me | See section 3b |
 | 25 | Round-3 rules added by the agent: (a) a decode-speed enabler may be kept if it is at most 0.01% bigger and at least 10% faster to decompress; (b) per-job speed budgets and a suggested merge order for the integrators; (c) Opus for M10 and the max integrator, Sonnet for the other ten agents; (d) sub-agents may not even open this log, `prompts/` or `results/` | Agent | (a) M10's stream split costs a few bytes of framing, and the old rule rejected any growth even for a 10% faster decoder; (b) ten jobs spend the same compress and decode headroom; (c) M10 is the hardest job, and the max merge combines three changes to the same literal model; (d) these files hold held-out numbers |
+| 26 | To test paca, the agent built it from commit 7253b5b with a local patch, because it does not build on Linux as published: `compiler/arm64_emit.c` includes macOS-only headers. It used clang with `-D_GNU_SOURCE` rather than paca's default `cc` (gcc), because the clang build decompressed 13 to 19% faster in total on five Silesia files at the same compression speed. paca's Apple-only JIT is off on Linux, so it runs its plain-C decode loops | Agent | Give paca its fastest working Linux build. The patch and build notes are in `results/paca/` |
+| 27 | Every run of paca code (both head-to-heads and the malformed-input test) runs as a separate VM user without sudo, and the held-out copy sits in that user's private home only while it is used | Agent | Third-party code never gets root rights, and the climbing agents' VM account cannot read held-out data |
+| 28 | paca's malformed-input test adds a second family of cases that recompute paca's two checksums after each mutation | Agent | paca checks a CRC32C of the whole compressed stream before decoding, so plain mutations never reach its block decoders. The review found that paca's own corruption tests stop at that check too |
+| 29 | Three 4-core VMs (c4a-standard-4), 12 vCPUs in all, which is the project's cap, and no quota increase. The bench VM shrank from 8 to 4 cores, and two clones of its disk were added, one in Delhi because GCP caps Axion VMs at 8 vCPUs per region | Me (three 4-core VMs within the 12-core cap), agent (placement) | My message in section 3 |
+| 30 | `bench/score` measures on whichever VM is free and holds that VM alone while it measures, with an exclusive lock on the scorer's directory there. Agents' ad-hoc tests take the same lock shared, so they never run during a measurement | Agent | A measurement must not share its VM with another measurement or a build. A lock file in /tmp does not work across the two VM users, because Ubuntu blocks opening another user's file there |
+| 31 | Each round's integrator does all its scoring on one fixed VM (the bench VM, the closest to the 8-core reference), and first re-scores main there to get the current best's speeds | Agent | The VMs differ by more than the 3% gate margin. Timing the round-2 code, xz -9e and brotli -11 on each against the 8-core reference: the Delhi VM was 2 to 6% faster and the Mumbai clone within 2.5%. The shrunk bench VM was 2 to 8% slower twice in a row, then within 2% after a stop and start, which lets GCP place it on another host. Comparisons on one machine keep the accept and reject decisions fair |
+| 32 | paca's malformed-input test gained a positive control: the same sanitizer flags must catch a planted heap overflow, or the test stops. It also prints how many cases the checksum repair was applied to | Agent | The first run of the checksum-repairing family silently skipped the repair, because a shell check (`ls \| grep -q`) failed under pipefail. All 10,708 such cases that did not decode correctly were then rejected at the checksum, which is how the agent noticed. The rerun applied the repair to all 10,800 |
+| 33 | paca's head-to-heads were rerun with all seven codecs in one run per corpus: our two tracks, paca at -9, -6 and -3, xz -9e and brotli -11 | Agent | In the first paca run, our own unchanged binaries timed 5 to 7% slower on held-out data than in the round-2 run on the same VM. Putting xz and brotli rows from the round-2 run next to paca's would have understated paca's speeds |
+| 34 | The VMs' scheduled package downloads and upgrades, and their other maintenance timers, are off while the climb runs | Agent | An unattended upgrade could change the compiler or libc in the middle of a round, and a background job on a 4-core VM competes with a 4-job measurement. To be switched back on when the VMs are kept for anything else |
+| 35 | Before round 3, the agent had two reviewers check the three-VM scorer and the round prompts, and fixed all 12 distinct findings in one round: commit the scorer before launch; a wall-clock wait cap that returns a "busy" result (not a measurement) instead of letting a call hit the agents' 10-minute command limit; a clear error when no VM is reachable; the lock kept out of the candidate's processes; the integrator's fixed VM named in every step, with a rule to stop rather than switch VMs; the exact form for ad-hoc VM commands, capped at 2 minutes; and an install script that reports any VM it could not update | Agent | The scorer is what every claim rests on. The fixes were tested on a busy VM, an unreachable host and a real run |
 
 ## 5. Agent-written briefs for sub-agents
 
@@ -284,3 +314,6 @@ The exact prompts the main agent gave its sub-agents, in full, are in [`prompts/
 | [round-02.args.json](prompts/workflows/round-02.args.json): the round-2 jobs as I approved them, with the per-file tables the agents saw | Sonnet for all round-2 agents | See section 3b, "Round 2 results" |
 | [verify-r2.js](prompts/workflows/verify-r2.js) + [verify-r2.args.json](prompts/workflows/verify-r2.args.json): the round-2 review and the round-3 planners | Opus for the two decoder-safety reviewers and for the judge (never needed); Sonnet for the rest | 8 low-severity findings confirmed, 2 refuted, none high or medium; 4 planner menus (`results/r2/review.json`, `results/r2/round3-plans.json`) |
 | [round-03.args.json](prompts/workflows/round-03.args.json): the round-3 jobs as I approved them, with the agent's speed budgets and merge-order notes for the integrators | Opus for M10 and the max integrator; Sonnet for the rest | Not launched yet: held after my questions in section 3 |
+| [brotli-datasets.js](prompts/workflows/brotli-datasets.js): which data sets brotli's own authors benchmarked on, each claim checked against its source and each data set's availability | Sonnet for all 33 agents (4 researchers, 28 verifiers, 1 synthesis) | `results/brotli-datasets.json`; the answer is in section 3 |
+| [paca-review.js](prompts/workflows/paca-review.js): read runablehq/paca subsystem by subsystem, 2 skeptics per concern, a judge on split votes or high-severity concerns, then a report and a VM test plan | Sonnet for 7 readers, 24 skeptics and the synthesis; Opus for 11 judges (a quarter of the agents, more than the one-in-five the agent aims for; the judge cap was set too high) | `results/paca/review.json`; summary in section 3 |
+| [review-multivm-scorer.js](prompts/workflows/review-multivm-scorer.js): before round 3, a review of the three-VM scorer, its install script and the round prompts by two reviewers with different lenses (concurrency and failure modes; trust boundary and agent instructions) | Sonnet for both | 12 distinct findings, all fixed in one round (decision 35). The most serious: uncommitted scorer changes would have been invisible to the agents' worktrees |

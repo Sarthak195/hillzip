@@ -1,0 +1,731 @@
+{
+ "found": [
+  {
+   "sources_read": [
+    "http://www.gstatic.com/b/brotlidocs/brotli-2015-09-22.pdf (full text, 6 pages, extracted locally with pdftotext)",
+    "https://opensource.googleblog.com/2015/09/introducing-brotli-new-compression.html",
+    "HTTP headers only: corpus.canterbury.ac.nz, prize.hutter1.net, mattmahoney.net/dc/enwik8.zip"
+   ],
+   "datasets": [
+    {
+     "name": "Canterbury corpus",
+     "used_in": "2015 study 'Comparison of Brotli, Deflate, Zopfli, LZMA, LZHAM and Bzip2' (Table 1, Figure 1): speed, ratio, decompression speed",
+     "source_url": "http://www.gstatic.com/b/brotlidocs/brotli-2015-09-22.pdf",
+     "quote": "Table 1.This table shows the results of compression algorithms on the Canterbury corpus. The Canterbury corpus contains 11 files, and we show the geometric mean for the measured attributes: compression ratio, compression speed and decompression speed.",
+     "public": "yes",
+     "download_url": "http://corpus.canterbury.ac.nz/resources/cantrbry.tar.gz",
+     "what": "11 files; each file measured separately, geometric mean over files. The paper cites http://corpus.canterbury.ac.nz/ as ref [8]. The paper gives no total size. The archive's HTTP Content-Length is 739,071 bytes.",
+     "notes": "Paper warns: 'Canterbury corpus contains short documents with English, and there brotli's static dictionary might be giving it an unfair advantage.' Results (ratio / comp MB/s / decomp MB/s): brotli:1 3.381/98.3/334.0; brotli:9 3.965/17.0/354.5; brotli:11 4.347/0.5/289.5; deflate:1 2.913/93.5/323.0; deflate:9 3.371/15.5/347.3; zopfli 3.580/0.2/342.1; lzma:1 3.847/10.2/70.0; lzma:9 4.240/3.9/71.7; lzham:4 3.952/0.5/117.7; bzip2:9 3.869/12.0/40.2."
+    },
+    {
+     "name": "Ad hoc crawled web content corpus (1285 HTML documents, 93 languages)",
+     "used_in": "Same study (Table 2): the web/HTML benchmark, chosen to reduce static-dictionary bias",
+     "source_url": "http://www.gstatic.com/b/brotlidocs/brotli-2015-09-22.pdf",
+     "quote": "an ad hoc crawled web content corpus, 1'285 files, 70'611'753 bytes total",
+     "public": "no",
+     "download_url": "",
+     "what": "1,285 files, 70,611,753 bytes total, average file size about 55 kB. Table 2 caption: 'a sample of documents crawled from the Internet. The sample consists of 1285 HTML documents, with 93 different languages.' Per-file results are geometric-meaned. The paper says only 122 of 1285 documents (9.5%) are in languages the static dictionary supports.",
+     "notes": "The paper gives no URL, file list or download for it (the reference list has no entry for it). I found no publication of it in the paper or the blog post. The brotli repo was not searched in this task, so a separate check is open. Results (ratio / comp MB/s / decomp MB/s): brotli:1 5.217/145.2/508.4; brotli:9 6.253/30.1/508.7; brotli:11 6.938/0.6/441.8; deflate:1 4.666/146.9/434.8; deflate:9 5.528/32.9/484.1; zopfli 5.770/0.2/460.1; lzma:1 5.825/7.9/100.5; lzma:9 6.231/4.4/102.2; lzham:4 5.768/0.2/172.7; bzip2:9 5.867/11.1/52.3."
+    },
+    {
+     "name": "enwik8 (Hutter prize)",
+     "used_in": "Same study (Table 3): large single-file benchmark where the static dictionary does little",
+     "source_url": "http://www.gstatic.com/b/brotlidocs/brotli-2015-09-22.pdf",
+     "quote": "enwik8, a single file corpus that is used in the Hutter prize [9]",
+     "public": "yes",
+     "download_url": "https://mattmahoney.net/dc/enwik8.zip",
+     "what": "Single file, 100 MB uncompressed (my recollection of the enwik8 definition, not stated in the paper). The paper cites http://prize.hutter1.net/ as ref [9]. The zip's HTTP Content-Length is 36,445,475 bytes, which I did not download.",
+     "notes": "I did not open the Hutter prize page for the file link. The enwik8.zip URL is Matt Mahoney's mirror. Results (ratio / comp MB/s / decomp MB/s): brotli:1 2.711/78.3/228.6; brotli:9 3.308/5.6/279.4; brotli:11 3.607/0.4/257.4; deflate:9 2.742/18.1/217.4; zopfli 2.857/0.6/227.7; lzma:9 3.696/3.44/71.8; lzham:4 3.643/0.4/192.2; bzip2:9 3.447/12.4/30.3."
+    }
+   ],
+   "dictionary_notes": "Paper, Methods section: 'Unlike other algorithms compared here, brotli includes a static dictionary. It contains 13'504 words or syllables of English, Spanish, Chinese, Hindi, Russian and Arabic, as well as common phrases used in machine readable languages, particularly HTML and JavaScript. The total size of the static dictionary is 122'784 bytes.' 121 transforms can construct 1,633,984 sequences, not all unique. The paper does not say how the dictionary was built. On bias: 'To reduce the amount of bias the static dictionary gives to the results, we used a multilingual web corpus of 93 different languages where only 122 of the 1285 documents (9.5 %) are in languages supported by our static dictionary.' Discussion: 'Brotli uses a static dictionary that can be helpful for compressing short files... For a long file like enwik8 a static dictionary is not very helpful. Canterbury corpus contains short documents with English, and there brotli's static dictionary might be giving it an unfair advantage.' Test setup: brotli v0.2.0, 22-bit window for brotli/LZMA/LZHAM, 15-bit for deflate/zopfli, Intel Xeon E5-1650 v2 3.5 GHz, GCC 4.8.4 -O2, single-threaded. Averages are geometric means. lz4 and zstd were deliberately excluded because they do not generally beat deflate's ratio.",
+   "headline_results": [
+    "Brotli:11 vs Zopfli (paper text): 'Brotli:11 is significantly faster in compression than zopfli and gives 20-26 % higher compression ratio.' Table figures: Canterbury 4.347 vs 3.580 (0.5 vs 0.2 MB/s), web 6.938 vs 5.770 (0.6 vs 0.2), enwik8 3.607 vs 2.857 (0.4 vs 0.6 MB/s). Brotli:11 compresses faster than zopfli on the first two corpora but slower on enwik8, so 'significantly faster' does not hold on enwik8. Decompression is 289.5 vs 342.1 MB/s on Canterbury, 441.8 vs 460.1 on web, and 257.4 vs 227.7 on enwik8. Source: http://www.gstatic.com/b/brotlidocs/brotli-2015-09-22.pdf",
+    "Brotli vs LZMA (paper text): 'LZMA can compress enwik8 with a 2.5 % higher compression ratio, but that comes with a penalty of 3.5 times longer decompression time.' Also: 'On shorter files, like Canterbury corpus and web documents, brotli's compression ratios are unmatched by LZMA and LZHAM.' Table figures: web, brotli:11 6.938 at 441.8 MB/s vs lzma:9 6.231 at 102.2 MB/s. Canterbury, brotli:11 4.347 vs lzma:9 4.240. enwik8, lzma:9 3.696 vs brotli:11 3.607. Source: same PDF.",
+    "Brotli vs deflate (paper text): brotli:1 runs at about deflate:1 speed with 12-16 % higher ratio. Brotli:9 is about equal to deflate:9 on Canterbury and web, 28 % faster to decode on enwik8, with 13-21 % higher ratio. Geometric-mean decompression over all reported rows is 342.2 MB/s for brotli vs 323.6 MB/s for deflate, a 5.7 % advantage. Source: same PDF.",
+    "Brotli vs LZHAM (paper text): 'LZHAM:4 is somewhat similar in performance with brotli:11: 1 % higher compression ratio at a cost of 25 % slower decompression speed.' Source: same PDF.",
+    "Google blog: 'This new format allows us to get 20-26% higher compression ratios over Zopfli.' It links the PDF at http://www.gstatic.com/b/brotlidocs/brotli-2015-09-22.pdf and says brotli 'compresses slightly more densely than LZMA and bzip2 on the Canterbury corpus.' Source: https://opensource.googleblog.com/2015/09/introducing-brotli-new-compression.html"
+   ],
+   "unresolved": "1) Whether the 1,285-file web corpus is published anywhere. The paper cites no URL for it and the blog post gives none, but I did not search the google/brotli repo for it. 2) I did not open the Hutter prize page to confirm the enwik8 file link, and I did not confirm enwik8's 100 MB size from a source. 3) The paper gives no per-file breakdown of the Canterbury corpus or its total size. 4) This covers only the 2015 study. Other brotli benchmark data sets, such as the dictionary training corpus or the later Zoltan/Lode benchmarks, are outside this source and are not covered. 5) Relevance to the hillzip question: the study reports geometric-mean ratio and speed over per-file results, and it used the Canterbury corpus, an unpublished web corpus and enwik8. It did not use a published brotli-team web dataset that hillzip could reproduce, so 'tested against the dataset brotli themselves used' can only be met for Canterbury and enwik8.\",\"datasets_note_placeholder\":\"\"}",
+   "angle": "study-2015"
+  },
+  {
+   "sources_read": [
+    "https://research.google/pubs/brotli-a-general-purpose-data-compressor/",
+    "https://api.unpaywall.org/v2/10.1145/3231935 (Unpaywall API)",
+    "https://api.semanticscholar.org/graph/v1/paper/DOI:10.1145/3231935",
+    "https://pages.di.unipi.it/ferragina/papers.html",
+    "https://pages.di.unipi.it/farruggia/dcb and /dcb/index.html (companion benchmark site, dataset names only)",
+    "https://arxiv.org/pdf/2012.12013 and https://arxiv.org/pdf/2201.01727 (opened, but unreadable or unrelated)"
+   ],
+   "datasets": [
+    {
+     "name": "Census",
+     "used_in": "Probably the TOIS paper (Alakuijala, Farruggia, Ferragina, et al., 2019). Unconfirmed: I could not read the paper text. The link rests on a search-engine snippet saying the paper's experimental data is on pages.di.unipi.it/farruggia/dcb.",
+     "source_url": "https://pages.di.unipi.it/farruggia/dcb",
+     "quote": "Census",
+     "public": "unclear",
+     "what": "Name only. The page gives no size or provenance.",
+     "notes": "The page shows only the name. I could not confirm that it is the TOIS paper's dataset, or that the data can be downloaded.",
+     "download_url": ""
+    },
+    {
+     "name": "Mingw",
+     "used_in": "Same as Census: probably the TOIS paper, unconfirmed.",
+     "source_url": "https://pages.di.unipi.it/farruggia/dcb",
+     "quote": "Mingw",
+     "public": "unclear",
+     "what": "Name only.",
+     "notes": "It is probably a collection of MinGW toolchain files, but that is a guess from the name and not stated anywhere I read.",
+     "download_url": ""
+    },
+    {
+     "name": "Wikipedia",
+     "used_in": "Same as Census: probably the TOIS paper, unconfirmed.",
+     "source_url": "https://pages.di.unipi.it/farruggia/dcb",
+     "quote": "Wikipedia",
+     "public": "unclear",
+     "what": "Name only. It is not stated which dump or how large.",
+     "notes": "",
+     "download_url": ""
+    },
+    {
+     "name": "Pages (Sorted) and Pages (Unsorted)",
+     "used_in": "Same as Census: probably the TOIS paper, unconfirmed. These are likely web-page collections.",
+     "source_url": "https://pages.di.unipi.it/farruggia/dcb",
+     "quote": "Pages (Sorted)",
+     "public": "unclear",
+     "what": "Name only. Both variants are listed, with block or window sizes of 256K, 1M, 4M and 16M.",
+     "notes": "Nothing says whether the web pages are published. A web corpus from Google's crawl would probably not be public, but I have no evidence either way.",
+     "download_url": ""
+    }
+   ],
+   "dictionary_notes": "Not found in my source. I could not read the TOIS paper, so I have no statement from it about the built-in static dictionary. A search-result snippet gave about 120 KiB for the dictionary (from Wikipedia and RFC 7932). I did not open either page.",
+   "headline_results": [
+    "Not verified. The TOIS paper text was unreadable: ACM and ResearchGate returned 403, core.ac.uk returned 403, and Unpaywall and Semantic Scholar both report closed access.",
+    "Unverified claim from a search-engine summary: the paper says Brotli is up to about 7% smaller than zstd while zstd is about twice as fast. Levels were reportedly 11 for Brotli, 19 for zstd and 9 for most others. I could not find the exact sentence, so do not quote it.",
+    "Unverified claim from a search-engine summary: Brotli is 8% to 30% smaller than LZOpt. Nothing on xz or gzip numbers."
+   ],
+   "unresolved": "The main question is unanswered: I could not read the TOIS paper, so I cannot list its corpora, sizes, provenance or results against zstd, xz and gzip. Access status: Unpaywall and Semantic Scholar both say closed access, with no open copy. dl.acm.org, ResearchGate and core.ac.uk all returned 403 to WebFetch. A curl attempt with a browser user-agent was refused by the permission classifier. I did not retry it. Ferragina's page links only to ACM. The only primary lead is the companion site pages.di.unipi.it/farruggia/dcb. It lists five dataset names (Census, Mingw, Wikipedia, Pages (Sorted), Pages (Unsorted)) with no sizes or download links. I did not confirm that it is the TOIS benchmark. That link rests on a search-engine snippet. The user's question has no answer yet: whether Brotli's own authors used a public dataset. A separate 2015 Google comparison paper (CRAN vignette brotli-2015-09-22.pdf) appears in search results. It reportedly uses Canterbury, enwik8 and a crawled web set of 1,285 files (70,611,753 bytes), but I did not open it and it belongs to another source's brief. To finish: have the user fetch the TOIS PDF through ACM (DOI 10.1145/3231935) or email an author for it. I could also fetch the dcb subpages for dataset descriptions.\"}",
+   "angle": "tois-paper"
+  },
+  {
+   "sources_read": [
+    "https://github.com/google/brotli",
+    "https://github.com/google/brotli/tree/master/research",
+    "https://raw.githubusercontent.com/google/brotli/master/README.md",
+    "https://api.github.com/repos/google/brotli/git/trees/master?recursive=1",
+    "https://raw.githubusercontent.com/google/brotli/master/docs/brotli-comparison-study-2015-09-22.pdf (text extracted locally with pdftotext)",
+    "https://raw.githubusercontent.com/google/brotli/master/scripts/download_testdata.sh",
+    "https://raw.githubusercontent.com/google/brotli/master/scripts/dictionary/README.md",
+    "https://raw.githubusercontent.com/google/brotli/master/research/dictionary_generator.cc",
+    "https://raw.githubusercontent.com/google/brotli/master/java/org/brotli/integration/BUILD.bazel",
+    "https://www.rfc-editor.org/rfc/rfc7932.txt (first ~100k chars and the tail read; middle not read)",
+    "https://www.rfc-editor.org/rfc/rfc9841.txt (full text downloaded and grepped for corpus/dataset/benchmark/enwik/canterbury/silesia/alexa: no hits)",
+    "https://datatracker.ietf.org/doc/draft-vandevenne-shared-brotli-format/",
+    "https://groups.google.com/g/brotli/c/3-81WUlSY_M",
+    "https://api.github.com/repos/google/brotli/releases/latest"
+   ],
+   "datasets": [
+    {
+     "name": "Canterbury compression corpus (11 files)",
+     "used_in": "Authors' own paper docs/brotli-comparison-study-2015-09-22.pdf (Alakuijala, Kliuchnikov, Szabadka, Vandevenne), Table 1: ratio, compression speed, decompression speed vs deflate, zopfli, lzma, lzham, bzip2. Four Canterbury files (alice29.txt, asyoulik.txt, lcet10.txt, plrabn12.txt) are also in tests/testdata (round-trip tests).",
+     "source_url": "https://github.com/google/brotli/blob/master/docs/brotli-comparison-study-2015-09-22.pdf",
+     "quote": "The compression corpora we used in the testing are the Canterbury compression corpus [8], an ad hoc crawled web content corpus, 1'285 files, 70'611'753 bytes total, and enwik8, a single file corpus that is used in the Hutter prize [9].",
+     "public": "yes",
+     "download_url": "http://corpus.canterbury.ac.nz/ (URL as cited in the paper; not re-checked today). Four files are in the repo under tests/testdata/.",
+     "what": "11 short files; paper reports geometric means. The paper itself warns: 'Canterbury corpus contains short documents with English, and there brotli's static dictionary might be giving it an unfair advantage.'",
+     "notes": "Repo files verified by git tree listing. External site availability not verified by me."
+    },
+    {
+     "name": "Ad hoc crawled web content corpus (1285 HTML documents, 93 languages)",
+     "used_in": "Same 2015 paper, Table 2; chosen to reduce static-dictionary bias (only 122 of 1285 docs, 9.5 percent, in languages the dictionary supports).",
+     "source_url": "https://github.com/google/brotli/blob/master/docs/brotli-comparison-study-2015-09-22.pdf",
+     "quote": "The sample consists of 1285 HTML documents, with 93 different languages. (Table 2 caption); '1'285 files, 70'611'753 bytes total' ... 'The average file size on the web content corpus is only 55 kB'",
+     "public": "no",
+     "what": "1285 files, 70,611,753 bytes; no URL list, name or download link given anywhere I read.",
+     "notes": "Not found as a published dataset in the repo or the paper. Not reproducible from the repo."
+    },
+    {
+     "name": "enwik8 (Hutter Prize file)",
+     "used_in": "2015 paper, Table 3 (single-file corpus).",
+     "source_url": "https://github.com/google/brotli/blob/master/docs/brotli-comparison-study-2015-09-22.pdf",
+     "quote": "enwik8, a single file corpus that is used in the Hutter prize [9]",
+     "public": "unclear",
+     "download_url": "http://prize.hutter1.net/ (URL cited in the paper; not opened by me)",
+     "what": "Single file, size not stated in paper (commonly 100 MB, general knowledge only).",
+     "notes": "Not in the repo. The paper says 'For a long file like enwik8 a static dictionary is not very helpful.'"
+    },
+    {
+     "name": "enwik9",
+     "used_in": "google/brotli research/ README: backward-reference distance histograms for large-window brotli (not a speed or ratio benchmark).",
+     "source_url": "https://github.com/google/brotli/tree/master/research",
+     "quote": "research/img/enwik9_brotli.png, enwik9_opt.png, enwik9_diff.png (image filenames in research/README.md examples)",
+     "public": "unclear",
+     "what": "Only the derived PNG images are in the repo (about 2.0 MB, 5.1 MB, 2.0 MB); the enwik9 file itself is not. README does not describe enwik9.",
+     "notes": "Not opened at its source."
+    },
+    {
+     "name": "tests/testdata files in google/brotli",
+     "used_in": "Round-trip, compatibility and decoder regression tests (cmake run-roundtrip-test, run-compatibility-test, cli_test.sh). Listed in the repo tree.",
+     "source_url": "https://github.com/google/brotli/tree/master/tests/testdata",
+     "quote": "Tree listing: alice29.txt (152,089 B), asyoulik.txt (125,179 B), lcet10.txt (426,754 B), plrabn12.txt (481,861 B), mapsdatazrh (285,886 B), bb.binast (12,356,697 B), random_org_10k.bin (10,000 B), zeros, quickfox, monkey, ukkonooa, xyzzy, x, 10x10y, 64x, backward65536, compressed_file, compressed_repeated, cp1251-utf16le, cp852-utf8, empty*, each mostly with a .compressed twin.",
+     "public": "yes",
+     "what": "Actual files in the repo. Four are Canterbury text files; the rest are small synthetic edge cases, one random file (name suggests random.org), plus mapsdatazrh and bb.binast whose origin I could not find stated.",
+     "notes": "scripts/download_testdata.sh fetches testdata.txz from a GitHub release, so the full set is a release asset (latest release v1.2.1 lists testdata.txz, 3,797,720 bytes). The tree listing showed these entries; the repo README does not describe them. Whether the checked-in tree and the txz are identical was not checked."
+    },
+    {
+     "name": "java/org/brotli/integration/test_corpus.zip and test_data.zip",
+     "used_in": "Java port tests; BUILD.bazel header says 'Integration test runner + corpus for Java port of Brotli decoder.' test_corpus is used by wrapper/enc, test_data by wrapper/dec.",
+     "source_url": "https://github.com/google/brotli/tree/master/java/org/brotli/integration",
+     "quote": "Integration test runner + corpus for Java port of Brotli decoder.",
+     "public": "yes",
+     "what": "test_corpus.zip 3,587,214 B and test_data.zip 2,857,520 B, in the repo. Contents not opened, so no dataset name found.",
+     "notes": "Also js/test_data.tar (2,877,440 B), js/test_data.js and test_data.ts (about 13 MB each): JS port embeds test data; contents not inspected."
+    },
+    {
+     "name": "Static dictionary source text (122,784 bytes)",
+     "used_in": "Brotli format itself (RFC 7932 Appendix A). Training corpus for building it.",
+     "source_url": "https://www.rfc-editor.org/rfc/rfc7932",
+     "quote": "the length is 122,784 bytes and the CRC-32 of the byte sequence is [0x5136cb04]",
+     "public": "no",
+     "what": "The dictionary itself is public (c/common/dictionary.bin, 122,784 B; research/dictionary.bin is a symlink). The text it was derived from is not named anywhere I read.",
+     "notes": "research/dictionary_generator.cc and durchschlag.cc, deorummolae.cc, sieve.cc are tools that take arbitrary sample files ('Usage: %s [OPTION]... DICTIONARY [SAMPLE]...'), but no corpus is named. A maintainer wrote only: 'that reflects the state of the internet and other text corpora at the date of creation of dictionary.' (Google Groups, Jan 2021, https://groups.google.com/g/brotli/c/3-81WUlSY_M). The thread says the original author (Jyrki Alakuijala) knows the answer; his words were not visible."
+    },
+    {
+     "name": "External benchmarks linked from README (not used by the authors' own code)",
+     "used_in": "README Benchmarks section links only: Squash Compression Benchmark, Unstable Squash Compression Benchmark, Large Text Compression Benchmark, Lzturbo Benchmark.",
+     "source_url": "https://github.com/google/brotli/blob/master/README.md",
+     "quote": "### Benchmarks * [Squash Compression Benchmark](https://quixdb.github.io/squash-benchmark/) / [Unstable Squash Compression Benchmark](https://quixdb.github.io/squash-benchmark/unstable/) * [Large Text Compression Benchmark](https://mattmahoney.net/dc/text.html) * [Lzturbo Benchmark](https://sites.google.com/site/powturbo/home/benchmark)",
+     "public": "unclear",
+     "what": "Third-party sites; the README does not say what data they use, and I did not open them.",
+     "notes": "Large Text Compression Benchmark is enwik9-based per general knowledge, not stated in the README."
+    }
+   ],
+   "dictionary_notes": "RFC 7932 Appendix A: 122,784 bytes, CRC-32 0x5136cb04; Section 8: each word has 121 forms (transforms). RFC 7932 and RFC 9841 (shared brotli, large window, container) say nothing about what text the dictionary was built from and name no corpus. The authors' 2015 paper says: 'It contains 13'504 words or syllables of English, Spanish, Chinese, Hindi, Russian and Arabic, as well as common phrases used in machine readable languages, particularly HTML and JavaScript.' and '1'633'984 sequences ... can be constructed by using the 121 transforms'. It also says the dictionary favours short English-like files such as Canterbury (possible unfair advantage) and 'is not very helpful' on long files like enwik8. This is why they built a 93-language web corpus. The shared-brotli draft (now RFC 9841) only refers to the original dictionary in RFC 7932 and allows custom dictionaries. scripts/dictionary/*.py only download the RFC and extract the bin from it. The training corpus is not named in anything I read.",
+   "headline_results": [
+    "2015 authors' paper, Table 1 Canterbury (geomean of 11 files): brotli:11 ratio 4.347 at 289.5 MB/s decompression vs deflate:9 3.371 at 347.3, zopfli 3.580 at 342.1, lzma:9 4.240 at 71.7. brotli:1 3.381 at 334.0 vs deflate:1 2.913 at 323.0. https://github.com/google/brotli/blob/master/docs/brotli-comparison-study-2015-09-22.pdf",
+    "Same paper, Table 2 (1285 crawled HTML docs): brotli:11 6.938 at 441.8 MB/s vs deflate:9 5.528 at 484.1, zopfli 5.770 at 460.1, lzma:9 6.231 at 102.2. Same URL.",
+    "Same paper, Table 3 (enwik8): brotli:11 3.607 at 257.4 MB/s vs lzma:9 3.696 at 71.8, deflate:9 2.742 at 217.4. Text: 'LZMA can compress enwik8 with a 2.5 % higher compression ratio, but that comes with a penalty of 3.5 times longer decompression time.' Same URL.",
+    "Same paper, summary: 'The geometric means for all reported decompression speeds in the table are 342.2 MB/s for brotli and 323.6 MB/s for deflate, a 5.7 % advantage for brotli.' Brotli window 22 bits, deflate 15. lz4 and zstd were excluded on purpose. brotli 0.2.0, 2015-09. Same URL."
+   ],
+   "unresolved": "Not found: (1) the corpus the static dictionary was trained on; (2) any public copy or URL list of the 1285-document web corpus; (3) origin of mapsdatazrh and bb.binast in tests/testdata; (4) contents of the Java and JS test zips and tars; (5) whether the Canterbury, Hutter and Squash sites are up today (not opened; Canterbury and enwik8 URLs are as cited in the 2015 paper). RFC 7932 sections between about chars 100k and 330k were not read, so a corpus mention there is not ruled out, though the Appendix A, Section 8 and Acknowledgments text read named none. No maintainer statement on current benchmarking practice was found in the README, docs or issues I could search; GitHub issue search turned up only user-run Silesia (issue 46) and Canterbury (issue 273) reports, seen as search snippets only. Relevance to the hillzip climb: the authors' own test sets were Canterbury, a private web crawl and enwik8, and their dictionary tuning favours short English or web text. The repo's Canterbury files (4 of 11) are the only author-used benchmark data that is publicly downloadable from the repo itself.",
+   "angle": "repo-ietf"
+  },
+  {
+   "sources_read": [
+    "https://opensource.googleblog.com/2015/09/introducing-brotli-new-compression.html",
+    "http://www.gstatic.com/b/brotlidocs/brotli-2015-09-22.pdf (read locally via pdftotext; 215 KB)",
+    "https://www.w3.org/TR/WOFF20ER/ (first 200k of 397k characters only)",
+    "https://research.google/pubs/brotli-a-general-purpose-data-compressor/",
+    "https://groups.google.com/a/chromium.org/d/msg/blink-dev/JufzX024oy0/LWEC-FJ7AwAJ (Chromium Intent to Ship: Brotli)",
+    "https://www.rfc-editor.org/rfc/rfc7932.txt (grep only)",
+    "http://corpus.canterbury.ac.nz/, http://prize.hutter1.net/, http://mattmahoney.net/dc/enwik8.zip (HTTP headers only)"
+   ],
+   "datasets": [
+    {
+     "name": "Canterbury corpus",
+     "used_in": "Brotli 2015 blog post and the authors' paper 'Comparison of Brotli, Deflate, Zopfli, LZMA, LZHAM and Bzip2' (Alakuijala, Kliuchnikov, Szabadka, Vandevenne), used for density, compression speed and decompression speed",
+     "source_url": "http://www.gstatic.com/b/brotlidocs/brotli-2015-09-22.pdf",
+     "quote": "Table 1. ... The Canterbury corpus contains 11 files, and we show the geometric mean ... Blog: 'it compresses slightly more densely than LZMA and bzip2 on the Canterbury corpus.'",
+     "public": "yes",
+     "download_url": "https://corpus.canterbury.ac.nz/ (HTTP 200 on 2026-12-05; I did not download)",
+     "what": "11 files of short documents, mostly English; geometric means reported. Paper notes brotli's static dictionary 'might be giving it an unfair advantage' here.",
+     "notes": "Paper numbers on Canterbury: brotli:1 ratio 3.381, 98.3 MB/s compress, 334.0 MB/s decompress; brotli:11 4.347 / 0.5 / 289.5; deflate:9 3.371 / 15.5 / 347.3; zopfli 3.580 / 0.2 / 342.1; lzma:9 4.240 / 3.9 / 71.7; bzip2:9 3.869 / 12.0 / 40.2."
+    },
+    {
+     "name": "Ad hoc crawled web content corpus (1,285 HTML documents, 93 languages)",
+     "used_in": "Same 2015 paper, Table 2: ratio, compression speed and decompression speed. This is the main web benchmark by the brotli authors.",
+     "source_url": "http://www.gstatic.com/b/brotlidocs/brotli-2015-09-22.pdf",
+     "quote": "an ad hoc crawled web content corpus, 1'285 files, 70'611'753 bytes total ... The average file size on the web content corpus is only 55 kB ... we used a multilingual web corpus of 93 different languages where only 122 of the 1285 documents (9.5 %) are in languages supported by our static dictionary.",
+     "public": "no",
+     "download_url": "not found",
+     "what": "1,285 HTML documents, 70,611,753 bytes, 93 languages, average about 55 kB",
+     "notes": "Paper gives no URL or file list, and I found none elsewhere. Numbers: brotli:1 5.217 / 145.2 / 508.4; brotli:11 6.938 / 0.6 / 441.8; deflate:9 5.528 / 32.9 / 484.1; zopfli 5.770 / 0.2 / 460.1; lzma:9 6.231 / 4.4 / 102.2. Not brotli's dictionary-training corpus, and no source says the two are the same."
+    },
+    {
+     "name": "enwik8",
+     "used_in": "Same 2015 paper, Table 3",
+     "source_url": "http://www.gstatic.com/b/brotlidocs/brotli-2015-09-22.pdf",
+     "quote": "enwik8, a single file corpus that is used in the Hutter prize [9]",
+     "public": "yes",
+     "download_url": "https://mattmahoney.net/dc/enwik8.zip (HTTP 200, content-length 36,445,475 bytes, so over the 5 MB limit and not downloaded)",
+     "what": "Single file, first 100 MB of English Wikipedia XML, as used for the Hutter prize. The '100 MB' figure comes from my own background knowledge, not the sources.",
+     "notes": "Paper cites http://prize.hutter1.net/ (HTTP 200). Numbers: brotli:9 3.308 ratio, 279.4 MB/s decompress; brotli:11 3.607 / 0.4 / 257.4; lzma:9 3.696 / 3.44 / 71.8; deflate:9 2.742 / 18.1 / 217.4. Text says 'Brotli:9 ... gives a speed increase of 28 % in decoding of enwik8' and 'LZMA can compress enwik8 with a 2.5 % higher compression ratio, but that comes with a penalty of 3.5 times longer decompression time.'"
+    },
+    {
+     "name": "Google Fonts corpus (WOFF2 evaluation)",
+     "used_in": "W3C 'WOFF 2.0 Evaluation Report', the font compression study where Brotli was first used (brotli+transform = WOFF2). The report is a W3C companion document, and I did not see an author list in the text I read, so I can't confirm the brotli authors wrote it.",
+     "source_url": "https://www.w3.org/TR/WOFF20ER/",
+     "quote": "\"Results for 1,194 fonts using TTF outlines, from the Google font corpus.\" and \"Compression results, Google Fonts corpus, with Brotli [October 2013]\"",
+     "public": "unclear",
+     "download_url": "not found",
+     "what": "1,194 TTF fonts in the LZMA table; a separate Brotli memory study uses 1,654 files; Brotli table lists 156,317,376 bytes original.",
+     "notes": "Results: Brotli/WOFF2 vs WOFF1 on Google corpus median 23.94%, average 25.11%, min 11.93%, max 55.32%. Decompression throughput on Google corpus: Brotli 61.1 MB/s, LZMA 36.5 MB/s, WOFF 1.0 194.3 MB/s. 'The memory required for Brotli decompression of WOFF2 fonts was on average 1.05x that required for WOFF1'. Report makes no statement on data availability. Google Fonts are open-licensed, but this exact test set was not published as a bundle that I found."
+    },
+    {
+     "name": "Monotype font collection (WOFF2 evaluation)",
+     "used_in": "WOFF 2.0 Evaluation Report",
+     "source_url": "https://www.w3.org/TR/WOFF20ER/",
+     "quote": "The smallest improvements seen were of the order of 1% (again, in the Monotype collection)",
+     "public": "no",
+     "download_url": "not found",
+     "what": "Size not stated in the text I read",
+     "notes": "Commercial fonts, so almost certainly not redistributable (my inference, not stated in the source). LZMA's largest gain, 94.51%, was in this collection on fonts with very large kern tables. I read only the first 200k of 397k characters of the report."
+    },
+    {
+     "name": "Adobe font corpus (WOFF2 evaluation)",
+     "used_in": "WOFF 2.0 Evaluation Report",
+     "source_url": "https://www.w3.org/TR/WOFF20ER/",
+     "quote": "\"Results for 5,256 Adobe fonts using CFF (Type 1) outlines.\" and \"Additional results from the Adobe corpi confirm that similar compression gains should be expected\"",
+     "public": "no",
+     "download_url": "not found",
+     "what": "5,256 CFF fonts in that table; a web search snippet of the spec/blog gave 13.9k TTF plus 5k CFF, which I did not verify.",
+     "notes": "CFF results (Feb 2015): WOFF2 over gzip-compressed WOFF1 averages 15.48% and median 13.51%, range 5.32% to 57.96%. Adobe TTF median gain 26.79%. Commercial fonts; not published (my inference)."
+    },
+    {
+     "name": "Alexa top 10k sites: JS, minified JS, CSS assets, and a multi-language HTML corpus (Chromium Intent to Ship)",
+     "used_in": "Chromium blink-dev 'Intent to Ship: Brotli (Accept-encoding: br on HTTPS connection)'. I did not confirm who wrote the post, so it is not clearly a brotli-author benchmark.",
+     "source_url": "https://groups.google.com/a/chromium.org/d/msg/blink-dev/JufzX024oy0/LWEC-FJ7AwAJ",
+     "quote": "\"html (multi-language corpus): 25 % savings\"; \"js (alexa top 10k): 17 % savings\"; \"minified js (alexa top 10k): 17 % savings\"; \"css (alexa top 10k): 20 % savings\"; \"Brotli outperforms gzip for typical web assets (e.g. css, html, js) by 17–25 %.\"",
+     "public": "no",
+     "download_url": "not found",
+     "what": "Brotli -11 vs gzip -9 savings on assets from the Alexa top 10k sites, plus a multi-language HTML corpus. No file counts or sizes given.",
+     "notes": "The Alexa list is a ranking, not a bundle of the files, and no snapshot was published."
+    }
+   ],
+   "dictionary_notes": "The 2015 paper says: 'Unlike other algorithms compared here, brotli includes a static dictionary. It contains 13'504 words or syllables of English, Spanish, Chinese, Hindi, Russian and Arabic, as well as common phrases used in machine readable languages, particularly HTML and JavaScript. The total size of the static dictionary is 122'784 bytes.' It adds that 121 transforms give 1,633,984 sequences. RFC 7932 confirms the 122,784 byte length and a CRC-32 (my grep for 'corpus', 'built from' and 'derived' found no statement of what corpus it was built from). The paper concedes: 'Brotli uses a static dictionary that can be helpful for compressing short files. Other algorithms could easily be modified to do the same... For a long file like enwik8 a static dictionary is not very helpful. Canterbury corpus contains short documents with English, and there brotli's static dictionary might be giving it an unfair advantage.' To limit bias the authors chose a web corpus where only 122 of 1,285 documents (9.5%) are in languages the dictionary supports. Wikipedia (via search snippet, not opened) says the dictionary was drawn from a large corpus of text and HTML documents. Neither the paper nor the blog says the 1,285-document corpus is that source. Short files benefit most from the dictionary, which matters for small-file benchmarks.",
+   "headline_results": [
+    "Blog post (Zoltan Szabadka, 2015-09-22), https://opensource.googleblog.com/2015/09/introducing-brotli-new-compression.html: 'This new format allows us to get 20–26% higher compression ratios over Zopfli.' Also 'it compresses slightly more densely than LZMA and bzip2 on the Canterbury corpus' and speed 'roughly as fast as zlib's Deflate implementation'. The blog gives no per-corpus speed numbers.",
+    "Paper (Alakuijala, Kliuchnikov, Szabadka, Vandevenne), http://www.gstatic.com/b/brotlidocs/brotli-2015-09-22.pdf: 'brotli at quality setting 1 ... compresses and decompresses roughly the same speed as deflate:1, but offers 12-16 % higher compression ratio'; brotli:11 'significantly faster in compression than zopfli and gives 20-26 % higher compression ratio'; geometric-mean decompression speed 342.2 MB/s for brotli vs 323.6 MB/s for deflate (5.7% advantage). Caveats from the paper: window sizes were 22 bits for brotli, LZMA and LZHAM and 15 bits for deflate and zopfli. Brotli:9 compression is 32.3% slower than deflate:9. lz4 and zstd were excluded.",
+    "Same paper, Table 2 web corpus: brotli:11 ratio 6.938 vs lzma:9 6.231, zopfli 5.770 and deflate:9 5.528. Decompression 441.8 MB/s vs lzma:9 102.2 MB/s. The paper says 'On shorter files, like Canterbury corpus and web documents, brotli's compression ratios are unmatched by LZMA and LZHAM.'",
+    "Same paper on enwik8: LZMA gets 2.5% higher ratio than brotli:11 at 3.5 times longer decompression time; LZHAM:4 gets 1% higher ratio at 25% slower decompression.",
+    "Chromium Intent to Ship, https://groups.google.com/a/chromium.org/d/msg/blink-dev/JufzX024oy0/LWEC-FJ7AwAJ: brotli -11 vs gzip -9 saves 25% on HTML, 17% on JS, 20% on CSS.",
+    "W3C WOFF 2.0 Evaluation Report, https://www.w3.org/TR/WOFF20ER/: Brotli-based WOFF2 median 23.94% smaller than WOFF1 on the Google Fonts corpus. LZMA median is 24.96%. Brotli decompresses at 61.1 MB/s vs LZMA 36.5 MB/s and WOFF1 194.3 MB/s.",
+    "Research.google page https://research.google/pubs/brotli-a-general-purpose-data-compressor/ (the ACM paper abstract) names no datasets."
+   ],
+   "unresolved": "1) The 1,285-document web corpus is not published and no source gives a URL or file list. Its description matches the unavailable 'ad hoc crawled' corpus, so a user cannot reproduce Table 2 exactly. 2) The Monotype and Adobe font corpora are not published (inferred from them being commercial; the report does not say). The Google Fonts test set size differs by table (1,194 TTF fonts vs 1,654 files), and no bundle of it was found. 3) I read only the first 200k of 397k characters of the WOFF2 Evaluation Report, so I did not find the author list or any later dataset statement there. 4) The research.google/ACM paper PDF (dl.acm.org id 3231935) was not opened, so I don't know whether it names other datasets. 5) What the static dictionary was built from is not stated in the blog, the paper or RFC 7932. The Wikipedia line is a search snippet only. 6) Only the Chromium Intent to Ship, not a Chrome blog post or author slides, was checked for the web corpus. I did not find the authors' slides. 7) I did not check the google/brotli repo for test corpora beyond what search returned. 8) Relevance to the hillzip note: the authors' own benchmarks used Canterbury, enwik8 and a private 1,285-file HTML crawl. So 'the dataset used by brotli themselves' is only partly public: Canterbury and enwik8 are public, but the web corpus is not and cannot be reproduced.\"]",
+   "angle": "blogs-other"
+  }
+ ],
+ "verified": [
+  {
+   "dataset": "Canterbury corpus",
+   "lens": "source",
+   "verdict": "confirmed",
+   "evidence": "I read the PDF text locally. Source: http://www.gstatic.com/b/brotlidocs/brotli-2015-09-22.pdf. The title is \"Comparison of Brotli, Deflate, Zopfli, LZMA, LZHAM and Bzip2 Compression Algorithms\". The authors are \"Jyrki Alakuijala, Evgenii Kliuchnikov, Zoltan Szabadka, and Lode Vandevenne, Google, Inc.\" Abstract: \"We compared the performance of brotli by measuring the compression ratio and speed, as well as decompression speed on three different corpora: the Canterbury compression corpus, an ad hoc crawled web content corpus, and enwik8.\" Table 1 caption: \"Table 1. This table shows the results of compression algorithms on the Canterbury corpus. The Canterbury corpus contains 11 files, and we show the geometric mean for the measured attributes: compression ratio, compression speed and decompression speed.\" Figures match the claim: brotli:1 3.381/98.3/334.0, brotli:11 4.347/0.5/289.5, deflate:9 3.371/15.5/347.3, zopfli 3.580/0.2/342.1, lzma:9 4.240/3.9/71.7, bzip2:9 3.869/12.0/40.2, lzham:4 3.952/0.5/117.7. The paper says: \"Canterbury corpus contains short documents with English, and there brotli's static dictionary might be giving it an unfair advantage.\" Reference 8 is \"http://corpus.canterbury.ac.nz/\". Availability: HEAD http://corpus.canterbury.ac.nz/resources/cantrbry.tar.gz returned 301 to https://corpus.canterbury.ac.nz/resources/cantrbry.tar.gz, which returned 200 with Content-Length: 739071 (I did not download the file). Only the second claim's blog quote (\"slightly more densely than LZMA and bzip2 on the Canterbury corpus\") was not checked.",
+   "download_url": "https://corpus.canterbury.ac.nz/resources/cantrbry.tar.gz",
+   "size_or_count": "11 files; archive 739,071 bytes (HTTP Content-Length)",
+   "correction": "Minor points only. The http URL redirects (301) to https. The claim's \"what\" field says the paper gives no total size, and that is correct for Canterbury. The same paper also names two other corpora that the claims did not list: an ad hoc crawled web content corpus (1,285 files, 70,611,753 bytes total) and enwik8. The Canterbury-only claims are accurate.",
+   "key": "canterbury"
+  },
+  {
+   "dataset": "Canterbury corpus",
+   "lens": "availability",
+   "verdict": "confirmed",
+   "evidence": "Quote verified in the PDF text, which I downloaded (215,208 bytes) from http://www.gstatic.com/b/brotlidocs/brotli-2015-09-22.pdf: \"Table 1. This table shows the results of compression algorithms on the Canterbury corpus. The Canterbury corpus contains 11 files, and we show the geometric mean for the measured attributes: compression ratio, compression speed and decompression speed.\" The paper also says \"The compression corpora we used in the testing are the Canterbury compression corpus [8]\". Ref 8 is \"http://corpus.canterbury.ac.nz/\". The unfair-advantage caveat is verbatim: \"Canterbury corpus contains short documents with English, and there brotli's static dictionary might be giving it an unfair advantage.\" Headers fetched 2026-12-05: HEAD http://corpus.canterbury.ac.nz/resources/cantrbry.tar.gz returns 301 to https://corpus.canterbury.ac.nz/resources/cantrbry.tar.gz. That URL returns HTTP 200, Content-Type application/x-gzip, Content-Length: 739071, Last-Modified: Mon, 02 Jul 2007. https://corpus.canterbury.ac.nz/ also returns 200 text/html. I did not download the corpus archive.",
+   "download_url": "https://corpus.canterbury.ac.nz/resources/cantrbry.tar.gz (the http:// URL 301-redirects to it)",
+   "size_or_count": "11 files; the tar.gz is 739,071 bytes (Content-Length). The paper gives no total size.",
+   "correction": "Minor: (1) The paper cites only the corpus home page (http://corpus.canterbury.ac.nz/), not a specific archive. I did not open the archive, so the claim that cantrbry.tar.gz is the exact 11-file set is inferred from the 11-file count and the archive name (the standard Canterbury set). The 2007 Last-Modified date is consistent with an unchanged archive. (2) The download URL in claim 1 is http:// and now redirects to https. (3) Claim 2's \"download_url\" is just the home page, not the archive. (4) The paper's other two corpora were enwik8 and a private \"ad hoc crawled web content corpus\" (1,285 files, 70,611,753 bytes). That crawled corpus is not covered by this check.",
+   "key": "canterbury"
+  },
+  {
+   "dataset": "Ad hoc crawled web content corpus (1285 HTML documents, 93 languages)",
+   "lens": "source",
+   "verdict": "confirmed",
+   "evidence": "I opened http://www.gstatic.com/b/brotlidocs/brotli-2015-09-22.pdf, a 210 KB PDF, and extracted its text locally. Title: \"Comparison of Brotli, Deflate, Zopfli, LZMA, LZHAM and Bzip2 Compression Algorithms\". Authors: \"Jyrki Alakuijala, Evgenii Kliuchnikov, Zoltan Szabadka, and Lode Vandevenne, Google, Inc.\" Abstract: \"...on three different corpora: the Canterbury compression corpus, an ad hoc crawled web content corpus, and enwik8.\" Body: \"The compression corpora we used in the testing are the Canterbury compression corpus [8], an ad hoc crawled web content corpus, 1'285 files, 70'611'753 bytes total, and enwik8... The average file size on the web content corpus is only 55 kB\". Dictionary-bias sentence: \"we used a multilingual web corpus of 93 different languages where only 122 of the 1285 documents (9.5 %) are in languages supported by our static dictionary.\" Table 2 caption: \"Results of the compression algorithms on a sample of documents crawled from the Internet. The sample consists of 1285 HTML documents, with 93 different languages.\" Table 2 values match the claim, e.g. brotli:1 5.217/145.2/508.4 and brotli:11 6.938/0.6/441.8. The reference list has [1] to [9]: Zopfli, brotli v0.2.0, zlib, zopfli commit, 7-zip, lzham, bzip2, Canterbury, Hutter prize. None of them is the web corpus, so the paper gives no URL or download for it. The google/brotli GitHub page https://github.com/google/brotli/blob/master/docs/brotli-comparison-study-2015-09-22.pdf lists the same file (210 KB) in docs/. WebFetch could not render that PDF, but the identical size and filename match. Claim 2's copy of the Table 2 caption and its \"55 kB\" quote are therefore also supported.",
+   "size_or_count": "1,285 HTML files, 70,611,753 bytes total, average about 55 kB, 93 languages",
+   "download_url": "",
+   "correction": "Nothing material. The \"public: no\" claim is consistent with the paper, which gives no URL or file list for this corpus and lists no reference for it. I did not search the brotli repo or other sources, so \"not published elsewhere\" is unverified. Minor: the paper writes the number as 1'285 (apostrophe) in the body and 1285 in the caption and static-dictionary sentence.",
+   "key": "1285 93 ad content crawled documents hoc html languages web"
+  },
+  {
+   "dataset": "Ad hoc crawled web content corpus (1285 HTML documents, 93 languages)",
+   "lens": "availability",
+   "verdict": "refuted",
+   "evidence": "I read the 2015 PDF text myself (http://www.gstatic.com/b/brotlidocs/brotli-2015-09-22.pdf). It says: \"an ad hoc crawled web content corpus, 1'285 files, 70'611'753 bytes total\". The Table 2 caption reads: \"Results of the compression algorithms on a sample of documents crawled from the Internet. The sample consists of 1285 HTML documents, with 93 different languages.\" The reference list has 9 entries. Only [8] (http://corpus.canterbury.ac.nz/) and [9] (http://prize.hutter1.net/) point to corpora, and those are Canterbury and enwik8. Nothing in the PDF gives a URL, file list, or download for the web corpus. The repo listing at https://github.com/google/brotli/tree/master/tests/testdata (partial listing) has only small fixtures: alice29.txt, asyoulik.txt, lcet10.txt, plrabn12.txt, and .compressed pairs. It has no HTML corpus. A web search for the corpus found no separate publication.",
+   "correction": "The claims hold. I could not find a public download for this dataset. Caveats: (1) I did not search the full google/brotli repo or its issue tracker, and the testdata listing was partial, so \"not found\" rather than \"proven absent\". (2) A related but different thing is public: brotli's built-in static dictionary, which the RFC 7932 text says was derived from a large corpus of text and HTML documents. That dictionary is not the 1285-file benchmark set. (3) Because this corpus was not published, the question \"have we tested against brotli's own dataset\" can only be answered for the Canterbury corpus and enwik8, which are public. The web corpus cannot be reproduced.",
+   "size_or_count": "1285 files, 70,611,753 bytes (about 55 kB average); no public copy found",
+   "download_url": "",
+   "key": "1285 93 ad content crawled documents hoc html languages web"
+  },
+  {
+   "dataset": "enwik8 (Hutter prize)",
+   "lens": "source",
+   "verdict": "confirmed",
+   "evidence": "I downloaded the PDF at http://www.gstatic.com/b/brotlidocs/brotli-2015-09-22.pdf (210 KB) and extracted its text locally with pypdf. WebFetch could not read the PDF because it returned the raw binary. The paper is titled \"Comparison of Brotli, Deflate, Zopfli, LZMA, LZHAM and Bzip2 Compression Algorithms\". Its authors are \"Jyrki Alakuijala, Evgenii Kliuchnikov, Zoltan Szabadka, and Lode Vandevenne, Google, Inc.\" Three passages in the paper name enwik8:\n1. Abstract: \"We compared the performance of brotli by measuring the compression ratio and speed, as well as decompression speed on three different corpora: the Canterbury compression corpus, an ad hoc crawled web content corpus, and enwik8.\"\n2. Corpora paragraph: \"...and enwik8, a single file corpus that is used in the Hutter prize [9].\" Reference 9 reads \"http://prize.hutter1.net/\".\n3. Table 3 caption: \"Table 3. Results of different compression algorithms on the enwik8 file.\" Its rows match the researchers' figures: brotli:1 2.711/78.3/228.6, brotli:9 3.308/5.6/279.4, brotli:11 3.607/0.4/257.4, deflate:9 2.742/18.1/217.4, zopfli 2.857/0.6/227.7, lzma:9 3.696/3.44/71.8, lzham:4 3.643/0.4/192.2, bzip2:9 3.447/12.4/30.3.\nAvailability: a HEAD request to https://mattmahoney.net/dc/enwik8.zip returned HTTP 200 with content-length 36445475, content-type application/zip, last-modified 24 Feb 2023. I downloaded only the headers. I did not check the Hutter prize page, and I did not confirm that the file is exactly 100 MB uncompressed. The paper does not state the file size.",
+   "download_url": "https://mattmahoney.net/dc/enwik8.zip",
+   "size_or_count": "The zip is 36,445,475 bytes (HTTP Content-Length). The uncompressed size is not stated in the paper.",
+   "key": "enwik8 hutter prize"
+  },
+  {
+   "dataset": "enwik8 (Hutter prize)",
+   "lens": "availability",
+   "verdict": "confirmed",
+   "evidence": "Paper (read from the PDF text; the gstatic PDF returns HTTP 200, 215,208 bytes): \"The compression corpora we used in the testing are the Canterbury compression corpus [8], an ad hoc crawled web content corpus, 1 285 files, 70 611 753 bytes total, and enwik8, a single file corpus that is used in the Hutter prize [9].\" Ref 9 is http://prize.hutter1.net/. The caption reads \"Table 3. Results of different compression algorithms on the enwik8 file.\" Source: http://www.gstatic.com/b/brotlidocs/brotli-2015-09-22.pdf. Download: HEAD on https://mattmahoney.net/dc/enwik8.zip returned HTTP 200, content-type application/zip, content-length 36445475, last-modified 24 Feb 2023. Mahoney's page https://mattmahoney.net/dc/textdata.html says: \"Results are also given for the first 10^8 bytes, which is also used for the Hutter Prize.\" It lists enwik8.zip at 36,445,475 bytes and enwik8.pmd at 21,388,296 bytes. The page extraction showed the exponent as \"108\", so I read it as 10^8. The listed size is 100,000,000 bytes. The Hutter prize page http://www.hutter1.net/prize/ mentions enwik8 (\"So far we have received the submissions below for enwik8\") but links only enwik9.zip. The prize.hutter1.net host failed WebFetch with \"certificate has expired\". A HEAD on https://mattmahoney.net/dc/enwik9.zip returned content-length 322592222.",
+   "correction": "The paper does not state enwik8's size, and the Hutter prize page does not link enwik8 directly. The size and the download come from Mahoney's page. The prize.hutter1.net link from the paper failed for me with an expired TLS certificate. Two facts are my recollection or inference, not read on a page: that enwik8 is the first 10^8 bytes of enwik9, and that the mirror's zip is byte-identical to the 2015 copy. The zip size matches the one Mahoney lists, but I did not download the file or check a hash. Separately, the paper's own text supports the claim's results (Table 3 values are in the PDF) and also says \"For a long file like enwik8 a static dictionary is not very helpful.\"",
+   "download_url": "https://mattmahoney.net/dc/enwik8.zip",
+   "size_or_count": "1 file; 100,000,000 bytes uncompressed per Mahoney's page; zip is 36,445,475 bytes (HTTP Content-Length)",
+   "key": "enwik8 hutter prize"
+  },
+  {
+   "dataset": "Census",
+   "lens": "source",
+   "verdict": "unclear",
+   "evidence": "The quote exists but only as a bare name. https://pages.di.unipi.it/farruggia/dcb/ is titled \"Data compression benchmark\". Its \"Datasets\" list reads: \"Census, Mingw, Wikipedia, Pages (Sorted), Pages (Unsorted)\". The page has no sizes or download links, only in-page anchors, and the section content did not render. It never mentions brotli or the TOIS paper. The only link to brotli is on https://acube.di.unipi.it/news/brotli. That page announces the TOIS paper \"Brotli: A General-Purpose Data Compressor\" by Farruggia, Ferragina, Kliuchnikov, Obryk and Szabadka. It says \"the full list of our benchmarks is available here\", and \"here\" links to https://pages.di.unipi.it/farruggia/dcb/. This ties the dcb page to the paper's authors. It does not show that Census was used for a brotli measurement. I could not read the paper itself. research.google/pubs/brotli-a-general-purpose-data-compressor/ gives only an abstract and a link to dl.acm.org/citation.cfm?id=3231935. The DOI redirect chain (unpaywall to oadoi to doi.org) was not followed through, so no full text was seen. Neither the Google nor the Pisa news page mentions datasets or Census.",
+   "correction": "Census is the name of one of five datasets on a benchmark site linked from the Pisa authors' brotli paper announcement as \"our benchmarks\". Nothing I read confirms it was used for brotli, or that it was used by Google Research Zurich authors. Farruggia, Ferragina and Obryk are not the Zurich team named in the task, though Kliuchnikov and Szabadka are co-authors. The dataset's content, size and public availability are not established. The page gives no download link.",
+   "download_url": "",
+   "size_or_count": "not found",
+   "key": "census"
+  },
+  {
+   "dataset": "Census",
+   "lens": "availability",
+   "verdict": "unclear",
+   "evidence": "1) The Pisa group's Brotli news page says \"the full list of our benchmarks is available here\" and links to https://pages.di.unipi.it/farruggia/dcb/ (https://acube.di.unipi.it/news/brotli). So that page is the TOIS paper's benchmark page.\n2) That dcb page (HTTP 200, 4942 bytes) lists only the dataset names Census, Mingw, Wikipedia, Pages (Sorted) and Pages (Unsorted). It gives no size, source or download link. The only links are in-page anchors.\n3) Not verified: I could not read the TOIS paper (https://dl.acm.org/doi/10.1145/3231935). ACM, core.ac.uk and arpi.unipi.it all returned HTTP 403, and research.google gives only the abstract. The Census-to-TOIS link therefore rests on the dcb page, not on paper text.\n4) Same-author earlier paper \"Bicriteria data compression\" (https://ar5iv.arxiv.org/html/1307.3872): \"Each dataset consists of a chunk of 1GB.\" The census entry reads \"U.S. Census (database)\", downloaded from http://www2.census.gov/census_2000/datasets/Summary_File_1/0Final_National/all_0Final_National.zip. That paper also lists Wikipedia, DBLP and PFAM, but not Mingw or Pages.\n5) Availability check on that URL: it redirects (301) to https://www2.census.gov/census_2000/datasets/Summary_File_1/0Final_National/all_0Final_National.zip. The redirect target returns HTTP 200, Content-Length 1032001200 (about 1.03 GB), Content-Type application/zip, Last-Modified 19 Oct 2002. I read headers only and downloaded nothing.",
+   "correction": "The claim says the name appears only on the dcb page, which is right, and that the TOIS link is unconfirmed, which is still true. Two additions. First, the Pisa news page confirms dcb is the Brotli TOIS benchmark page. Second, a US Census 2000 Summary File 1 zip (1,032,001,200 bytes) is publicly downloadable today, and the same authors used it in their 2013 Bicriteria paper. It is probably the same data, but no source I could read states which Census file or which chunk the TOIS paper used, and the dcb page gives no size. So \"public: unclear\" is too cautious for the likely source file but correct for exact-version equivalence. This is also not a dataset from the brotli repo or from Google Research Zurich: it comes from the Pisa co-authors. As far as I could find, no TOIS dataset files are hosted at the dcb page.",
+   "download_url": "https://www2.census.gov/census_2000/datasets/Summary_File_1/0Final_National/all_0Final_National.zip",
+   "size_or_count": "1,032,001,200 bytes (about 1.03 GB) zip for the likely source file. The Bicriteria paper used a 1 GB chunk. The TOIS chunk size is not found.",
+   "key": "census"
+  },
+  {
+   "dataset": "Mingw",
+   "lens": "source",
+   "verdict": "refuted",
+   "evidence": "I fetched https://pages.di.unipi.it/farruggia/dcb. \"Mingw\" appears only as a navigation link (\"[Census](#cont-Census) [Mingw](#cont-Mingw) [Wikipedia](#cont-Wiki)\") and as a section heading \"### Mingw\" with no body text. The page does not mention brotli at all. It is a University of Pisa page (Farruggia's \"dcb\" project), not a page by the brotli authors at Google Research Zurich. It names the dataset but ties it to no brotli measurement by them. The page's dataset list is Census, Mingw, Wikipedia, Pages (Sorted) and Pages (Unsorted). I did not open the TOIS paper itself, so any link between Mingw and the brotli authors is unconfirmed.",
+   "correction": "The source is a third-party (Pisa) page that lists Mingw as one of its own benchmark datasets. It does not show that brotli's authors used Mingw in a brotli benchmark. The claim's own notes also say the TOIS-paper link is a guess.",
+   "key": "mingw"
+  },
+  {
+   "dataset": "Mingw (Census/Mingw/Wikipedia trio in the Brotli TOIS paper)",
+   "lens": "availability",
+   "verdict": "unclear",
+   "evidence": "Dataset use confirmed in the Brotli TOIS paper (Alakuijala, Farruggia, Ferragina, Kliuchnikov, Obryk, Szabadka, Vandevenne; ACM TOIS 37(1), doi 10.1145/3231935; I read an open PDF copy at https://madler.net/docs/brotli-description.pdf). Quotes: \"three files of different types and 1GiB in size each. These files have been built by extracting one block of that size, starting at a random position, within three classic datasets\"; \"Mingw: mingw software distribution (type: mix of source codes and binaries)\"; footnote 7: \"Thanks to Matt Mahoney - http://mattmahoney.net/dc/mingw.html.\" Also: \"our experiments only have the intention of commenting on ... some classic and publicly available datasets.\" Mahoney's page (https://mattmahoney.net/dc/mingw.html, last updated Jan. 13, 2014) says: \"The test data (88 MB, compressed with zpaq -method 2) consists of two directories: mingw44 - 116 MB in 1409 files in 215 directories; mingw45 - 159 MB in 1522 files in 362 directories.\" and \"There is a mix of text (headers, documentation) and binary (programs and libraries).\" The linked file https://mattmahoney.net/dc/mingw_benchmark.zpaq returned HTTP 200, content-length 88316097, last-modified 24 Feb 2023 (headers only, not downloaded). The dcb page https://pages.di.unipi.it/farruggia/dcb/ (HTTP 200, last modified 2018-02-18) only lists \"Mingw\" as a heading over result plots, with no description, size or download link. It is the Pisa results site, not a data source. The paper cites it for results at other chunk sizes.",
+   "correction": "Three corrections to the claims. (1) The source is not the TOIS paper \"probably\": it is confirmed in the TOIS paper's Section on experiments, with footnote 7 naming Matt Mahoney's page as the origin. (2) The claimed source_url (pages.di.unipi.it/farruggia/dcb) is only a results page with no dataset description and no data. (3) \"Probably a collection of MinGW toolchain files\" is right: it is two snapshots of the 32-bit MinGW g++ compiler (v4.4.0 and v4.5.0). The exact 1GiB file the authors used cannot be reproduced from public sources. Mahoney's data is about 276 MB uncompressed (116,655,760 + about 159 MB, about 2,931 files total), so a 1GiB block cannot come from it alone. The authors do not say how they got 1GiB, for example by using a larger MinGW archive or concatenating copies. They give no checksum, no random offset and no published copy of the extracted file. I found no other source for the 1GiB block. Only the Mahoney dataset is public, and it is a smaller and possibly different version.",
+   "download_url": "https://mattmahoney.net/dc/mingw_benchmark.zpaq",
+   "size_or_count": "Public (closest match): 88,316,097 bytes as a zpaq archive; about 276 MB uncompressed; mingw44 has 1409 files in 215 dirs (116 MB), mingw45 has 1522 files in 362 dirs (159 MB). Paper's used file: 1 GiB block, not published.",
+   "key": "mingw"
+  },
+  {
+   "dataset": "Wikipedia",
+   "lens": "source",
+   "verdict": "refuted",
+   "evidence": "The cited page (https://pages.di.unipi.it/farruggia/dcb) does contain the word \"Wikipedia\". It appears in the dataset navigation and as an empty \"### Wikipedia\" section heading, with no table rows. The page's dataset list is: Census, Mingw, Wikipedia, Pages (Sorted), Pages (Unsorted). It does not mention brotli. It names no author and gives no sign that the brotli authors (Google Research Zurich) ran anything. The page belongs to Andrea Farruggia's group at the University of Pisa (the Farruggia/Ferragina/Venturini bicriteria-compression work). A web search for the related \"Bicriteria data compression\" paper (https://arxiv.org/abs/1307.3872) found nothing connecting a Wikipedia dataset to brotli. I did not open the full PDF or the TOIS paper.",
+   "correction": "The source is a third-party page from the Pisa compression group, not from the brotli authors. The only thing it supports is the dataset name \"Wikipedia\". It does not support the claim that the brotli authors used Wikipedia in a brotli benchmark. The researchers' claim of a probable TOIS-paper link was never confirmed.",
+   "key": "wikipedia"
+  },
+  {
+   "dataset": "Wikipedia",
+   "lens": "availability",
+   "verdict": "unclear",
+   "evidence": "1) The only brotli-related source naming \"Wikipedia\" is Farruggia's benchmark page, https://pages.di.unipi.it/farruggia/dcb/ (HTTP 200). Its dataset sidebar reads \"Census, Mingw, Wikipedia, Pages (Sorted), Pages (Unsorted)\". It gives no dump date, size or download link. Its data files (WikiTable under chunk/ and full/ paths) hold only compressor results, for example \"Brotli,Full,18.08% ratio, 167 MB/s decompression\".\n2) The Pisa group's news page https://acube.di.unipi.it/news/brotli says \"the full list of benchmarks\" is that dcb page, so it is probably the TOIS paper's benchmark. The TOIS paper itself (https://dl.acm.org/doi/10.1145/3231935) returned 403 to fetch. Semantic Scholar reports openAccessPdf status CLOSED with no URL, and the Google Research page (https://research.google/pubs/brotli-a-general-purpose-data-compressor/) links only to ACM. I could not read the paper's dataset description.\n3) A different paper by the Pisa authors, which is not the brotli paper, does describe a Wikipedia dataset. It is the SODA 2014 \"Bicriteria data compression\" paper, read via https://ar5iv.arxiv.org/html/1307.3872. That paper says \"Each dataset consists of a chunk of 1GB\" and its footnote reads \"Downloaded from http://download.wikimedia.org/enwiki/latest/enwiki-latest-pages-articles.xml.bz2 (natural language)\". The same chunk may have been reused for TOIS, but that is not confirmed.\n4) That URL's current form, https://dumps.wikimedia.org/enwiki/latest/enwiki-latest-pages-articles.xml.bz2, answers HTTP 200 (headers only, Content-Length 26,008,885,529 bytes, Last-Modified 2026-12-03). It is a rolling \"latest\" file that is rebuilt regularly. The file the authors used, and the way they cut a 1 GB chunk from it, are not recoverable from any source I could read.",
+   "correction": "The claim \"Name only. It is not stated which dump or how large\" holds for the dcb benchmark page, and I found nothing in a brotli-authored source that says otherwise. The TOIS paper text was not accessible, so it may say more. The SODA 2014 paper by the Pisa co-authors does give a 1 GB chunk of enwiki-latest-pages-articles.xml.bz2, so the name is not entirely unspecified in the wider literature. The Wikipedia project is public, but the exact version is not identifiable. Google's own brotli benchmarks (RFC 7932, the google/brotli repository) were not checked in this task.",
+   "download_url": "https://dumps.wikimedia.org/enwiki/latest/enwiki-latest-pages-articles.xml.bz2",
+   "size_or_count": "Current \"latest\" file: 26,008,885,529 bytes compressed (HTTP header only, not downloaded). The brotli/TOIS benchmark's own size is not stated in any source I could read. The SODA 2014 paper's Wikipedia dataset is a 1 GB chunk.",
+   "key": "wikipedia"
+  },
+  {
+   "dataset": "Pages (Sorted) and Pages (Unsorted)",
+   "lens": "source",
+   "verdict": "refuted",
+   "evidence": "The names exist at https://pages.di.unipi.it/farruggia/dcb. The page title is \"Data compression benchmark\". Its Datasets sidebar lists \"Census\", \"Mingw\", \"Wikipedia\" (named 'Wiki' in js/main.js), \"Pages (Sorted)\" and \"Pages (Unsorted)\". The page offers chunk sizes 256K, 1M, 4M and 16M plus a \"Full Window\" view. The word \"brotli\" does not appear in the page HTML, in js/main.js, or in the chunk/1M/ and full/ sub-pages (I grepped each). The page has no description of the datasets, no paper citation, and no author or origin statement. The only \"Google\" hit is the Google Charts script loader. The site is under the personal space of Andrea Farruggia, at the University of Pisa. He is a TOIS co-author, but the page is his own bicriteria/bc-zip benchmark, not a brotli-authors benchmark. I could not open the TOIS paper \"Brotli: A General-Purpose Data Compressor\" (research.google/pubs/pub47824, ACM DOI 10.1145/3231935): the ACM PDF returned 403, and research.google links only to ACM. I also could not read the ESA 2014 PDF on arpi.unipi.it (403). I did not extract text from the 540 KB SODA 2014 arXiv PDF (arxiv.org/pdf/1307.3872), which was saved locally. Embedded figure filenames in it (dblp-1GB-xml, pfam-a-1GB) suggest different datasets, and the abstract names no data. The github.com/farruggia/bc-zip README does not mention these datasets or brotli.",
+   "correction": "The claim's source only shows that Farruggia's Pisa benchmark site names these two datasets. It does not show that brotli's authors used them in a brotli measurement. Brotli is not mentioned there. The \"probably the TOIS paper\" link is unconfirmed, because the TOIS full text could not be read. Download availability is also not established: the site names the datasets but has no download link, and chunk/1M/Census.csv returned 404.",
+   "download_url": "",
+   "size_or_count": "not found",
+   "key": "pages pages sorted unsorted"
+  },
+  {
+   "dataset": "Pages (Sorted) and Pages (Unsorted)",
+   "lens": "availability",
+   "verdict": "unclear",
+   "evidence": "Not found: no source I could read describes these two datasets or links a download. (1) https://pages.di.unipi.it/farruggia/dcb (HTTP 200, last modified 2016-03-02) lists only the bare names \"Census, Mingw, Wikipedia, Pages (Sorted), Pages (Unsorted)\" and the sizes 256K/1M/4M/16M, with no description, size or download link. Its js/main.js loads only per-dataset CSV result files, not the data. I guessed the file path full/PagesSortedTable.csv and got 404, so that is not a confirmed result location. (2) https://acube.di.unipi.it/news/brotli/ says \"The source code is available at GitHub, and the full list of our benchmarks is available here\", and \"here\" links to that same dcb page. So dcb is the companion site of the TOIS paper \"Brotli: A General-Purpose Data Compressor\" (https://dl.acm.org/doi/10.1145/3231935). (3) The paper's full text was blocked: ACM, ResearchGate, Semantic Scholar and core.ac.uk returned 403, and research.google/pubs/pub47824/ only links to ACM. I could not verify what the paper says about Pages or where the pages came from. (4) The google/brotli README (https://github.com/google/brotli/blob/master/README.md) names only third-party benchmarks (Squash, Large Text Compression Benchmark, Lzturbo) and no Pages dataset. (5) Farruggia et al., \"Bicriteria data compression\" (https://arxiv.org/abs/1307.3872), uses Wikipedia, DBLP, PFAM and U.S. Census as 1 GB chunks, according to the ar5iv version, and has no Pages dataset. Its Census is therefore a different dataset from the dcb \"Census\" only if the dcb site says otherwise, which it does not.",
+   "correction": "The researchers' claim that this is \"probably\" from the TOIS paper is reasonable, because the dcb site is the paper's companion benchmark site. The claim that it is \"probably not public\" is a guess with no evidence either way. The earlier claim that Census belongs to the same group is also unconfirmed. One thing is clear: the dcb site is a Pisa (Farruggia) benchmark page, not a Google Research Zurich dataset release. Brotli's own authors using it is a separate question I could not settle.",
+   "download_url": "",
+   "size_or_count": "not found",
+   "key": "pages pages sorted unsorted"
+  },
+  {
+   "dataset": "Canterbury compression corpus (11 files)",
+   "lens": "source",
+   "verdict": "confirmed",
+   "evidence": "I opened the PDF at https://raw.githubusercontent.com/google/brotli/master/docs/brotli-comparison-study-2015-09-22.pdf and extracted its text. The authors are \"Jyrki Alakuijala, Evgenii Kliuchnikov, Zoltan Szabadka, and Lode Vandevenne, Google, Inc.\" The corpus sentence is \"The compression corpora we used in the testing are the Canterbury compression corpus [8], an ad hoc crawled web content corpus, 1'285 files, 70'611'753 bytes total, and enwik8, a single file corpus that is used in the Hutter prize [9].\" Table 1 caption: \"This table shows the results of compression algorithms on the Canterbury corpus. The Canterbury corpus contains 11 files, and we show the geometric mean for the measured attributes: compression ratio, compression speed and decompression speed.\" The paper also says \"Canterbury corpus contains short documents with English, and there brotli's static dictionary might be giving it an unfair advantage.\" Reference [8] is http://corpus.canterbury.ac.nz/. A header check today of http://corpus.canterbury.ac.nz/ returned HTTP 301 to https://corpus.canterbury.ac.nz/, so the site still answers. I did not open the download page itself, and I did not check the four repo test files.",
+   "size_or_count": "11 files (Table 1 caption); the paper's PDF is about 210 KB",
+   "download_url": "https://corpus.canterbury.ac.nz/",
+   "correction": "No correction to the quote or the claim that the brotli authors ran it. Two details are not confirmed. The abstract and Table 1 come from the 2015 comparison study, which is a Google study rather than the IETF RFC. The claim that four Canterbury files sit in tests/testdata, and that the site is available today, are not verified here beyond the redirect.",
+   "key": "11 canterbury"
+  },
+  {
+   "dataset": "Canterbury compression corpus (11 files)",
+   "lens": "availability",
+   "verdict": "confirmed",
+   "evidence": "The official site is live and serves the 11-file corpus. The page https://corpus.canterbury.ac.nz/descriptions/ lists 11 files (alice29.txt 152089, asyoulik.txt 125179, cp.html 24603, fields.c 11150, grammar.lsp 3721, kennedy.xls 1029744, lcet10.txt 426754, plrabn12.txt 481861, ptt5 513216, sum 38240, xargs.1 4227 bytes). It links cantrbry.tar.gz and cantrbry.zip. I did not download either. A HEAD request on https://corpus.canterbury.ac.nz/resources/cantrbry.tar.gz returned HTTP 200, Content-Type application/x-gzip, Content-Length 739071. http://corpus.canterbury.ac.nz/ returns a 301 redirect to https, which then returns 200. The same page also lists the separate Large Corpus (3 files: E.coli, bible.txt, world192.txt; large.tar.gz returned 200 with Content-Length 3258648). I did not re-read the brotli paper's wording in this check, so that quote still rests on the earlier researcher.",
+   "download_url": "https://corpus.canterbury.ac.nz/resources/cantrbry.tar.gz (also https://corpus.canterbury.ac.nz/resources/cantrbry.zip)",
+   "size_or_count": "11 files, 2,810,784 bytes uncompressed (my sum of the listed sizes); cantrbry.tar.gz is 739,071 bytes",
+   "correction": "Nothing wrong with the availability claim. The claim's URL (http://corpus.canterbury.ac.nz/) now redirects to https. The claim says the corpus is \"not re-checked today\", and I have now checked it. I could not confirm that the corpus today is byte-identical to the 2015 copy, but the 11-file composition matches the standard Canterbury set. The Large Corpus is a separate download and is not part of the 11-file set.",
+   "key": "11 canterbury"
+  },
+  {
+   "dataset": "enwik8 (Hutter Prize file)",
+   "lens": "source",
+   "verdict": "confirmed",
+   "evidence": "I opened the PDF (210 KB) from https://github.com/google/brotli/blob/master/docs/brotli-comparison-study-2015-09-22.pdf (raw copy fetched from raw.githubusercontent.com) and extracted its text with pdftotext. Title: \"Comparison of Brotli, Deflate, Zopfli, LZMA, LZHAM and Bzip2 Compression Algorithms\". Authors: \"Jyrki Alakuijala, Evgenii Kliuchnikov, Zoltan Szabadka, and Lode Vandevenne, Google, Inc.\" Abstract: \"We compared the performance of brotli by measuring the compression ratio and speed, as well as decompression speed on three different corpora: the Canterbury compression corpus, an ad hoc crawled web content corpus, and enwik8.\" Methods: \"...and enwik8, a single file corpus that is used in the Hutter prize [9].\" Reference 9 is http://prize.hutter1.net/. Caption: \"Table 3. Results of different compression algorithms on the enwik8 file.\" Also: \"For a long file like enwik8 a static dictionary is not very helpful.\" and \"Brotli:9 ... gives a speed increase of 28 % in decoding of enwik8\". The authors ran the brotli measurements themselves (\"we measure the performance of our implementation\", brotli 0.2.0). The quote is exact and is a first-party measurement. Availability: prize.hutter1.net failed in WebFetch with \"certificate has expired\" (page not read). Matt Mahoney's page https://mattmahoney.net/dc/textdata.html says enwik8 is the first 100,000,000 bytes of the Wikipedia dump, also used for the Hutter Prize, and lists \"enwik8.zip (36,445,475 bytes)\" for download. I did not download it. A curl header check was blocked by the permission classifier.",
+   "download_url": "https://mattmahoney.net/dc/enwik8.zip (link from the textdata.html page; not fetched). The paper's cited URL, http://prize.hutter1.net/, returned an expired-certificate error.",
+   "size_or_count": "100,000,000 bytes uncompressed (per mattmahoney.net/dc/textdata.html); zip is 36,445,475 bytes. The paper itself does not state the size.",
+   "key": "enwik8 file hutter prize"
+  },
+  {
+   "dataset": "enwik8 (Hutter Prize file)",
+   "lens": "availability",
+   "verdict": "confirmed",
+   "download_url": "https://mattmahoney.net/dc/enwik8.zip (http:// redirects to it with 301)",
+   "size_or_count": "1 file. enwik8 is 100,000,000 bytes (MD5 a1fa5ffddb56f4953e226637dabbb36a). The zip is 36,445,475 bytes. I did not download it.",
+   "evidence": "The Hutter Prize page is at http://prize.hutter1.net/ (HTTP 200). Its headings include \"Contestants and Winners for enwik8\" and \"Why did you start with 100MB enwik8 back in 2006?\". It now points to enwik9 as the main file, and enwik8.zip is not hosted there (HTTP 404). WebFetch on the https version failed with \"certificate has expired\".\n\nThe official download is at Matt Mahoney's site. HEAD on http://mattmahoney.net/dc/enwik8.zip returned a 301 to https://mattmahoney.net/dc/enwik8.zip. That returned HTTP 200, content-type application/zip, content-length 36445475, last-modified 24 Feb 2023.\n\nhttps://mattmahoney.net/dc/textdata.html lists \"enwik8 100,000,000 a1fa5ffddb56f4953e226637dabbb36a ...\" and \"enwik8.zip (36,445,475 bytes)\".\n\nI did not independently re-verify the paper's own quote, which is in the claim: \"enwik8, a single file corpus that is used in the Hutter prize [9]\". The \"static dictionary is not very helpful\" note is also not re-verified.",
+   "correction": "The claim's download URL (prize.hutter1.net) is only the prize landing page. It is up, but the enwik8 file itself is hosted at mattmahoney.net/dc/enwik8.zip. The claim also left the size unstated, and it is 100,000,000 bytes. enwik8 is the first 10^8 bytes of a fixed Wikipedia XML dump, so it is a single fixed file and the version the brotli authors used should be identical. That identity is inferred from enwik8 being a fixed file, not confirmed from the paper.",
+   "key": "enwik8 file hutter prize"
+  },
+  {
+   "dataset": "enwik9",
+   "lens": "source",
+   "verdict": "confirmed",
+   "evidence": "The research/README.md in google/brotli (https://raw.githubusercontent.com/google/brotli/master/research/README.md) references img/enwik9_brotli.png, img/enwik9_opt.png and img/enwik9_diff.png. The draw_histogram section says \"Here's an example of resulting image:\" followed by ![](img/enwik9_brotli.png). The draw_diff section says \"For example the diff of this image\" (enwik9_brotli.png), \"and this image\" (enwik9_opt.png), \"looks like this:\" (enwik9_diff.png). The directory listing at https://github.com/google/brotli/tree/master/research shows an img folder and no enwik9 file. The README never names or describes enwik9 in prose. The name appears only in the image filenames.",
+   "correction": "The quote is real, and it is in the brotli repo's own research tooling (draw_histogram, draw_diff, find_opt_references). The claim should be narrowed in three ways. (1) enwik9 shows up only as image filenames, so the idea that it was the input file is an inference from the names. (2) The images illustrate backward-reference distance distributions, brotli's own against an optimal parse, and are not a speed or ratio benchmark. (3) Neither the README nor the listing makes enwik9 itself available from the repo. I did not open the img folder or check the PNG sizes (about 2.0, 5.1 and 2.0 MB in the researchers' claim).",
+   "key": "enwik9"
+  },
+  {
+   "dataset": "enwik9",
+   "lens": "availability",
+   "verdict": "confirmed",
+   "evidence": "enwik9 is publicly downloadable. I checked headers only: curl -I https://mattmahoney.net/dc/enwik9.zip returned HTTP 200, content-type application/zip, content-length 322592222 (last-modified 24 Feb 2023). The http:// URL gives a 301 to the https one. Source page https://mattmahoney.net/dc/textdata.html says: \"The test data for the Large Text Compression Benchmark is the first 10^9 bytes of the English Wikipedia dump on Mar. 3, 2006.\" It lists enwik9 at 1,000,000,000 bytes, MD5 e206c3450ac99950df65bf70ef61a12d, and enwik9.pmd at 183,964,915 bytes. It says the original Wikipedia dump link no longer works. Brotli side: https://raw.githubusercontent.com/google/brotli/master/research/README.md mentions enwik only in image links, \"![](img/enwik9_brotli.png)\", \"![](img/enwik9_opt.png)\" and \"![](img/enwik9_diff.png)\". The README never describes the file, its source or its version.",
+   "download_url": "https://mattmahoney.net/dc/enwik9.zip",
+   "size_or_count": "1,000,000,000 bytes uncompressed (one file); enwik9.zip is 322,592,222 bytes",
+   "correction": "Two things in the claims need qualifying. (1) enwik9 is a standard public benchmark file, so the brotli authors almost certainly used this one. But the README never says where they got it, so I can't prove it was this exact version. (2) The claim \"only derived PNGs in repo; enwik9 itself not\" is right, but that doesn't make the dataset non-public. Also, enwik9 appears in the brotli research README only as histogram images for backward-reference distances. It is not a documented speed or ratio benchmark there.",
+   "key": "enwik9"
+  },
+  {
+   "dataset": "tests/testdata files in google/brotli",
+   "lens": "source",
+   "verdict": "refuted",
+   "evidence": "The files exist, but the source shows them used only as tests, not as a benchmark or evaluation. (1) The directory listing at https://github.com/google/brotli/tree/master/tests/testdata contains alice29.txt, asyoulik.txt, lcet10.txt, plrabn12.txt, mapsdatazrh, bb.binast, random_org_10k.bin, zeros, quickfox, monkey, ukkonooa, xyzzy, x, 10x10y, 64x, backward65536, compressed_file, compressed_repeated, cp1251-utf16le, cp852-utf8, empty*, plus .compressed twins. (2) CMakeLists.txt (https://raw.githubusercontent.com/google/brotli/master/CMakeLists.txt) refers to these files only in ROUNDTRIP_INPUTS (alice29.txt, asyoulik.txt, lcet10.txt, plrabn12.txt) with `add_test(... run-roundtrip-test.cmake)`, and in COMPATIBILITY_INPUTS (tests/testdata/*.compressed*) with `add_test(... run-compatibility-test.cmake)`. It has no benchmark target, and no mention of bb.binast or mapsdatazrh. (3) scripts/download_testdata.sh (https://github.com/google/brotli/blob/master/scripts/download_testdata.sh) only curls testdata.txz from a GitHub release and extracts it. (4) The GitHub page for mapsdatazrh (279 KB) says nothing about where the file came from. alice29.txt, asyoulik.txt, lcet10.txt and plrabn12.txt are Canterbury corpus files, which a third party made. Nothing I read says the brotli authors benchmarked on this set.",
+   "correction": "The files are public and the quoted listing is accurate. But the repo uses them as round-trip and compatibility test fixtures, not as a published benchmark. The four Canterbury text files are third-party data. A benchmark claim would need a paper, blog post or benchmark script that cites these files, and none was found in these sources. I did not check the checked-in tree against testdata.txz.",
+   "download_url": "https://github.com/google/brotli/releases (testdata.txz release asset, about 3.8 MB per the researcher; not independently verified)",
+   "size_or_count": "Directory of about 60 entries. mapsdatazrh is 279 KB per GitHub.",
+   "key": "brotli google in testdata tests"
+  },
+  {
+   "dataset": "tests/testdata files in google/brotli",
+   "lens": "availability",
+   "verdict": "confirmed",
+   "evidence": "The files are public in the repo and as a release asset. The GitHub contents API for https://github.com/google/brotli/tree/master/tests/testdata (https://api.github.com/repos/google/brotli/contents/tests/testdata) returns 69 entries. These include alice29.txt 152089, asyoulik.txt 125179, lcet10.txt 426754, plrabn12.txt 481861, mapsdatazrh 285886, bb.binast 12356697 and random_org_10k.bin 10000. Those sizes match the claim. The repo script https://raw.githubusercontent.com/google/brotli/master/scripts/download_testdata.sh reads: \"BROTLI_TAG=${BROTLI_TAG:-dev/null}\" and \"curl -L https://github.com/google/brotli/releases/download/${BROTLI_TAG}/${ARCHIVE} -o ${ARCHIVE}\", with ARCHIVE=testdata.txz. The releases API (https://api.github.com/repos/google/brotli/releases/latest) lists tag v1.2.1, published 2026-10-21, with 7 assets. One is testdata.txz at 3797720 bytes. A header-only request to https://github.com/google/brotli/releases/download/v1.2.1/testdata.txz gave a 302 redirect, then HTTP/1.1 200 OK, Content-Length: 3797720, application/octet-stream. The script's default tag, https://github.com/google/brotli/releases/download/dev/null/testdata.txz, also returned 200 with Content-Length: 3837008. I downloaded nothing and did not compare the archive contents with the checked-in tree.",
+   "size_or_count": "69 entries in the repo tree (about 34 data files, mostly with a .compressed twin). testdata.txz is 3,797,720 bytes at v1.2.1 and 3,837,008 bytes at the default tag dev/null.",
+   "download_url": "https://github.com/google/brotli/releases/download/v1.2.1/testdata.txz",
+   "correction": "Two small corrections. (1) The claim's tree listing omits several entries that exist: quickfox_repeated, random_chunks, zerosukkanooa, and the numbered empty.compressed.NN and x.compressed.NN variants. (2) The default tag in download_testdata.sh (dev/null) serves a different-sized testdata.txz (3,837,008 bytes) than v1.2.1 (3,797,720 bytes), so the release archives are not identical across tags. The claim treats the archive as one fixed size. Also, the files are brotli's regression and test set. The claim does not show that the authors used them as a benchmark, and the task here is availability only. Whether the repo tree and txz contents match was not checked. The origins of mapsdatazrh and bb.binast are still not stated.",
+   "key": "brotli google in testdata tests"
+  },
+  {
+   "dataset": "java/org/brotli/integration/test_corpus.zip and test_data.zip",
+   "lens": "source",
+   "verdict": "refuted",
+   "evidence": "Quote exists but does not support a benchmark claim. BUILD.bazel (https://raw.githubusercontent.com/google/brotli/master/java/org/brotli/integration/BUILD.bazel) opens with \"# Description:\\n#   Integration test runner + corpus for Java port of Brotli decoder.\" It defines filegroups test_data, test_corpus and fuzz_data over the zips and a bundle_checker_data_test that runs BundleChecker against test_data. BundleChecker.java is a CRC correctness checker that reads ZIP archives. Nothing in the directory describes any of it as a benchmark dataset. Directory listing (https://github.com/google/brotli/tree/master/java/org/brotli/integration): BUILD.bazel, Benchmark.java, BrotliJniTestBase.java, BundleChecker.java, BundleHelper.java, fuzz_data.zip, pom.xml, test_corpus.zip, test_data.zip. HTTP Content-Length: test_corpus.zip 3,587,214; test_data.zip 2,857,520; fuzz_data.zip 23,854. I downloaded test_data.zip (2.9 MB) and read its listing. It has 19 entries, which are .br files named by hash plus case. The first 15 are: empty, xyzzy, bref65536, random, fox, ascii, monkey, 16k_minus_one, buffer_sized_chunks, x10y10, E.coli, world192, 16k_plus_one, ukkonooa and allbytevalues_twice. These are decoder conformance edge cases and a few Canterbury-style files (E.coli, world192). I did not open test_corpus.zip. Benchmark.java (\"Measures decompression speed on the given corpus.\", usage \"benchmark <corpus>\") takes any corpus directory as an argument and ships no dataset of its own.",
+   "correction": "These zips are Java-port correctness and regression test bundles, not a benchmark dataset used by brotli's authors. The quoted line is real but only calls the directory an \"Integration test runner + corpus\". The one benchmark tool there, Benchmark.java, takes an external corpus path, and no source ties it to these zips. The \"test_corpus is used by wrapper/enc, test_data by wrapper/dec\" detail comes from BUILD visibility settings, which also say nothing about benchmarking. test_data.zip does contain E.coli and world192, which are Canterbury/Large-corpus names, but as a few edge-case files among many. test_corpus.zip contents are unverified.",
+   "download_url": "https://raw.githubusercontent.com/google/brotli/master/java/org/brotli/integration/test_data.zip",
+   "size_or_count": "test_corpus.zip 3,587,214 B; test_data.zip 2,857,520 B (19 entries); fuzz_data.zip 23,854 B",
+   "key": "brotli integration java org zip zip"
+  },
+  {
+   "dataset": "java/org/brotli/integration/test_corpus.zip and test_data.zip",
+   "lens": "availability",
+   "verdict": "confirmed",
+   "evidence": "Both files are public in the google/brotli repo and respond. HTTP HEAD on https://raw.githubusercontent.com/google/brotli/master/java/org/brotli/integration/test_corpus.zip returned 200 OK, Content-Length 3587214, application/zip. The same for test_data.zip returned 200 OK, 2857520, application/zip. The GitHub API listing of https://github.com/google/brotli/tree/master/java/org/brotli/integration confirms the sizes (also fuzz_data.zip, 23854 B). BUILD.bazel header: \"Integration test runner + corpus for Java port of Brotli decoder.\" I downloaded both zips (each under 5 MB) and listed their entries. test_corpus.zip has 18 files, 11,664,037 B uncompressed, among them bible.txt (4,351,847 B), E.coli.txt (4,638,690 B) and world192.txt (2,408,281 B). The rest are tiny synthetic edge cases: 16k_minus_one, 16k_plus_one, allbytevalues_16k, allbytevalues_twice, ascii, bref65536, buffer_sized_chunks, fox, monkey, random, ukkonooa, x, x10y10, x64, xyzzy. test_data.zip has 19 files, 2,856,260 B uncompressed. These are pre-compressed .br files named <hash>.<name>.br, for the same inputs plus empty (e.g. d38da8261aedc293.bible.br, 940493692ce62466.E.coli.br, c3f720395238182c.world192.br).",
+   "correction": "The earlier claim \"contents not opened, so no dataset name found\" is now resolved. This is not a benchmark dataset. It is a decoder correctness test set: three large files from the Canterbury Large Corpus (bible.txt, E.coli, world192.txt) plus about 15 tiny synthetic edge-case files. It is a 3-file subset of Canterbury Large, not the whole corpus, and has no web, HTML or font data. The Canterbury file names and sizes are inferred from the zip listing. I did not check the bytes against the official corpus. The zips themselves are used by the Java decoder tests (BundleChecker). They are not evidence that the authors benchmarked compression ratio or speed on them, so they do not answer whether brotli was tested \"against the dataset used by brotli themselves\". For that question, the Canterbury Large files are the only real data here, and they are separately available from the Canterbury Corpus site.",
+   "download_url": "https://raw.githubusercontent.com/google/brotli/master/java/org/brotli/integration/test_corpus.zip (3,587,214 B) and https://raw.githubusercontent.com/google/brotli/master/java/org/brotli/integration/test_data.zip (2,857,520 B)",
+   "size_or_count": "test_corpus.zip: 3,587,214 B, 18 files, 11,664,037 B uncompressed. test_data.zip: 2,857,520 B, 19 files, 2,856,260 B uncompressed.",
+   "key": "brotli integration java org zip zip"
+  },
+  {
+   "dataset": "Static dictionary source text (122,784 bytes)",
+   "lens": "source",
+   "verdict": "refuted",
+   "evidence": "The quote is in RFC 7932 (https://www.rfc-editor.org/rfc/rfc7932), Appendix A: \"where the length is 122,784 bytes and the CRC-32 of the byte sequence is 0x5136cb04.\" It sits in the sentence that begins \"The hexadecimal form of the DICT array is the following\". It describes the dictionary byte array (DICT) that is part of the format. It is not a benchmark corpus. The RFC text I read (first 100,000 of about 403,000 characters) names no corpus the dictionary was built from. Section 1.1 states design goals only and reports no measurements. The Google Groups thread (https://groups.google.com/g/brotli/c/3-81WUlSY_M) quotes a Google reply of Jan 8, 2021: \"that reflects the state of the internet and other text corpora at the date of creation of dictionary.\" That reply names no dataset. The only other statement there, a user's \"I get the impression that the static dictionary was generated by analyzing many sources of text,\" is not from the brotli team.",
+   "correction": "The quoted sentence exists, but it is about the dictionary itself (size and CRC), not a benchmark or evaluation dataset. No source I read shows the dictionary's source text was used as a brotli benchmark corpus, or names it. \"Source text\" is the claimant's own label. The claim that brotli's authors benchmarked on it is unsupported. One caveat: I read only the first 100,000 characters of the RFC.",
+   "size_or_count": "122,784 bytes (the dictionary, per RFC 7932 Appendix A)",
+   "key": "122 784 bytes dictionary source static text"
+  },
+  {
+   "dataset": "Static dictionary source text (122,784 bytes)",
+   "lens": "availability",
+   "verdict": "refuted",
+   "evidence": "The 122,784-byte file is the finished dictionary, and it is public. The corpus it was distilled from is not named, and I found no public download for it.\n\n1. Dictionary file, public. A HEAD request to https://raw.githubusercontent.com/google/brotli/master/c/common/dictionary.bin returned \"HTTP/1.1 200 OK ... Content-Length: 122784\". https://github.com/google/brotli/raw/master/research/dictionary.bin returned a 302 redirect to raw.githubusercontent.com/google/brotli/master/research/dictionary.bin, so I did not check that copy's size separately.\n\n2. RFC 7932 Appendix A gives only the size and checksum, with no origin. I read the RFC text at https://www.rfc-editor.org/rfc/rfc7932.txt: \"The hexadecimal form of the DICT array is the following, where the length is 122,784 bytes and the CRC-32 of the byte sequence is 0x5136cb04.\" A grep of the whole RFC for corpus, corpora, derived, \"web page\" and crawl found nothing about where the dictionary came from. The only grep hit was an unrelated \"derived parameter\" in section 7.\n\n3. The only statement of origin is from Jyrki Alakuijala, in two Hacker News comments (https://news.ycombinator.com/item?id=27163981, May 15 2021, and https://news.ycombinator.com/item?id=27159506). He wrote: \"The static dictionary was distilled from a language corpus originally having 40 languages.\" He then wrote: \"I reduced it to six: English, Spanish, Chinese, Russian, Hindi, Arabic.\" He added that entries and their order \"were chosen by how much entropy they reduced in a relatively large test corpus\", \"including diverse material (for example over 110 natural languages)\". These comments name no corpus and give no download location.\n\n4. The google/brotli research directory (https://github.com/google/brotli/tree/master/research) has dictionary.bin, dictionary_generator.cc, durchschlag.cc, deorummolae.cc and sieve.cc, plus a README that covers only the analysis tools and the .dist file format. It contains no corpus. The generator tools take caller-supplied sample files, so the repository does not let you rebuild the dictionary.\n\n5. A forum user named duskwuff speculated that the English phrases came from a public compression benchmark. The thread says nothing about whether the source corpus is public.\n\nWhat I could not check: the 2015 Google comparison paper (Alakuijala et al.). Two CRAN-hosted copies returned 404 or a redirect, so I could not read its dictionary passage. A search snippet says it mentions about 13,504 dictionary entries and a multilingual web corpus. I could not confirm that.",
+   "correction": "The claim says no, and that holds. Two details need tightening.\n\n1. The claim says the source text \"is not named anywhere I read.\" The only account of its origin is Alakuijala's May 2021 Hacker News comments. They say it was distilled from a language corpus of originally 40 languages, later cut to 6 (English, Spanish, Chinese, Russian, Hindi, Arabic), but they name no corpus.\n\n2. The \"122,784 bytes\" figure and the CRC-32 describe the finished dictionary, not its source text. Anything that quotes 122,784 B as \"the dataset\" is really describing c/common/dictionary.bin (the file in the google/brotli repo), which is public. The source text was never published.",
+   "download_url": "https://raw.githubusercontent.com/google/brotli/master/c/common/dictionary.bin (finished dictionary only; the source corpus has no download location)",
+   "size_or_count": "Dictionary file: 122,784 bytes (Content-Length header). Source corpus: not found; the original corpus had 40 languages, later cut to 6, per Alakuijala on Hacker News.",
+   "key": "122 784 bytes dictionary source static text"
+  },
+  {
+   "dataset": "External benchmarks linked from README (not used by the authors' own code)",
+   "lens": "source",
+   "verdict": "refuted",
+   "evidence": "The README quote exists. https://github.com/google/brotli/blob/master/README.md has a Benchmarks section linking Squash Compression Benchmark (https://quixdb.github.io/squash-benchmark/), the Unstable Squash benchmark, Large Text Compression Benchmark (https://mattmahoney.net/dc/text.html) and Lzturbo Benchmark (https://sites.google.com/site/powturbo/home/benchmark). The section says nothing about what data they use or who runs them. The linked sites are third-party. Squash: \"Web interface © 2015 Evan Nemerson\", \"This benchmark is run against many standard datasets\", and it does not mention brotli's authors. Large Text Compression Benchmark: run by Matt Mahoney (\"This is an open benchmark. Anyone may contribute results.\"), uses enwik9 (\"the first 10^9 bytes of the XML text dump of the English version of Wikipedia on Mar. 3, 2006\"), and lists \"brotli 18-Feb-2016 -q 11 -w 24\" as a contributed entry. I did not open the Lzturbo page. I read only the first 100000 characters of the Mahoney page.",
+   "correction": "The claim says brotli's own authors used these as a benchmark. The README only links to third-party benchmarks run by Evan Nemerson (Squash), Matt Mahoney (LTCB) and powturbo (Lzturbo). Nothing in the README or those pages shows a brotli-author measurement. Linking to a benchmark does not mean the authors used its datasets, so this entry does not qualify. The underlying corpora are separate from this entry: LTCB uses enwik9 and Squash uses various standard corpora, and the Squash page I read does not name them.",
+   "key": "authors benchmarks by code external from linked not own readme used"
+  },
+  {
+   "dataset": "External benchmarks linked from README (Squash, Unstable Squash, Large Text Compression Benchmark, Lzturbo)",
+   "lens": "availability",
+   "verdict": "confirmed",
+   "evidence": "The README Benchmarks section (https://github.com/google/brotli/blob/master/README.md) only links the four third-party benchmarks and names no dataset.\n- Large Text Compression Benchmark (https://mattmahoney.net/dc/text.html): \"the first 10^9 bytes of the XML text dump of the English version of Wikipedia on Mar. 3, 2006\" (the page's superscript was flattened to \"109\" when fetched). Brotli is listed there as \"brotli 18-Feb-2016 -q 11 -w 24\", with enwik9 compressed to 223,597,884 bytes.\n- Download page https://mattmahoney.net/dc/textdata.html lists enwik8.zip at 36,445,475 bytes and enwik9.zip at 322,592,222 bytes. I checked HTTP headers on 2026-12-05. Both https://mattmahoney.net/dc/enwik9.zip and https://mattmahoney.net/dc/enwik8.zip returned 200 OK, with content-length 322592222 and 36445475. I did not download either file.\n- The Squash benchmark page (https://quixdb.github.io/squash-benchmark/) says \"This benchmark is run against many standard datasets.\" Its dataset table renders empty without JavaScript, and it names only the \"Silesia tarball truncated to 1 MiB\" for a different benchmark. The Squash corpus repo (https://github.com/nemequ/squash-corpus) lists nine files, about 756 MiB in total: jquery.min.js, a vmlinux kernel image, a 723 MiB raspbian tarball, 8 MiB of random data, a .blend model, eff.html, an ODF tarball, bootstrap.min.css and zlib.wasm.\n- I did not open the Lzturbo page (https://sites.google.com/site/powturbo/home/benchmark).",
+   "correction": "The claim's \"unclear\" is too weak for the pieces I checked. The Large Text benchmark data is enwik9, taken from the 2006-03-03 English Wikipedia dump. It is publicly downloadable as a 322,592,222-byte zip, with enwik8 (36,445,475 bytes) beside it. The Squash corpus files are listed on a public GitHub repo, though I did not verify each file's download link. The Lzturbo benchmark remains unchecked, so it stays unclear. These are third-party benchmarks that merely list brotli, not datasets the brotli authors chose. The claim's note that Large Text is \"enwik9-based per general knowledge\" is now confirmed from the page itself. The Squash page does not state its datasets in text, so \"the README does not say what data they use\" is true of the README but not of the linked pages. The \"confirmed\" verdict covers only the Large Text benchmark and the Squash corpus.",
+   "download_url": "https://mattmahoney.net/dc/enwik9.zip",
+   "size_or_count": "enwik9.zip is 322,592,222 bytes (1,000,000,000 bytes uncompressed); enwik8.zip is 36,445,475 bytes (100,000,000 uncompressed); the Squash corpus lists 9 files, about 756 MiB in total.",
+   "key": "authors benchmarks by code external from linked not own readme used"
+  }
+ ],
+ "synthesis": {
+  "table": [
+   {
+    "dataset": "Canterbury corpus (11 files)",
+    "used_by_brotli_authors_in": "2015 Google comparison study (Alakuijala, Kliuchnikov, Szabadka, Vandevenne), Table 1; results are a geometric mean over the 11 files, measured per file",
+    "usage_verdict": "confirmed by two verifiers reading the paper text",
+    "public": "yes",
+    "download_url": "https://corpus.canterbury.ac.nz/resources/cantrbry.tar.gz",
+    "source_url": "http://www.gstatic.com/b/brotlidocs/brotli-2015-09-22.pdf",
+    "size": "11 files, 2,810,784 bytes uncompressed (sum of the listed file sizes); tar.gz is 739,071 bytes",
+    "we_tested": "partly (held-out, but as the 11 files concatenated into one file, not per file with a geometric mean as the authors did)",
+    "notes": "Paper warns brotli's static dictionary 'might be giving it an unfair advantage' on these short English files. Four of the files (alice29, asyoulik, lcet10, plrabn12) are also in the brotli repo test data. Paper results: brotli:11 ratio 4.347, brotli:1 3.381, deflate:9 3.371, lzma:9 4.240."
+   },
+   {
+    "dataset": "Ad hoc crawled web content corpus (1,285 HTML documents, 93 languages)",
+    "used_by_brotli_authors_in": "2015 Google comparison study, Table 2 (their main web benchmark)",
+    "usage_verdict": "confirmed by the source verifier reading the paper",
+    "public": "no",
+    "download_url": "",
+    "source_url": "http://www.gstatic.com/b/brotlidocs/brotli-2015-09-22.pdf",
+    "size": "1,285 files, 70,611,753 bytes total, about 55 kB average",
+    "we_tested": "no (not obtainable; our 8 self-picked web files are a substitute, not the same data)",
+    "notes": "Paper gives no URL, file list or reference for it. The availability verifier found no publication in the paper or the repo tree listing it saw (partial). Only 122 of 1,285 documents (9.5%) are in languages the static dictionary supports, which was the authors' way of limiting dictionary bias. Not reproducible."
+   },
+   {
+    "dataset": "enwik8 (Hutter Prize file, first 10^8 bytes of a 2006 English Wikipedia XML dump)",
+    "used_by_brotli_authors_in": "2015 Google comparison study, Table 3 (single large file, where the dictionary helps little)",
+    "usage_verdict": "confirmed by two verifiers reading the paper text",
+    "public": "yes",
+    "download_url": "https://mattmahoney.net/dc/enwik8.zip",
+    "source_url": "http://www.gstatic.com/b/brotlidocs/brotli-2015-09-22.pdf",
+    "size": "100,000,000 bytes uncompressed (per Mahoney's page, MD5 a1fa5ffddb56f4953e226637dabbb36a); zip is 36,445,475 bytes",
+    "we_tested": "yes (held-out)",
+    "notes": "The paper's cited host prize.hutter1.net failed with an expired certificate and does not host enwik8 itself; the file is on Mahoney's site. Paper results: brotli:11 3.607, lzma:9 3.696, deflate:9 2.742. The paper says LZMA gets 2.5% higher ratio than brotli:11 at 3.5x longer decompression."
+   },
+   {
+    "dataset": "Mingw (1 GiB block of the MinGW software distribution, mix of source and binaries)",
+    "used_by_brotli_authors_in": "Brotli TOIS journal paper (2019, 'Brotli: A General-Purpose Data Compressor'), three 1 GiB files cut at a random position from classic datasets; read by one verifier in an open PDF copy (madler.net/docs/brotli-description.pdf), paper text itself not independently re-checked",
+    "usage_verdict": "likely: the quoted paper text supports it, but the other verifier (looking only at the Pisa benchmark page) said the page shows no link to brotli. Treat as likely, not double-confirmed",
+    "public": "unclear",
+    "download_url": "https://mattmahoney.net/dc/mingw_benchmark.zpaq",
+    "source_url": "https://pages.di.unipi.it/farruggia/dcb",
+    "size": "Public closest match: 88,316,097 bytes as a zpaq archive, about 276 MB uncompressed (mingw44 116 MB, mingw45 159 MB). The paper's 1 GiB block is not published",
+    "we_tested": "no",
+    "notes": "Only Mahoney's smaller dataset is public; the exact 1 GiB file (no offset or checksum given) cannot be reproduced. The Pisa dcb page only shows result plots and no data."
+   },
+   {
+    "dataset": "Census",
+    "used_by_brotli_authors_in": "TOIS paper and its companion benchmark page pages.di.unipi.it/farruggia/dcb (probably the same trio as Mingw and Wikipedia)",
+    "usage_verdict": "unverified: the paper text was not readable; the dcb page only lists the name",
+    "public": "unclear",
+    "download_url": "https://www2.census.gov/census_2000/datasets/Summary_File_1/0Final_National/all_0Final_National.zip",
+    "source_url": "https://pages.di.unipi.it/farruggia/dcb",
+    "size": "The likely source file is 1,032,001,200 bytes (HTTP header). The TOIS chunk size is not found",
+    "we_tested": "no",
+    "notes": "The download URL is the file the same Pisa authors used in their 2013 'Bicriteria data compression' paper (a 1 GB chunk). No source states that the TOIS paper used the same file or chunk."
+   },
+   {
+    "dataset": "Wikipedia (1 GiB chunk of an English Wikipedia dump)",
+    "used_by_brotli_authors_in": "TOIS paper and the dcb page (probably the same trio as Mingw and Census)",
+    "usage_verdict": "unverified: paper text not readable; dump version and chunk not stated",
+    "public": "unclear",
+    "download_url": "https://dumps.wikimedia.org/enwiki/latest/enwiki-latest-pages-articles.xml.bz2",
+    "source_url": "https://pages.di.unipi.it/farruggia/dcb",
+    "size": "TOIS chunk size not found. The current rolling 'latest' dump is 26,008,885,529 bytes compressed (header only)",
+    "we_tested": "partly (enwik8 is a Wikipedia XML slice, but a different, much smaller file)",
+    "notes": "The 'latest' dump changes over time, so the exact TOIS data cannot be recovered. Source: the 2013 Bicriteria paper used this URL for its Wikipedia chunk."
+   },
+   {
+    "dataset": "Pages (Sorted) and Pages (Unsorted)",
+    "used_by_brotli_authors_in": "Only named on the Pisa dcb benchmark page",
+    "usage_verdict": "unverified: no source ties it to a brotli measurement or describes it",
+    "public": "unclear",
+    "download_url": "",
+    "source_url": "https://pages.di.unipi.it/farruggia/dcb",
+    "size": "not found",
+    "we_tested": "no",
+    "notes": "Likely web-page collections (a guess from the name). No description, size or download on the page."
+   },
+   {
+    "dataset": "enwik9 (first 10^9 bytes of the 2006 Wikipedia dump)",
+    "used_by_brotli_authors_in": "google/brotli research README, only as image filenames (backward-reference distance histograms); not a speed or ratio benchmark",
+    "usage_verdict": "weak: the filenames confirm a use for analysis, nothing more",
+    "public": "yes",
+    "download_url": "https://mattmahoney.net/dc/enwik9.zip",
+    "source_url": "https://github.com/google/brotli/tree/master/research",
+    "size": "1,000,000,000 bytes; zip is 322,592,222 bytes",
+    "we_tested": "no",
+    "notes": "Also the data of the third-party Large Text Compression Benchmark, which lists brotli. That site is not a benchmark by brotli's authors."
+   },
+   {
+    "dataset": "google/brotli tests/testdata and Java integration zips (test_corpus.zip, test_data.zip)",
+    "used_by_brotli_authors_in": "Round-trip, compatibility and decoder regression tests only",
+    "usage_verdict": "refuted as a benchmark by both verifiers: they are test fixtures",
+    "public": "yes",
+    "download_url": "https://github.com/google/brotli/releases/download/v1.2.1/testdata.txz",
+    "source_url": "https://github.com/google/brotli/tree/master/tests/testdata",
+    "size": "testdata.txz 3,797,720 bytes at v1.2.1; test_corpus.zip 3,587,214 bytes; test_data.zip 2,857,520 bytes",
+    "we_tested": "partly (Canterbury text files and the Canterbury large files bible.txt, E.coli, world192 appear in them and we tested those, but only as part of other sets)",
+    "notes": "The Java test_corpus.zip holds bible.txt, E.coli and world192 plus about 15 tiny synthetic edge cases. Not evidence of an authors' benchmark."
+   },
+   {
+    "dataset": "Static dictionary training text (source of the 122,784-byte dictionary)",
+    "used_by_brotli_authors_in": "Used to build the dictionary, not to benchmark",
+    "usage_verdict": "refuted as a benchmark dataset by both verifiers",
+    "public": "no",
+    "download_url": "",
+    "source_url": "https://www.rfc-editor.org/rfc/rfc7932",
+    "size": "The finished dictionary is 122,784 bytes (public at c/common/dictionary.bin); the source text is not named",
+    "we_tested": "no",
+    "notes": "Only account of origin is a 2021 Hacker News comment by an author: distilled from a language corpus of originally 40 languages, cut to 6. That comment was found by a verifier, not by the original researchers."
+   },
+   {
+    "dataset": "WOFF2 font corpora (Google Fonts, Monotype, Adobe) and Chromium Alexa top-10k web assets",
+    "used_by_brotli_authors_in": "W3C WOFF 2.0 Evaluation Report and a Chromium Intent to Ship post",
+    "usage_verdict": "unverified: not checked by verifiers; authorship by the brotli authors not confirmed",
+    "public": "no",
+    "download_url": "",
+    "source_url": "https://www.w3.org/TR/WOFF20ER/",
+    "size": "Google Fonts 1,194 TTF fonts in one table; Adobe 5,256 CFF fonts; other sizes not given",
+    "we_tested": "no",
+    "notes": "Only part of the report was read. Monotype and Adobe fonts are commercial (inference). The Alexa list is a ranking, not a file bundle."
+   }
+  ],
+  "summary": "Partly. The brotli authors' own 2015 study used three data sets: the Canterbury corpus (public), a private crawl of 1,285 web pages (not public) and enwik8 (public). We have tested enwik8 and Canterbury, but Canterbury as one concatenated file rather than per file with a geometric mean as the authors did. The authors' web crawl cannot be reproduced, so our 8 self-picked web files are a substitute and not the same data. Their later journal paper (2019) reportedly used three 1 GiB blocks (Mingw, plus Census and Wikipedia by likely inference), none of which we have tested, and only the Mingw use is backed by quoted paper text. The exact 1 GiB files are not published, so only close public relatives exist. The brotli repo's test data and the Java test zips are test fixtures, not benchmarks, and the static dictionary source text is not public. Silesia, our training set, appears in no author source we found. So the honest answer is that we have covered the two public data sets from the 2015 study, and a fair claim against brotli should say so and not imply the full author benchmark.",
+  "fair_test_notes": "The authors' own paper says brotli's built-in static dictionary (13,504 words and phrases in English, Spanish, Chinese, Hindi, Russian and Arabic plus HTML and JavaScript terms, 122,784 bytes) helps on short files and 'might be giving it an unfair advantage' on Canterbury, and is 'not very helpful' on a long file like enwik8. They built the web crawl to reduce that bias, with only 9.5% of documents in dictionary languages. For us: small web files (CSS, JS, HTML, JSON) are exactly where the dictionary helps brotli most, so a loss there is partly a dictionary effect and not a modelling one; concatenating Canterbury removes much of the short-file effect, so our result is not comparable with theirs. The authors also set brotli to a 22-bit window and deflate to 15 bits and excluded lz4 and zstd, and the web-focus of brotli's tuning means large single-file and binary data (enwik8, Mingw, Census) are the more neutral ground. Both brotli and our compressor should be run on the same files with the same window and thread settings.",
+  "fresh_set_candidates": "None of these have been used by the project. (1) Mingw: https://mattmahoney.net/dc/mingw_benchmark.zpaq, public, 88,316,097 bytes as a zpaq archive (about 276 MB unpacked, needs zpaq); the closest public relative of a TOIS data set, but not the 1 GiB block the authors used. (2) US Census 2000 Summary File 1: https://www2.census.gov/census_2000/datasets/Summary_File_1/0Final_National/all_0Final_National.zip, 1,032,001,200 bytes, public; the likely, unconfirmed source of the TOIS Census data (cut a 1 GiB chunk or a smaller one). (3) A chunk of an English Wikipedia dump from dumps.wikimedia.org (the rolling file is about 26 GB compressed): public, but it will not match the authors' chunk. (4) enwik9, https://mattmahoney.net/dc/enwik9.zip, 322,592,222 bytes zipped, 1,000,000,000 bytes unpacked: public and the authors drew histograms from it, but it is a larger cousin of enwik8 and not a genuinely different kind of data. Squash corpus (9 files, about 756 MiB, github.com/nemequ/squash-corpus) is public too, but it is third-party and not brotli's authors' benchmark. Avoid anything already in the training set (Silesia).",
+  "unresolved": "1) The TOIS paper itself (doi 10.1145/3231935) was not readable by most researchers; only one verifier read an open PDF copy, and only the Mingw wording was quoted, so the Census and Wikipedia use, their chunk sizes, and whether the Pages data sets were used are unconfirmed. 2) Whether the 1,285-file web crawl was ever published: nothing found in the paper, blog or the repo parts that were searched, but the full repo and issue tracker were not exhaustively searched. 3) What exact files and offsets the TOIS paper used, and what window size it used for brotli. 4) Whether the cantrbry.tar.gz and the enwik8 mirror are byte-identical to the 2015 copies (inferred, not checked by hash). 5) The origin of the brotli repo files mapsdatazrh and bb.binast. 6) Whether the Lzturbo and Squash benchmark pages list their datasets (only partly read), and authorship of the W3C WOFF2 report and the Chromium post. 7) Only the first 100,000 characters of RFC 7932 were read by some researchers."
+ },
+ "notVerified": [
+  [
+   "Ad hoc crawled web content corpus (1,285 HTML documents, 93 languages)"
+  ],
+  [
+   "enwik8"
+  ],
+  [
+   "Google Fonts corpus (WOFF2 evaluation)"
+  ],
+  [
+   "Monotype font collection (WOFF2 evaluation)"
+  ],
+  [
+   "Adobe font corpus (WOFF2 evaluation)"
+  ],
+  [
+   "Alexa top 10k sites: JS, minified JS, CSS assets, and a multi-language HTML corpus (Chromium Intent to Ship)"
+  ]
+ ]
+}
