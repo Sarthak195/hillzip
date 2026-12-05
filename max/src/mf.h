@@ -29,14 +29,14 @@ void mf_free(mf *m);
 /* Insert every position in [next, to) into the trees without searching. */
 void mf_skip(mf *m, size_t to);
 
-/* Insert pos and list its matches: out[] holds strictly increasing lengths
+/* Insert pos and list its matches: the returned array holds strictly increasing lengths
  * (>= MF_MIN_LEN, <= maxlen), each with the smallest distance found for it,
- * where maxlen = min(MF_MAX_LEN, n - pos). Returns the number of entries.
+ * where maxlen = min(MF_MAX_LEN, n - pos). Its entry count goes to *count.
  * The search stops at the tree depth limit or once a match reaches the nice
  * length (then it is extended up to maxlen). Positions must be asked for in
- * increasing order; a few positions after pos may be searched ahead of time
+ * increasing order. The array stays valid until the next mf_find call; a few positions after pos may be searched ahead of time
  * (their results are kept for their own call), so a later mf_skip over them is a no-op. */
-uint32_t mf_find(mf *m, size_t pos, mf_match *out);
+const mf_match *mf_find(mf *m, size_t pos, uint32_t *count);
 
 /* Length of common prefix of a and b, up to maxlen. */
 static inline uint32_t mf_match_len(const uint8_t *a, const uint8_t *b, uint32_t maxlen) {

@@ -309,12 +309,11 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
     uint32_t (*orep)[LZ_NREP] = (uint32_t (*)[LZ_NREP])malloc(OPT_CAP * sizeof *orep);
     uint32_t *stk_len = (uint32_t *)malloc(OPT_CAP * sizeof *stk_len);
     int32_t *stk_back = (int32_t *)malloc(OPT_CAP * sizeof *stk_back);
-    mf_match *mm = (mf_match *)malloc(MF_MAX_MATCHES * sizeof *mm);
     rc_enc e;
     rc_enc_init(&e);
     rc_enc_put(&e, (uint8_t)(p->lc | (p->lp << 4))); /* model parameters travel in the stream */
     rc_enc_put(&e, (uint8_t)p->pb);
-    if (!mf || !pr || !opt || !ost || !orep || !stk_len || !stk_back || !mm) goto fail;
+    if (!mf || !pr || !opt || !ost || !orep || !stk_len || !stk_back) goto fail;
 
     const lz_model *model = c.m;
     const uint32_t nice = (uint32_t)p->nice_len;
@@ -350,7 +349,8 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
             const uint32_t *reps = orep[cur];
             const uint32_t base = opt[cur].price;
 
-            uint32_t nm = mf_find(mf, ap, mm);
+            uint32_t nm;
+            const mf_match *mm = mf_find(mf, ap, &nm);
             uint32_t mainlen = nm ? mm[nm - 1].len : 0;
             uint32_t rl[LZ_NREP], rbest = 0;
             int rbi = 0, short_ok = 0;
@@ -447,13 +447,13 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
         pos += end;
     }
     rc_enc_flush(&e);
-    mf_free(mf); free(pr); free(opt); free(ost); free(orep); free(stk_len); free(stk_back); free(mm);
+    mf_free(mf); free(pr); free(opt); free(ost); free(orep); free(stk_len); free(stk_back);
     free(c.m); free(copy);
     if (e.err) { free(e.buf); return -1; }
     *out = e.buf; *out_n = e.len;
     return 0;
 fail:
-    mf_free(mf); free(pr); free(opt); free(ost); free(orep); free(stk_len); free(stk_back); free(mm);
+    mf_free(mf); free(pr); free(opt); free(ost); free(orep); free(stk_len); free(stk_back);
     free(c.m); free(copy); free(e.buf);
     return -1;
 }

@@ -160,16 +160,28 @@ done:
  * lockstep: the walks are chains of cache misses, and independent chains overlap. out[j] (may be NULL)
  * gets the matches of pos + j. Distinct groups make the walks independent, so the trees come out as
  * if the positions had been inserted one after the other. */
-static inline void bt_batch(mf *m, size_t pos, unsigned nb, const uint32_t *vs, const uint32_t *i3s, const uint32_t *i4s,
-                            mf_match **outs, uint32_t *counts) {
+static inline __attribute__((always_inline)) void bt_batch_k(mf *m, size_t pos, const unsigned nb, const uint32_t *vs, const uint32_t *i3s,
+                                                            const uint32_t *i4s, mf_match **outs, uint32_t *counts) {
     lane L[MF_BATCH];
+#pragma GCC unroll 4
     for (unsigned j = 0; j < nb; j++) lane_init(m, &L[j], pos + j, vs[j], i3s[j], i4s[j], outs ? outs[j] : NULL);
     for (unsigned live = nb; live;) {
         live = 0;
+#pragma GCC unroll 4
         for (unsigned j = 0; j < nb; j++)
             if (L[j].active) { lane_step(m, &L[j]); live += (unsigned)L[j].active; }
     }
     if (counts) for (unsigned j = 0; j < nb; j++) counts[j] = L[j].count;
+}
+
+static void bt_batch(mf *m, size_t pos, unsigned nb, const uint32_t *vs, const uint32_t *i3s, const uint32_t *i4s,
+                     mf_match **outs, uint32_t *counts) {
+    switch (nb) {
+    case 4: bt_batch_k(m, pos, 4, vs, i3s, i4s, outs, counts); break;
+    case 3: bt_batch_k(m, pos, 3, vs, i3s, i4s, outs, counts); break;
+    case 2: bt_batch_k(m, pos, 2, vs, i3s, i4s, outs, counts); break;
+    default: bt_batch_k(m, pos, 1, vs, i3s, i4s, outs, counts); break;
+    }
 }
 
 /* How many positions starting at pos can be walked together (at most want, and only while pos + j + 4 <= n,
@@ -201,14 +213,14 @@ void mf_skip(mf *m, size_t to) {
     }
 }
 
-uint32_t mf_find(mf *m, size_t pos, mf_match *out) {
+const mf_match *mf_find(mf *m, size_t pos, uint32_t *count) {
     if (pos >= m->pbase && pos - m->pbase < m->pn) {
         unsigned j = (unsigned)(pos - m->pbase);
-        memcpy(out, m->pres[j], m->pcnt[j] * sizeof(mf_match));
-        return m->pcnt[j];
+        *count = m->pcnt[j];
+        return m->pres[j];
     }
     mf_skip(m, pos);
-    if (pos + 4 > m->n) { m->next = pos + 1; return 0; }
+    if (pos + 4 > m->n) { m->next = pos + 1; *count = 0; return m->pres[0]; }
     uint32_t vs[MF_BATCH], i3s[MF_BATCH], i4s[MF_BATCH];
     unsigned nb = batch_prepare(m, pos, MF_BATCH, vs, i3s, i4s);
     mf_match *outs[MF_BATCH];
@@ -224,6 +236,6 @@ uint32_t mf_find(mf *m, size_t pos, mf_match *out) {
     bt_batch(m, pos, nb, vs, i3s, i4s, outs, m->pcnt);
     m->pbase = pos; m->pn = nb;
     m->next = pos + nb;
-    memcpy(out, m->pres[0], m->pcnt[0] * sizeof(mf_match));
-    return m->pcnt[0];
+    *count = m->pcnt[0];
+    return m->pres[0];
 }
