@@ -1,0 +1,12 @@
+== max (cases; exit 0 = decoded and checksum ok, 1 = clean error)
+4320
+exit 0: 103 cases
+exit 1: 4217 cases
+== maxc (cases; exit 0 = decoded and checksum ok, 1 = clean error)
+4320
+exit 0: 103 cases
+exit 1: 4217 cases
+== fast (cases; exit 0 = decoded and checksum ok, 1 = clean error)
+4320
+exit 0: 17 cases
+exit 1: 4303 cases

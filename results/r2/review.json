@@ -1,0 +1,303 @@
+{
+ "verified": [
+  {
+   "title": "Empty-stream path accepts a nonzero filter side length with no side bytes",
+   "file": "max/src/main.c",
+   "line": 67,
+   "severity": "low",
+   "category": "robustness",
+   "claim": "When the declared size is 0, the decoder only checks that the input is exactly 19 bytes and that the CRC matches. It never reads or validates the u32 side length at bytes 15..18, so a stream whose side length claims bytes that are not there is accepted as valid. It is not memory-unsafe: nothing reads the side bytes. It is the only header field the decoder never validates.",
+   "trigger": "Take the 19-byte output of `hz c < /dev/null` and set bytes 15..18 to 05 00 00 00 (side length 5, no side bytes follow).",
+   "evidence": "On the VM's ASan/UBSan build the crafted stream returned rc=0 with empty output (case 'size0 sn=5 no bytes'). For size > 0 the same field is checked at main.c:79 (sn > n - used).",
+   "dim": "max-decoder",
+   "votes": [
+    {
+     "verdict": "real",
+     "severity": "low",
+     "reasoning": "In do_decompress (max/src/main.c, the `if (size == 0)` branch at about line 67), the decoder checks only `n == HZ_HEADER_SIZE + 4` (19 bytes) and the CRC against `hz_crc32c(NULL, 0)`. It then frees the buffer and returns. The u32 side length at bytes 15..18 is read only after this branch, in the size > 0 path where `sn > n - used` is checked (about line 79). So the empty path never looks at it, and a 19-byte stream with side length 5 and no side bytes is accepted with empty output. This is not memory-unsafe, because no side bytes are read, but it is an unvalidated header field. It is a leniency in malformed-input handling, not a crash, hang or wrong-output bug. I read the code and did not run it, but the control flow is unambiguous and no other check intervenes. The compressor writes sn=0 for empty input, so valid streams are unaffected.",
+     "repro": "none (code read only). I read `git show 69b70df:max/src/main.c` around the size==0 branch of do_decompress. No input is rejected there based on bytes 15..18."
+    },
+    {
+     "verdict": "real",
+     "severity": "low",
+     "reasoning": "In do_decompress, the size==0 branch (max/src/main.c, about lines 66-71 at 69b70df) checks only n == HZ_HEADER_SIZE+4 and the CRC against hz_crc32c(NULL,0). It then returns before the u32 side length at in[15..18] is read. The side-length check `sn > n - used` runs only after the early return, in the size>0 path. So an empty stream with bytes 15..18 set to any value, for example 05 00 00 00 with no side bytes, is accepted with rc=0 and empty output. Nothing reads the side bytes, so it is not memory-unsafe and the output is correct, but a non-canonical stream is accepted as valid. This is a strictness gap in header validation, not a crash or wrong-output bug.",
+     "repro": "I did not run a build. I read max/src/main.c at 69b70df and found that the size==0 path returns before the side-length bytes are read. The finding's own VM run on the ASan/UBSan build agrees: the 19-byte empty stream with side length 5 returned rc=0 with empty output."
+    }
+   ],
+   "judge": null,
+   "final": "real"
+  },
+  {
+   "title": "Trailing bytes after the range-coded body are silently ignored",
+   "file": "max/src/lz.c",
+   "line": 685,
+   "severity": "low",
+   "category": "robustness",
+   "claim": "lz_decompress returns success once out_n bytes are produced. Neither it nor do_decompress checks that the LZ body, which runs to the end of the input, was consumed. A valid stream with junk appended decodes to the right data with exit 0. The CRC covers only the output, so it does not notice. This was already true before round 2.",
+   "trigger": "Run `(cat x.hz; printf GARBAGEGARBAGE) | hz d`.",
+   "evidence": "On the VM, 300 KB of xml was compressed, garbage was appended, and the ASan build decoded it with exit 0, byte-identical to the input ('trailing-accepted').",
+   "dim": "max-decoder",
+   "votes": [
+    {
+     "verdict": "real",
+     "severity": "low",
+     "reasoning": "In do_decompress (max/src/main.c:82-85) the LZ body is everything after the side data, `in + used` with length `n - used`. lz_decompress returns 0 as soon as `pos == out_n` (max/src/lz.c:~685, `rc = 0`). It never compares `d.p` with `d.end`, and the caller never checks how much of the body was consumed. The CRC covers only the decoded output, so appended bytes are never noticed. The size==0 path does reject trailing data (main.c:67, \"trailing data after empty stream\"), so the non-empty path is inconsistent with it. Impact is limited to leniency and non-canonical streams: no memory-safety problem, and output is still correct and CRC-checked.",
+     "repro": "I did not rebuild or run it. I read the code at 69b70df: max/src/main.c:55-90, rc.h rc_dec_init and rc_dec_norm, and the end of lz_decompress. There is no end-of-input check anywhere on the success path, which matches the finding's VM evidence (\"trailing-accepted\", 300 KB xml, exit 0). Trigger: `(cat x.hz; printf GARBAGE) | hz d` exits 0 and outputs the original data."
+    },
+    {
+     "verdict": "real",
+     "severity": "low",
+     "reasoning": "lz_decompress (max/src/lz.c ~line 685) sets rc=0 as soon as pos reaches out_n. It never compares the range decoder's position d.p against d.end. do_decompress (max/src/main.c:82-85) passes in+used with n-used and only checks the CRC of the output, so bytes appended after the body are never examined. The empty-stream path at main.c:67 does reject trailing data, so the missing check on the non-empty path is inconsistent. It is a robustness and strictness gap, not memory-unsafe, and the output is still correct. Rejecting trailing bytes exactly would need care, because the encoder's range-coder flush may leave bytes the decoder does not consume.",
+     "repro": "On the VM I built max at 69b70df and compressed the first 200000 bytes of /data/climb/xml. I decoded `(cat x.hz; printf GARBAGEGARBAGE) | hz d`. The output was byte-identical to the input (cmp succeeded) and the exit code was 0."
+    }
+   ],
+   "judge": null,
+   "final": "real"
+  },
+  {
+   "title": "Context-selected FSE tables are indexed past row 0 of a 2D array (formal UB only)",
+   "file": "fast/src/dec.c",
+   "line": 144,
+   "severity": "low",
+   "category": "undefined-behaviour",
+   "claim": "The pointers dl, dm, dof and dlo are made from tabs->dt[0], tabs->dt[T_ML] and so on, and are then indexed with (ctx << FSE_MAXLOG) + state (dec.c:150, 152, 154). That reaches rows 1 to 5 of dt[NTAB][2048] through a pointer to a single row. ISO C 6.5.6 calls this out-of-bounds pointer arithmetic on a subobject, even though the address is always inside the dtab_t allocation. No sanitizer flags it, and GCC and Clang compile it as intended, but strictly it breaks the 'no undefined behaviour' rule. Writing it as tabs->dt[T_ML + ctx][state] would be clean.",
+   "trigger": "Any FSE-mode block whose sequences use a context other than 0, for example the second sequence of a block when the previous literal length was non-zero (ll_ctx is 1 or more). This happens in every normal stream.",
+   "evidence": "Found by reading the code. ASan/UBSan (-fsanitize=address,undefined, which includes object-size) report nothing on about 85k structured cases that use every context, because the access stays inside the calloc'd object.",
+   "dim": "fast-decoder",
+   "votes": [
+    {
+     "verdict": "real",
+     "severity": "low",
+     "reasoning": "The finding is accurate but only formal UB. fast/src/dec.c:45 declares `fd_t dt[NTAB][1 << FSE_MAXLOG]` inside dtab_t. Line 144 takes `dl = tabs->dt[0]`, `dm = tabs->dt[T_ML]`, `dof = tabs->dt[T_OF]` and `dlo = tabs->dt[T_LO]` as `const fd_t *`, so each pointer refers to one 2048-entry row. The SEQ macro (dec.c:150, 152, 154) then indexes with `(ctx << FSE_MAXLOG) + state`. ll_ctx can be 0 to 3, ml_ctx 0 to 5 and of_ctx 0 to 7 (fse.h), so for any nonzero context the access lands in a later row. C11 6.5.6p8 does not define pointer arithmetic that leaves the array the pointer points into, even when the subobject is inside the same allocation. The addresses always stay inside the calloc'd dtab_t: row indices are at most 3, T_ML+5 and T_OF+7, all below NTAB, and the state is masked to FSE_MAXSTATE. Memory safety is therefore unaffected, but the \"no undefined behaviour\" rule is strictly breached. The fix is to use `tabs->dt[T_ML + ctx][state]`, or a base pointer to the whole 2D array.",
+     "repro": "none (read-only code review: `git show 69b70df:fast/src/dec.c` lines 45 and 144-154, and fse.h lines 42-56). I did not run anything on the VM, and the finding itself says no sanitizer flags this access."
+    },
+    {
+     "verdict": "real",
+     "severity": "low",
+     "reasoning": "The finding is accurate on reading the code at 69b70df. dtab_t declares `fd_t dt[NTAB][1 << FSE_MAXLOG]` (dec.c:45). dec.c:144 takes `dl = tabs->dt[0]`, `dm = tabs->dt[T_ML]`, `dof = tabs->dt[T_OF]` and `dlo = tabs->dt[T_LO]`. Each of these points into a single 2048-entry row. The SEQ macro then indexes `dl`, `dm` and `dof` with `(ctx << FSE_MAXLOG) + state`, so it reaches rows 1 to 3 (ll), 1 to 5 (ml) and 1 to 7 (of). That is outside the 2048-element array the pointer was derived from, which ISO C 6.5.6p8 leaves undefined, although the address is always inside the calloc'd dtab_t. The context functions bound the index (ll_ctx at most 3, ml_ctx at most 5, of_ctx at most 7, state masked to 11 bits), so nothing is unsafe in practice and no sanitizer or mainstream compiler reacts. It is a formal breach of the \"no undefined behaviour\" rule only, and `dt[T_ML + ctx][state]` or a flat `&tabs->dt[0][0]` base would fix it. I did not build anything on the VM, because this is a language-rule claim that the sanitizers cannot detect, as the finding itself says.",
+     "repro": "none (read git show 69b70df:fast/src/dec.c lines 45, 144 and 150 to 154, and fast/src/fse.h lines 46 to 55; no sanitizer or build run)"
+    }
+   ],
+   "judge": null,
+   "final": "real"
+  },
+  {
+   "title": "Decoder accepts a table marked 'unused' (kind 3) when a context selects it, and decodes with stale or zero entries",
+   "file": "fast/src/dec.c",
+   "line": 134,
+   "severity": "low",
+   "category": "robustness",
+   "claim": "Table kind 3 means 'unused in this block'. seqs_run does not invalidate the table and never checks that a context which picks it is not unused. It decodes with whatever dt[t] holds: zeros from calloc, or a table from an earlier block built at a different tlog. This is memory-safe: every state is either read with slog <= 11 bits or masked with FSE_MAXSTATE, and every row has 2048 entries. The decoder therefore cannot reject this malformation structurally, and a crafted stream with garbage values is caught only by the CRC after the whole decode. The encoder never emits it, because TK_NONE is chosen only when the table's frequency count is zero. Setting valid[t] = 0 for kind 3 and rejecting a context that selects an invalid table would make the stream format strict.",
+   "trigger": "A first block where every table header is RLE except kind[0] = 3 (case C2), or a block 2 that marks LL ctx-0 as kind 3 with slog 5 after block 1 built it at tlog 11 (case C).",
+   "evidence": "These ran under ASan/UBSan on hzb. Both exit 1 with 'corrupt or truncated stream' only because exec_seq or the final bit-count check later fails. No sanitizer report. In the deep fuzz, block 2+ headers regularly used kind 3 on context-selected tables, with no sanitizer report across about 85k runs.",
+   "dim": "fast-decoder",
+   "votes": [
+    {
+     "verdict": "real",
+     "severity": "low",
+     "reasoning": "The claim is accurate but only a strictness gap. In fast/src/dec.c:132-145, kind 3 matches none of the branches (kind 0, 2, and 1 with its valid/tlog check), so tabs->dt[t], valid[t] and tlog[t] are left untouched. A context that selects that table then decodes with calloc zeros or an older table, because the lookups at dec.c:155-170 do not check the table's state. This is memory-safe: the table is a fixed [NTAB][1<<FSE_MAXLOG] array, indices are masked by FSE_MAXSTATE and slog <= 11 is enforced at dec.c:128, xbits and nb come only from fse_build_dt output or zeros, and exec_seq bounds-checks every copy. The encoder emits TK_NONE only for a table with no use (seqenc.c:109) and does not update g_prev for it (seqenc.c:239), which matches the decoder's behaviour, so valid streams are unaffected. A forged stream is therefore accepted at the table stage and rejected only by exec_seq, the final bit-count check (dec.c:178) or the CRC. That makes the format non-canonical, not unsafe; it breaks no project rule.",
+     "repro": "none (I did not rerun the cases). I read dec.c, fse.h and seqenc.c at 69b70df and checked the table indexing, the bound on xbits, and the encoder's kind 3 and g_prev handling."
+    },
+    {
+     "verdict": "real",
+     "severity": "low",
+     "reasoning": "The behaviour described is accurate, but it is a leniency in the format and not a safety defect. In fast/src/dec.c:127-141 the table loop handles kinds 0, 1 and 2 only. Kind 3 falls through without touching tabs->valid[t] or tabs->dt[t], so the SEQ macro (dec.c:168-186) indexes whatever dt[t] holds. That is zeros from the calloc at dec.c:~207, or a table built in an earlier block at a different tlog. I found no check that rejects a context selecting such a table. This is memory-safe: every state is either read with slog <= FSE_MAXLOG bits or masked with FSE_MAXSTATE, each row has 1<<FSE_MAXLOG entries, and a zeroed fd_t gives vbase 0, so the ll/ml/of context selectors and the `eo.vbase >= 16` branch stay in range. exec_seq (dec.c:13-24) still bounds-checks every sequence, and the final `8 * r.ptr != r.consumed` check at dec.c:~190 plus the CRC reject garbage. The only cost is that the stream format is not strict, and hardening would be to set valid[t]=0 for kind 3 and reject contexts that select it. I did not run the crafted streams myself and relied on the finding's ASan/UBSan runs and the code reading above.",
+     "repro": "none (read dec.c at 69b70df via git show; did not build or run on hzb)"
+    }
+   ],
+   "judge": null,
+   "final": "real"
+  },
+  {
+   "title": "Image predictor exists only for single-channel 16-bit data, the shape of mr and x-ray; 8-bit and RGB images get no 2D prediction",
+   "file": "max/src/filter.c",
+   "line": 282,
+   "severity": "low",
+   "category": "generic-only",
+   "claim": "The 2D (median edge) path is built and reached only when stride 2 is nominated (find_width called only for FLT_STRIDE[bk]==2, then FM_S16_2D, mono 16-bit). The only Silesia files where it ever fires are mr (W512 on all 39 blocks) and x-ray (W1900, 16 of 33 blocks). Row-aware prediction is not available for 8-bit grayscale (stride 1) or 24/32-bit interleaved images (strides 3/4). This is a coverage gap, not constant tuning: find_width is an exhaustive search over w=8..4096 driven by data statistics. But the feature set matches the two 16-bit Silesia images exactly.",
+   "trigger": "Synthetic 1000x1000 8-bit gray image (smooth plus small noise): filter_encode emits side=0, and the file compresses 554023 B with and without filters. Synthetic 600x600 RGB24 image: only FM_TD+stride3 is chosen (5 blocks). A 16-bit image of the same kind with width 700 is detected exactly as W700 and gains 18.6% (878156 B vs 1078298 B). No effect on a corpus with no images; this only matters for how far the claim 'filters are generic' goes.",
+   "evidence": "filter.c: find_width and the cm[]/ca[] candidate list in filter_encode (about lines 282-290 and 300-310). Measured on the bench VM with a filter_encode driver and hz with and without filters.",
+   "dim": "generic-only",
+   "votes": [
+    {
+     "verdict": "refuted",
+     "severity": "none",
+     "reasoning": "The code facts are accurate: find_width is called only when FLT_STRIDE[bk]==2 (filter.c:283), and FM_S16_2D is offered only then, so 8-bit gray (stride 1) and RGB (strides 3/4) get no row-aware predictor. That is a missing feature, not a defect. The finding itself concedes it is not constant tuning. find_width is a data-driven search (filter.c:140), and the filter set (BCJ, 16-bit sample, byte-lane delta) is built from general statistics (h0_lane vs h1_raw at filter.c:270). The project rule forbids constants, tables or detection tuned to specific corpus files, and nothing here does that. Stride-2 16-bit mono images are a legitimate generic class. The side stream stays lossless and bounds-checked, because filter_decode (filter.c:325-340) validates every mode and the 2D argument. No crash, wrong output or rule violation follows from the gap, so this is not a reportable problem. I read the code only and did not run the finding's synthetic images.",
+     "repro": "none (read filter.c at 69b70df only; no VM run)"
+    },
+    {
+     "verdict": "refuted",
+     "severity": "none",
+     "reasoning": "The finding describes a feature gap, not a defect or a broken rule. The 2D path is gated on stride 2 (filter.c:283), as claimed, so 8-bit and RGB images get no row-aware predictor. The \"generic only\" rule bans constants, tables or detection tuned to specific corpus files. The width search is a data-driven scan of every width up to FLT_WMAX 4096 (filter.c:139, 140-155). The accept test (`bm < 1.5*m1`) compares the width's cost to the stride-1 cost, a ratio rather than a corpus value. The nominated filters are then accepted only if a trial LZ pass beats the raw block by 3% (filter.c:276-310). I found no file names, sizes or widths such as 512 or 1900 anywhere in filter.c. Generic 16-bit mono images (medical, depth maps, sensor data) are a real class of input, and the finding itself concedes it is \"not constant tuning\". Nothing is unsafe or wrong, and the claim only says the filters may not help other image shapes. I did not build or run anything on the VM, and I did not re-measure the finding's 1000x1000 gray and 600x600 RGB numbers.",
+     "repro": "none. I read max/src/filter.c at 69b70df (find_width at line 140, the stride/candidate selection at lines 276-310, FLT_STRIDE and FLT_WMAX definitions) and grepped it for corpus-specific constants. I did not build anything."
+    }
+   ],
+   "judge": null,
+   "final": "refuted"
+  },
+  {
+   "title": "Row-width search is capped at 4096 words (FLT_WMAX); wider 16-bit images silently lose the 2D predictor",
+   "file": "max/src/filter.c",
+   "line": 116,
+   "severity": "low",
+   "category": "generic-only",
+   "claim": "FLT_WMAX 4096 is a fixed cap, not derived from the data. Silesia rows (512, 1900) sit well under it, so the cap would never show on Silesia, but wider rows exist (about 5000-8000 px). The side format already carries a u16 width, so the cap could be raised to 65535 with only a larger search cost, or the search could be hierarchical.",
+   "trigger": "Synthetic 16-bit image 5000 words wide by 200 rows: no width found, so FM_S16 (mono) is chosen (908289 B). A same-kind 700-wide image gets FM_S16_2D with its true width.",
+   "evidence": "filter.c: #define FLT_WMAX 4096; wmax = min(cnt/4, FLT_WMAX), where cnt is capped at 32768 words per sample. The 32768-word sample also limits detectable widths to 8192 even if the cap is raised.",
+   "dim": "generic-only",
+   "votes": [
+    {
+     "verdict": "real",
+     "severity": "low",
+     "reasoning": "The cap is real at 69b70df. `max/src/filter.c:139` defines FLT_WMAX 4096, and line 147 sets wmax = min(cnt/4, 4096), so the loop at line 148 never tests a width above 4096. The only caller (line 283) uses find_width's result as the sole source of an FM_S16_2D candidate. A true width of 5000 to 8000 words has no multiple at or below 4096, and its divisors are not vertical neighbours, so the search returns 0 or a spurious width. Mono FM_S16 is then chosen, and the 2D predictor is lost with no error. The only effect is a worse compression ratio on very wide 16-bit images (a quality limit, not a safety issue). The 32768-word sample (line 141) also limits detectable widths to 8192 even if the cap were raised, as the finding says. Lowering the width limit does not break any stated project rule, because the cap is generic and not tuned to a corpus file. The finding's line number (116) does not match; the cap is at line 139. I did not run the 5000 vs 700 px example.",
+     "repro": "none (code reading only; I did not build or run the synthetic 5000-word and 700-word images on the VM)"
+    },
+    {
+     "verdict": "real",
+     "severity": "low",
+     "reasoning": "find_width() searches widths 8..wmax, and wmax = min(cnt/4, FLT_WMAX) with FLT_WMAX 4096 (max/src/filter.c:139,147), so a 16-bit image wider than 4096 words never gets FM_S16_2D. The encoder falls back to mono S16 or no filter, and the stream stays valid and round-trips. The claim holds, though the exact outcome differs. The finding says mono S16 gets chosen (908289 B). On my synthetic data the fallback was no filter at all (side length 0). It is a generic tunable limit, not a corpus-specific constant, and Silesia rows are far below it, so it breaks no project rule. It costs compression only on very wide rasters, so low severity. Raising the cap to 8192 fixed the 5000-wide case. The finding is also correct that the 32768-word sample (line 141) caps detectable widths at 8192.",
+     "repro": "On the VM I built max at 69b70df (cap 4096) and a copy with the cap changed to 8192. Test data was synthetic 16-bit rasters, 200 rows, with a per-column random walk plus y*2 plus noise of +/-3. At 700 words wide, both builds chose FM_S16_2D with width 700 (side bytes 09bc02) and gave 70387 B, and both round-tripped. At 5000 words wide, the cap-4096 build produced 675344 B with an empty side (no filter). The cap-8192 build chose FM_S16_2D with width 5000 (0x1388) and gave 519655 B, 23% smaller. Both round-tripped with cmp. The VM dir /work/rv-w is removed."
+    }
+   ],
+   "judge": null,
+   "final": "real"
+  },
+  {
+   "title": "A detected row width and a stride verdict are reused for up to 16 blocks (4 MiB) without re-detection",
+   "file": "max/src/filter.c",
+   "line": 296,
+   "severity": "low",
+   "category": "generic-only",
+   "claim": "`if (!(hk == bk && hage < 16))` reuses hmode/harg for the next 16 blocks that nominate the same stride, and find_width is not re-run. This only works when the file has one image width, as mr (all W512) and x-ray (all W1900) do. A file that concatenates 16-bit images of different widths keeps the stale width for the second image, so the median-edge predictor works on the wrong geometry.",
+   "trigger": "Two synthetic images concatenated: 512x1000 then 1100x500 (16-bit). Result W512 on all 9 blocks, 985574 B. Compressing the two parts separately gives W512 for part 1 and W1100 for part 2, 459315 + 493582 = 952897 B. The concatenated file is 3.4% worse. Output is still lossless.",
+   "evidence": "filter.c condition at the trial site (`hk == bk && hage < 16`), with hmode/harg carried across blocks. Reproduced on the VM.",
+   "dim": "generic-only",
+   "votes": [
+    {
+     "verdict": "real",
+     "severity": "low",
+     "reasoning": "The behaviour is confirmed by reading max/src/filter.c at 69b70df. The trial block (`if (!(hk == bk && hage < 16))`, about line 296) is the only place `find_width` runs, and it only runs when a block's nominated stride bk differs from hk or hage has reached 16. Otherwise the `else hage++` branch reuses the stored hmode/harg, so the earlier width is applied to the next blocks in a run of up to 16 (hage runs 0..16, so as many as 16 reused blocks, about 4 MiB). hk is reset to -1 only when a block is not nominated, when BCJ wins, or when the trial budget is exhausted. A change of image width between two adjacent blocks that both nominate stride 2 therefore never invalidates the verdict, so the median-edge predictor keeps running with the old row width. The stream stays lossless, because the width is written per block in the side data and `filter_decode` applies the same width the encoder used. The cost is only a compression-ratio loss on an unusual input (concatenated 16-bit images of different widths). It is not memory-unsafe and does not break a project rule: the logic is generic, with no corpus-specific constants.",
+     "repro": "none. I did not run the VM experiment. I traced the control flow in filter_encode and checked that filter_decode (the side-data parse and apply_inv) is consistent with the per-block width the encoder emits."
+    },
+    {
+     "verdict": "real",
+     "severity": "low",
+     "reasoning": "At max/src/filter.c:~277 the trial block is skipped when `hk == bk && hage < 16`, and the else branch (`hage++`) reuses the stale hmode/harg, so the FM_S16_2D row width is chosen once and kept for up to 16 blocks. find_width is only called inside the trial branch, so a file with a second image of a different width keeps the first image's width. The output is still lossless: the per-block width goes into the side data (filter.c:305-311) and the decoder reads it back. The only cost is compression ratio on concatenated mixed-width images. This is a heuristic limit, not a break of the generic-only rule, since there are no corpus-specific constants.",
+     "repro": "I built max at 69b70df on hzb. I generated two 16-bit synthetic images, 512x1000 (a.raw) and 1100x500 (b.raw), and concatenated them (ab.raw). Compressed sizes were a=569657, b=612932 and ab=1226131, so ab is about 3.7% larger than a+b (1182589). Round trips of all three matched. Side data for a was `9,0,2` per block (width 512). For b it was `9,76,4` (width 1100). For ab it was `9,0,2` for every block, so width 512 was applied to the second image."
+    }
+   ],
+   "judge": null,
+   "final": "real"
+  },
+  {
+   "title": "Stride 28-byte-record data (sao) and most of the stride/stereo machinery never fire on any Silesia file, so they are untuned but also unverified there",
+   "file": "max/src/filter.c",
+   "line": 18,
+   "severity": "low",
+   "category": "generic-only",
+   "claim": "Not tuning, but a coverage note for the owner. On all 12 Silesia files the filters fire only on mr (S16_2D), x-ray (S16 and S16_2D), and ooffice (BCJ on 21 of 24 blocks, one S16 block). sao, osdb, dickens, mozilla (Tru64 Alpha code, so no E8/E9 gain), nci, reymont, samba, webster and xml get side=0. Strides 3, 4, 6, 8, FM_S16_ST and the stride-1 delta are therefore decided only by the trial gate. Synthetic checks show they work (stereo16 gets FM_S16_ST, -22% size; float32 gets TD4, -9.7%; RGB24 gets TD3, -22.7%) and no false positives appeared on random bytes, 28-byte double/float records, or an aarch64 ELF.",
+   "trigger": "None needed; informational. The risk is only that the 0.97 trial gate uses a quick LZ size (chain 4, nice 24) as a proxy for the final coder.",
+   "evidence": "filter_encode driver on every /data/climb file. Synthetic files built with python on the VM.",
+   "dim": "generic-only",
+   "votes": [
+    {
+     "verdict": "refuted",
+     "severity": "none",
+     "reasoning": "The finding is a coverage note with no defect or trigger, so it is not a problem to report. It is also not a generic-only violation: filter.c:238-296 chooses filters from statistics (a BCJ repeat statistic, h0_lane entropy against 0.93*h1) and a quick-LZ trial gate (0.97 for the stride, S16 and S16_2D filters at filter.c:293, 0.99 for BCJ at filter.c:257). The constants such as FLT_STRIDE (filter.c:18) and the thresholds are format-level parameters. None of them is keyed to a file name or a corpus detection. The trial gate means a filter is applied only when it shrinks the block in the quick LZ pass, and every mode is reversible by design through apply_inv (filter.c:206). The proxy risk (quick LZ at chain 4 and nice 24 instead of the final coder) can only cost compression ratio, not correctness. I did not re-run the per-file mode counts (which Silesia files trigger which filter); I only read the code.",
+     "repro": "none (read max/src/filter.c at 69b70df, lines 1-330; no VM run)"
+    },
+    {
+     "verdict": "refuted",
+     "severity": "none",
+     "reasoning": "The factual claim holds, but it describes no defect: it is a coverage note and shows no wrong output, no crash and no rule violation. On the first 3 MB of each Silesia file, only mr (side=36), ooffice (12) and x-ray (12) got non-empty side data, and the other nine files got side=0. That matches the finding, and I did not test the longer-file BCJ and S16 splits it cites. The filter is not decided by corpus-specific tables. The finding itself reports no false positives on random bytes, 28-byte records or an ELF, and filter.c:18 shows no per-file tuning, so there is no generic-only violation. Whether the 0.97 trial gate (a quick LZ size standing in for the final coder) is a good proxy is a tuning question, not a correctness one.",
+     "repro": "I archived commit 69b70df to /work/rv-cov on hzb and built max/. I compressed head -c 3000000 of each of the 12 /data/climb files with `hz c`, then read the u32 LE side length at byte offset 15. Results: mr 36, ooffice 12, x-ray 12, all others 0. I did not test the stride, stereo or delta filters on synthetic data. I removed /work/rv-cov afterwards."
+    }
+   ],
+   "judge": null,
+   "final": "refuted"
+  },
+  {
+   "title": "Lockstep match finder is silently disabled for the whole file once pos reaches the window size (inputs over 64 MiB)",
+   "file": "max/src/mf.c",
+   "line": 199,
+   "severity": "low",
+   "category": "performance-portability",
+   "claim": "The guard `pos + want > m->wsize` is true for every pos >= wsize - 7, not only for a batch that straddles the first wrap. wsize is capped at 2^window_log = 64 MiB, so on inputs larger than 64 MiB every later batch_prepare call returns a single lane. Output stays correct: I confirmed the single-lane fallback matches the 8-lane output when the window is shrunk (see evidence). The M4 lockstep speedup is lost for the remainder of large inputs, which includes the 1 GB case.",
+   "trigger": "Compress any input larger than 64 MiB (for example a 1 GB file). From position about 2^26 - 8 onward mf_find searches one position at a time.",
+   "evidence": "By code reading. In a throwaway copy I set window_log to 15 and compared MF_BATCH 1 against 8 on 4 files of 300 KB. Output was byte-identical, which fits a sequential fallback after the first wrap. The slowdown itself was not timed.",
+   "dim": "portability-ub",
+   "votes": [
+    {
+     "verdict": "real",
+     "severity": "low",
+     "reasoning": "mf.c:45-46 sets wsize = min(next pow2 >= n, 1<<window_log), and lz.c:31 sets window_log = 26, so wsize is at most 64 MiB. The guard at mf.c:199 compares the absolute `pos + want > m->wsize`, not the cyclic offset `(pos & wmask) + want`. On inputs larger than 64 MiB it is therefore true for every pos >= wsize-7, and want is forced to 1. Every later mf_find and mf_skip batch then runs as a single lane (mf.c:199-209), so the lockstep speedup is lost for the rest of the file. Output stays correct, because one lane gives the same trees. The guard's comment says it protects against reuse of a child slot within a batch, and that only applies when the batch straddles a wrap of pos & wmask. For n <= wsize the guard only fires near the end of the input, so only inputs over 64 MiB are affected. This is a performance defect only; it does not affect correctness or memory safety.",
+     "repro": "none (code reading only; I did not run a build or time anything, and the 64 MiB cap is confirmed from lz.c:31 and mf.c:45-46)"
+    },
+    {
+     "verdict": "real",
+     "severity": "low",
+     "reasoning": "mf_new (max/src/mf.c:45-47) sets wsize to min(next pow2 >= n, 2^window_log), and window_log is 26 (lz.c:31), so wsize is at most 64 MiB. lz.c:333 builds one mf over the whole input, so pos grows past wsize on inputs over 64 MiB. batch_prepare (mf.c:199) tests `pos + want > m->wsize`, which is true for every pos >= wsize-7. For those positions want becomes 1, so mf_find and mf_skip (mf.c:213-218, 233) search one lane at a time for the rest of the file. The guard is over-conservative: a batch only reuses a cyclic slot when `(pos & wmask) + want > wsize`, and the code never checks that. Output stays correct, since a single-lane batch is the sequential insert order. The effect is only the lost M4 lockstep speedup on inputs over 64 MiB. I did not time the slowdown.",
+     "repro": "none (code reading of max/src/mf.c at 69b70df; no VM run, and the slowdown was not timed)"
+    }
+   ],
+   "judge": null,
+   "final": "real"
+  },
+  {
+   "title": "max rejects inputs of 4 GiB or more with the message \"hz: out of memory\", after running the whole filter pass",
+   "file": "max/src/main.c",
+   "line": 42,
+   "severity": "low",
+   "category": "error-reporting",
+   "claim": "lz_compress returns -1 for n >= 0xFFFFFFF0 because match-finder positions are 32-bit. do_compress reports every -1 as \"hz: out of memory\". Failure is clean (exit 1, no output written), but the message is wrong for this case. filter_encode has already scanned, trialled and rewritten the entire multi-GiB buffer in place by then. fast/main.c words the equivalent message correctly (\"input too large or out of memory\").",
+   "trigger": "Pipe an input of 4 GiB or more into `hz c` on a machine with plenty of free memory.",
+   "evidence": "Read from max/src/lz.c:323 (`if (n >= 0xFFFFFFF0u) return -1;`) and max/src/main.c:42. Not run, because it needs a 4 GiB input.",
+   "dim": "portability-ub",
+   "votes": [
+    {
+     "verdict": "real",
+     "severity": "low",
+     "reasoning": "max/src/lz.c:323 returns -1 for n >= 0xFFFFFFF0u. max/src/main.c do_compress maps any lz_compress failure to \"hz: out of memory\", so the message is wrong for this case. Nothing earlier stops it. read_all (main.c:9-27) grows the buffer by doubling up to SIZE_MAX/2, so on a 64-bit machine it will read 4 GiB or more. do_compress then computes the CRC and runs filter_encode (filter.c:224+) over the whole buffer before lz_compress is called. filter_encode only returns -1 on allocation failure, so it never rejects a large n. The exit is clean (status 1, no output written), and fast/src/main.c:49 words the equivalent message correctly. This is a wrong error message plus wasted work, not a safety defect, so low. I did not run it because it needs a 4 GiB input.",
+     "repro": "none. I confirmed by reading the code at 69b70df (git show) and did not run it, because it needs a 4 GiB input."
+    },
+    {
+     "verdict": "real",
+     "severity": "low",
+     "reasoning": "max/src/lz.c:323 returns -1 for n >= 0xFFFFFFF0, and max/src/main.c:42 prints \"hz: out of memory\" for any lz_compress failure. There is no earlier size check in do_compress, and filter_encode (main.c:41) runs over the whole buffer first. I reproduced it on the VM, which had about 24 GiB free: a 4 GiB+ input gave \"hz: out of memory\", exit 1 and an empty output. The error is clean and nothing is corrupted, so the defect is only the misleading message plus wasted filter work (the run took about 10 s of CPU on zeros). Severity low.",
+     "repro": "On the hzb VM I built max at 69b70df with make. I ran `head -c 4294967400 /dev/zero | nice -n 19 max/build/hz c > out.bin`. Result: stderr \"hz: out of memory\", exit=1, out.bin 0 bytes, about 10 s wall time, with 24 GiB free RAM. I did not check whether the failing call was filter_encode or lz_compress. The 0xFFFFFFF0 guard at lz.c:323 is the only size check on the path. I removed /work/rv-4g afterwards."
+    }
+   ],
+   "judge": null,
+   "final": "real"
+  }
+ ],
+ "dropped": [],
+ "coverage": [
+  {
+   "dim": "max-decoder",
+   "checked": "I found no high- or medium-severity problem in the round-2 decode side of max/. What I checked, by reading and by crafted ASan/UBSan runs on hzb (the build at 69b70df; /work/rv-maxdec has been removed):\n\nmain.c (header and CRC):\n- The 4-byte side length is read only after the n >= 19 check.\n- sn > n - used cannot underflow, and the body length n - used is right.\n- A forged size is limited to SIZE_MAX/2. Sizes of 64 GiB, 1 TiB and 2^63-1 fail malloc cleanly (exit 1 on the -O2 build and on ASan with allocator_may_return_null=1).\n- The CRC is always computed over all size bytes after lz and filter decode, and the empty stream checks the CRC of no data, so the check cannot be bypassed.\n- hz_crc32c(NULL, 0) is safe on both the ARM CRC path and the table path.\n\nfilter_decode:\n- The mode whitelist is complete: TD is 2..7 and does not overlap S16 = 8.\n- The S16_2D argument is length-checked (side_n - o < 2), and o == side_n is required at the end.\n- The block count cannot overflow, the last partial block length is right, and the base truncation to uint32 matches the encoder.\n\nInverse filters:\n- td_inv writes only tmp[0, r*s) and returns early when r < 2.\n- s16_inv reads tmp only at indices already written (i-ch, i-w, i-w-1, all below i) for any stream-supplied w from 0 to 65535. m < 2 returns early, and an odd trailing byte is left untouched.\n- bcj_scan decode writes stay below n.\n- The BCJ walk loop always terminates. The step is a permutation of Z/2^25 whose cycle contains the starting value x = v & M25, and the bytes of v that pm checks are exactly the bytes the earlier unconverted opcodes saw as not 00/FF, so v itself is never \"bad\". On 34 MB of adversarial E8/E9/00/FF data with BCJ forced on every block, the -O2 build decoded in 0.57 s and the ASan build in 0.98 s.\n\nrc.h and lz.c (M5 decode changes):\n- The state stays within [640, 65147], so bound is at least 163840 and range - bound is at least 100608 > 2^16. One renormalisation byte per bit is therefore enough, and the 128-byte fast-path margin still covers the worst symbol (about 48 bits).\n- rc_upd cannot overflow the 16-bit state.\n- The matched-literal and tree index ranges are unchanged.\n- Distance and length overrun checks and the lc/lp/pb checks are unchanged and intact.\n\nCrafted ASan/UBSan runs, about 540 in all: every mode (0-10, plus 11 and 255 as invalid) and S16_2D widths 0, 1, 2, 3, 7, 4096 and 65535, on outputs of 1 to 9, 15 to 17, 100, 4095, 4096 and 256 KiB ± 1 or +7 bytes; side data one entry short, one long, or with a truncated u16; forged side lengths len+1, 0x7FFFFFFF and 0xFFFFFFFF; forged sizes 1, ±1, 2^40, 2^63-1, 2^63 and 2^64-1. All exited 0 or 1 with no sanitizer report. The only sanitizer output was ASan's own allocation-size error on forged sizes, which goes away with allocator_may_return_null=1, and LeakSanitizer reports from buffers not freed on error exits; neither is a defect.\n\nNot covered: decoding on x86 and NEON-free builds (the main agent's cross-build run) and the encoder-side changes (mf.c, the parser).",
+   "n": 2
+  },
+  {
+   "dim": "fast-decoder",
+   "checked": "Scope: every decode-side change in 0243f2e..69b70df under fast/src (dec.c seqs_run, rb_t, hb_get, get_tb, read_norm; fse.c/fse.h fse_build_dt, spread and the value-code helpers; hf.h; main.c header and CRC; crc.h). I also read the unchanged code these call: exec_seq, lits_decode, huff_read_lens (it rejects incomplete or oversubscribed codes and fewer than 2 used symbols, so the literal table is always fully covered), br_t and get_varint. I also checked that the encoder and decoder carry the same state across blocks: seqenc g_prev changes only when SM_HUFF is chosen, and parse.c saves and restores it around trial encodes. No high or medium defect found.\n\nFound sound by reasoning:\n- read_norm: e is bounded by maxe; each v is at most rem; the sum must be exactly 1<<tlog or the block is rejected; a zero-run (r capped near 64) cannot pass alpha; norm[] is memset over FSE_MAXALPHA.\n- slog: must be 0 or 5..11, and kind 0 with slog 0 is rejected.\n- RLE: the symbol must be below alpha (LO alpha is 8); slog 0 gives L=1 with nb=0 and nstate=0.\n- Reuse: rejected when no table exists (first block, or never built) or when the tlog differs.\n- spread: the step is odd for every L >= 8, so it fills the whole table; tsym holds 2048 entries.\n- fse_build_dt: n is in [norm, 2*norm), so nb is in 0..tlog and nstate is below L.\n- Value ranges: vbase/xbits reach at most 2^17/17 for LL and ML, and 2^26+2^25/25 for OF; of_join stays below 2^31.\n- Indices: ll_ctx, ml_ctx and of_ctx stay in 0..3, 0..5 and 0..7 for any input, so they always land in NTAB=19 rows. Every state is masked with FSE_MAXSTATE or comes from a read of at most 11 bits, so stale or zero tables stay in bounds.\n- Backward reader: ssize=0, a zero sentinel byte and ssize past the end are all rejected. The clamp for ptr<8 reads only base[0..8), at most 7 bytes past the input end, inside HF_SLACK. consumed only grows; it wraps mod 64 only after an overread, and the exact final check 8*ptr==consumed then rejects. In valid streams one refill group never goes past 64 bits (at most 44 state bits plus 7; extra bits are at most 16+15+22, or 17+16+22, plus 7).\n- Header reader: br_overrun is checked before p advances.\n- exec_seq: checks ll against the decoded literals, ll+mlen against the output, and the distance against bytes produced, all before any copy. Reps start at {1,4,8}, so d is never 0. Wild copies over-read or over-write by at most 15 bytes, inside the input, litbuf or output slack.\n- Block loop: every block uses at least one input byte, so there is no hang; trailing data is rejected. A failing block aborts the whole decode, so no poisoned table state survives into a later block.\n- main.c: the CRC is checked after a full decode and before any write, so a corrupt stream writes nothing and exits 1 with a message. The size limit body<<17 holds for valid streams. My Python CRC32C matched the ARM __crc32c path (crafted valid streams decode and pass the check).\n\nExperiments on hzb (gcc 13, -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all):\n- Sanitizer exits 1 by default, the same code as a clean rejection, so detection matched 'Sanitizer' or 'runtime error' in stderr. The detector was confirmed on an injected heap overflow.\n- 71 crafted streams, all rejected with exit 1 and the 'hz:' message, except two valid ones that decoded correctly. They cover reuse in the first block, unused-but-selected tables (zero and stale), LL 29/ML 29/OF 61 extra bits, ssize 1..9 with 11-bit states and 100k sequences, a zero sentinel or zero ssize, ssize past the end, an RLE symbol out of range, slog 4/12, kind 0 with slog 0, a rep offset before enough output, an offset past the produced bytes, ll > nlits, a match past the end, and 40 random streams over tlog 11/62-symbol and tlog 5 tables.\n- A structure-aware generator: a valid priming block builds all 19 tables at tlogs 5..11, then 1-4 blocks with random new/reuse/RLE/unused kinds and matched or mismatched slogs. That was 85,415 runs with sanitizer detection: about 65k reached block 2+, about 45k rebuilt tables in a later block, and about 6.4k executed 1000+ sequences. Zero sanitizer reports.\n- An earlier round of about 37k runs used an exit-code-only detector that could not tell a sanitizer error from a rejection; I do not count it.\n\nNot checked: the x86-64 / qemu cross build (the main agent is doing it), and the 32-bit size_t wrap of ml+3 in raw sequence mode (code from before round 2, and not a target platform). The VM dir /work/rv-fastdec has been removed; the crafting scripts are in C:\\Users\\Sarthak\\AppData\\Local\\Temp\\claude\\d1d91ba5da319786\\1b752718-9601-42cf-88bf-9265c4bb5f9c\\scratchpad (craft.py, cases.py, sfuzz2.py, stat2.py).",
+   "n": 2
+  },
+  {
+   "dim": "generic-only",
+   "checked": "Method: read the full 0243f2e..69b70df diff of max/ and fast/; listed every numeric constant; ran an instrumented filter_encode driver (per-block mode and width histogram) on all 12 Silesia files and on synthetic data (16-bit images of widths 5, 700, 1100, 5000; two images with different widths concatenated; mono and stereo 16-bit audio; float32; 28-byte double/float records; 8-bit gray; RGB24; random bytes; an x86-64 static ELF built with the cross compiler; an aarch64 ELF). Compared hz with and without filters. VM dir removed. No detection by file name, size, or magic string anywhere in max/ or fast/ (main.c diffs checked). No constant found that is a tuned switch for one file.\n\nJudged generic:\n- FLT_STRIDE {1,2,3,4,6,8}: standard sample sizes (8-bit, 16-bit, RGB, 32-bit or RGBA, 48-bit or stereo 24-bit, 64-bit). Not one stride is specific to a Silesia file. The 28-byte sao record gets no stride, since none of the list divides it into lanes that win, and sao gets side=0.\n- FLT_BLK 256 KiB, FLT_SAMPLE 32 KiB (central sample), L<4096 skip, budget n/4+1MiB (an encoder time bound), 16-block verdict reuse (see the finding for its limit).\n- Nomination gate best < 0.93*h1 (h1 is order-1 entropy, best is min per-lane delta order-0 entropy): it was loosened from 0.88 to 0.93 in the same commit that added S16 (9e295dc), so I tested whether it switches a Silesia file. With 0.88, mr, x-ray and ooffice choose identical modes. With 0.80, mr loses 33 of 39 blocks, so the gate cannot be raised further. 0.93 only changes synthetic float32 (-9.7%). The trial still decides, so the gate is a generic candidate filter.\n- Trial gate 0.97 for sample filters and 0.99 for BCJ, with quick-LZ params (chain 4, nice 24, hash 16): generic cost heuristics.\n- find_width: min 256 words, search w=8..cnt/4 capped at 4096 (cap noted above), exhaustive search by mean abs vertical difference, acceptance bm < 1.5*m1 (vertical may be up to 1.5x worse than horizontal, but the trial is the final test). Found W512 and W1900 on mr and x-ray, and recovered W700 and W1100 exactly on synthetic images. No candidate list of known widths.\n- S16 zigzag, median-edge predictor (LOCO-I MED, standard), stereo lag 2 (channel count, not a file constant).\n- BCJ: E8/E9 with top byte 00 or FF, 25-bit absolute with sign (the LZMA-SDK BCJ convention), repeat statistic r_abs >= r_rel + 32 + c/8 with 16-bit hash tables. It fires only on ooffice among Silesia files. On the x86-64 ELF it nominates, passes the trial and gains 2.1% (304327 B vs 310882 B). On the aarch64 ELF it stays off. Correctly absent on mozilla (Alpha code).\n- max/rc.h M5: 14-bit probability plus 2-bit use count, shifts 2,3,4,5 (final shift 5 = LZMA's), floor RC_F=160/16384, RC_STALL 62. A global counter design, nothing per-file. The values were searched, but they are a standard learning-rate ladder and floor.\n- max M4: MF_BATCH 8, MF_PAD, H3_BITS 18, OPT_N 4096, PRICE_BITS 12, 512-position price refresh: engineering and speed constants. The stream is byte-identical, so they cannot tune the ratio per file.\n- fast/seqenc.c and fse.h: FSE_MINLOG 5..FSE_MAXLOG 11, with the table log searched per stream over the full range (c0 is computed but unused: `(void)c0`, no heuristic). OF_MB 1; value code split at 16; NLC/NMC/NOC contexts (ll_ctx: previous literal length zero or not, previous match length <8; ml_ctx: llb 0/1/2/3-5/6-15/16+; of_ctx: mlb 0/1/2-3/4+ crossed with llb zero or not). These are quantisations of the previous symbol's size class, with no file-specific values. SYMBITS 7, table kinds new/reuse/RLE/unused, and the n<=512 raw fallback are generic.\n- LOWB=3 low-bit offset stream: motivated by record-structured or aligned data (sao-like), but not detection-based. For uniform low bits it costs the same as raw bits except for a small table header, so it does not switch a file on. Judged generic, with a mild design bias toward binary record files.\n- fast/parse.c: F_DEPTH 48, F_NICE 256, F_HBITS 22, F_PASSES 3, F_UNUSED 2, PS 16 (price units per bit), initial prices 6/6/3-7 bits, rep seed {1,4,8}: generic encoder effort and start values, and the best of the passes is picked per block. fast/mf.c: H3_BITS 18, hash multipliers, cyclic-tree window: engineering. dec.c: the 16-byte copy loops and the zero-run chunk limit r<64 are format and safety constants.\n- X1 CRC32C in both tracks: no tunables.",
+   "n": 4
+  },
+  {
+   "dim": "integrator-scope",
+   "checked": "No new ideas or scope violations found. Nothing in the repo was modified. I used a scratch clone in the session scratchpad for `git merge-tree`, and I did not run any VM experiments.\n\n(3) Tree equality: PASS.\n- `main:max` = `climb/r2-max-merge:max` = 4fdc9a09 (d2249d5 is a merge with `0f10e8e` as second parent and adds nothing beyond it).\n- `main:fast` = `climb/r2-fast-merge:fast` = 478ddfa0.\n- `git diff --stat 0f10e8e..main -- max` and `7e0dfc8..main -- fast` are empty.\n- Merge c3bf4df: `git diff c3bf4df^2 c3bf4df` touches only `climb/max.jsonl` and max/ from the first parent. fast/ is the second parent's, unchanged.\n- main also carries the journal commits dcc3b4b, 69b70df and fb06425. They touch only `climb/*.jsonl` and `prompts/` and were not opened.\n\n(1) Non-merge commits on the merge branches that are on no proposer branch:\n- fd84a5e (max): PORT of X1 onto the merged base.\n  - `crc.h` is byte-identical to X1's blob 408ac6f.\n  - The `main.c` hunks equal X1's, plus the header-size +4 for the filter side length already added by M6.\n  - `HZ_VERSION` goes 2 to 3 because M6 had already used 2. This is a combination bump, not a new idea.\n  - `HZ_HEADER_SIZE` is 15.\n- 0f10e8e (max): COMBINATION FIX, allowed. It moves the CRC to before `filter_encode`, which rewrites the buffer in place (an M6 and X1 interaction). A CRC taken afterwards would cover the filtered bytes, not the original data.\n- 7e0dfc8 (fast): PORT of X1's fast half.\n  - `crc.h` is the same blob.\n  - `hf.h` changes only `HF_VERSION` 0 to 1 and `HF_HEADER_SIZE` 11 to 15.\n  - `main.c` is identical to X1's, apart from X1's `HF_VERSION` hunk applying at a shifted offset.\n- 00f6f78 (f2 attempt): the same X1 port as 7e0dfc8, with the same diffstat. That branch is unmerged and not in main.\n\n(2) Merge commits, compared against `git merge-tree --write-tree p1 p2`:\n- 4aec47c (M4 onto M6) and 64d17c7 (M5 onto M4+M6): the merge trees equal the automatic-merge trees exactly. There is no evil-merge content.\n  - `filter.c` only calls `lz_compress`, which copies its input with `MF_PAD` padding, so the M4 `mf_find` API change and the padding do not affect M6's trial encode.\n- f734679 (fast, F3 onto F1): the conflict resolution in `parse.c` is trivial. It keeps both F1's allocations and F3's `seqs_reset()`. It also adds extra content in 3 files (14 insertions, 6 deletions), which is the integrator's \"table-state save/restore around trial encodes\":\n  - `seqenc.c` adds `seqs_state_size`, `seqs_state_get` and `seqs_state_set`. They memcpy the file-static `g_prev`, which is the only cross-block encoder state. The other static, `freq`, is scratch.\n  - `hf.h` declares those three functions.\n  - `parse.c` allocates `sst0` and `sst1`. It saves the state before the F_PASSES loop, restores `sst0` before every trial `emit_block`, saves `sst1` whenever a trial becomes best, and restores `sst1` after the block. Both buffers are freed on the success and fail paths.\n  - Judgement: COMBINATION FIX, allowed. F1 runs several trial encodes per block, and F3 keeps decoder-visible reuse tables in `g_prev` that every `seqs_encode` mutates. Without the restore, a losing trial would leave the wrong tables behind and the next block's \"reuse\" mode would decode wrongly. It adds no heuristic and changes no format. `sst1` is always set on pass 0 because `best.n == 0` there.\n- efe3cbb (the f2 attempt's merge, unmerged and not in main): it resolves the dec.c, hf.h and parse.c conflicts. It also threads the literal plan through `plan0`/`plan1` and `lastplan` around the same trials. This is an equivalent combination fix and is not in main. main has no F2 symbols (`lc_plan`, `lctx_t`, `lits_ctx`).\n\nAll 13 other max non-merge commits and all fast commits except 7e0dfc8 are on the proposer branches with the same SHAs (65d3ed9, c6e7461 and 4942cc4 on M5; bc673a6, 9e295dc and 5f138e5 on M6; the five M4 commits; the F1 commits ce24b0f, 60ee5d5 and 96f0e67; the F3 commits). The integrators therefore did not rewrite or rebase any proposer work.\n\nThis pass covered scope only. It did not review the proposers' own code for correctness.",
+   "n": 0
+  },
+  {
+   "dim": "portability-ub",
+   "checked": "I found no high or medium problem in my dimension.\n\nExperiments on hzb, using /work/rv-port (now removed):\n- Cross-arch output identity: max and fast built four ways (aarch64 default with NEON and asm, aarch64 -mcpu=neoverse-v2 with CRC instructions, aarch64 -ffp-contract=off, x86-64 -static under qemu using the table CRC and scalar paths). The compressed output was byte-identical across all four on 5 inputs per track (300 KB slices of dickens, x-ray, sao and two of mozilla). This covers NEON against scalar relax_run, asm against portable rcf_tree_bl_gen and rcf_direct, FMA contraction, and libm log2.\n- CRC32C: HW, aarch64 table and x86 table agree for buffer offsets 0..8, lengths 0..299 and 4096 bytes. crc32c(\"123456789\") is e3069283. The table uses polynomial 0x82F63B78, and hz_crc32c(NULL,0) is safe.\n- Uninitialised encoder state: 3 MALLOC_PERTURB_ values and -ftrivial-auto-var-init=pattern gave identical output for both tracks on 5 inputs. g_prev, nd[], opt arrays, copy padding and son are fine. son is uninitialised but only read after the node's insertion has written it.\n- ASan+UBSan (-O1, fno-sanitize-recover) round trips: 8 real slices of mozilla, mr, x-ray, sao, osdb, nci and samba for both tracks. Also 5 synthetic files that drive BCJ (mode 1), TD strides 3 and 4 (modes 4 and 5) and S16 2D (mode 9), plus 15 edge sizes (1 to 524299 bytes) in random and zero content. All passed.\n- Filter invertibility: 3M random BCJ buffers (dense E8/E9/00/FF, arbitrary and 2^25-adjacent base offsets), 200k S16 (left, stereo-lag, 2D with random width) and TD cases, all under ASan+UBSan. No mismatch. Reasoning confirms the pm look-ahead walk always terminates, because the starting value is itself unflagged, so the walk returns to it within one cycle of the permutation.\n- filter_decode with 20k random side-data and buffer combinations under ASan+UBSan: clean.\n- Range-coder state space: BFS over all 16103 reachable (p14, count) states gives states 643..65023 and p14 in [160, 16255]. So bound > 0, bound < range, and one byte of renormalisation always suffices. HZ_FAST_MARGIN=128 still covers the worst case of about 26 bytes per symbol.\n- Compiler warnings: -Wall -Wextra -Wshadow -Wcast-align -Warray-bounds -Wstrict-aliasing=2 at -O3 -march=native on aarch64, and -Wall -Wextra -Wcast-align on x86-64, gave only an irrelevant -Wshadow (a local `mf` in lz.c).\n\nChecked by code reading, found sound:\n- Alignment and aliasing: all unaligned loads and stores go through memcpy (crc.h, mf.c, mf.h, dec.c rb_refill and br_refill). Only the intentional `(uint32_t *)pair + gt` cast exists, and it points into non-const memory.\n- Builtins on zero: every __builtin_clz/ctz/ctzll argument is nonzero (fse.h, dec.c, seqenc.c, lz.c dist_slot_of, mf.c, mf.h).\n- Shifts: rb_get n<=56 and consumed&63, br_refill nb<=63, hb_get n<=7, and 1u<<slog with slog<=11 are all in range. For fast, size_t vs uint32_t sizes are fine.\n- NEON relax_run: the vector body touches only l..l+3 <= hi. Unsigned strict-less compare and the u16 zero-extension match the scalar tail, so the parse is identical. The write bound OPT_CAP is respected.\n- Pad bytes: MF_PAD=24 covers the 8-byte compares in lane_step and the look-ahead hash prefetch (maximum overread index n+18).\n- Lockstep match finder versus sequential: distinct i4 buckets keep the trees disjoint. Lookahead results are cached in pres[] and consumed in order. batch_prepare never returns nb=0 because both callers guard pos+4<=n. MF_MAX_MATCHES (288/300) bounds the entry count.\n- Slot-overwrite hazard: it cannot occur, because the pos+want>wsize guard falls back to one lane before any wrap (the cause of finding 1).\n- Fast FSE decoder: reading header bits, table building, stale or calloc'd unused tables, the rb_t backward reader clamp and rb_get shift ranges are all safe.\n- Fast FSE encoder: normalize() cannot take best=-1, seqs_encode state carry-over is consistent with the decoder (reuse, RLE, NONE), and tab_t tb[] is copied but never used uninitialised.\n- Size limits: max rejects n>=0xFFFFFFF0 (lz.c:323) and fast rejects n>0xFFFFFFF0 (parse.c), so NIL=0xFFFFFFFF is never a valid position. Both decoders use size_t throughout, and BCJ base wraps consistently in encoder and decoder via (uint32_t). Decoder alloc sizes are capped at SIZE_MAX/2, and fast also caps them at body<<17. Inputs up to 1 GB stay below every 32-bit limit.\n- Endianness: the format is little-endian. max/mf.h:9 and fast/hf.h:8 (and fast/mf.h) #error on a big-endian host, so a BE host cannot build a binary that writes incompatible streams. Headers and side lengths are written byte by byte. fast writes bit-writer words with a host-endian memcpy, which is only safe because of that #error.\n- Compiler dependence: gcc/clang extensions only (builtins, always_inline, #pragma GCC unroll, aarch64 asm). rc_upd's `(int32_t)(t-p) >> shift` of a negative value is implementation-defined; it is arithmetic on gcc/clang and is used identically by encoder and decoder. An exotic compiler with a logical shift would silently change the stream. Not worth a finding.\n- Determinism risk with no trigger found: filter and table-cost decisions use double math (log2, 0.93/0.97/0.99 thresholds). A libm or FMA difference could in theory flip a borderline filter or table choice between machines. This would change the output bytes but not decodability. The 4-way test above showed no divergence.\n- huff.c qsort comparator is a total order, so ties cannot make output libc-dependent.\n- Makefile default -march=native only affects local builds; the code has portable #else paths for NEON, asm and CRC.",
+   "n": 2
+  }
+ ],
+ "failedDims": []
+}
