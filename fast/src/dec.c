@@ -147,6 +147,8 @@ static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *e
     rb_refill(&r);
     uint32_t sl = rb_get(&r, (unsigned)slog[0]), sm = rb_get(&r, (unsigned)slog[1]), so = rb_get(&r, (unsigned)slog[2]), sx = rb_get(&r, (unsigned)slog[3]);
     uint32_t plb = 0, pmb = 0;
+    uint32_t used = 0, unused = 0; /* bit t: table t was selected by a context / is marked unused (kind 3) by this block */
+    for (int t = 0; t < NTAB; t++) unused |= (uint32_t)(kind[t] == 3) << t;
 #define SEQ(LAST) do { \
         rb_refill(&r); \
         uint32_t cl = ll_ctx(plb, pmb); \
@@ -158,8 +160,10 @@ static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *e
         uint32_t co = of_ctx(el.vbase, em.vbase); \
         fd_t eo = dof[co][so]; \
         if (!(LAST)) so = (eo.nstate + rb_get(&r, eo.nb)) & FSE_MAXSTATE; \
+        used |= (1u << cl) | (1u << (T_ML + cm)) | (1u << (T_OF + co)); \
         uint32_t low = 0; \
         if (eo.vbase >= 16) { \
+            used |= 1u << T_LO; \
             fd_t ex = dlo[sx]; \
             low = ex.vbase; \
             sx = (ex.nstate + rb_get(&r, ex.nb)) & FSE_MAXSTATE; \
@@ -174,7 +178,7 @@ static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *e
     for (uint32_t i = 0; i + 1 < nseq; i++) SEQ(0);
     SEQ(1);
 #undef SEQ
-    if (8 * r.ptr != r.consumed) return -1;
+    if (8 * r.ptr != r.consumed || (used & unused)) return -1; /* a context selected a table the block marks unused: corrupt */
     *pp = p + ssize;
     return 0;
 }
