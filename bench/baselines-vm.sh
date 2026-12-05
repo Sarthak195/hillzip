@@ -2,7 +2,7 @@
 # Runs ON the bench VM. Measures the competitors exactly like the trusted scorer
 # measures hz: same cputime wrapper, stdin/stdout, single thread, compress =
 # fastest of up to 3 runs, decompress = fastest of up to 5 runs.
-# usage: bash bench/baselines-vm.sh <corpus_dir> [jobs=4]  -> JSON lines on stdout
+# usage: bash bench/baselines-vm.sh <corpus_dir> [jobs=4] [codec regex, e.g. 'xz-9e|brotli-11']  -> JSON lines on stdout
 set -uo pipefail
 CORPUS=$1; JOBS=${2:-4}; CT=/opt/hzbench/cputime; X=/opt/base/bin
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
@@ -13,6 +13,7 @@ zstd-19|$X/zstd -19 --single-thread -q -c|$X/zstd -d -q -c
 zstd-22|$X/zstd --ultra -22 --single-thread -q -c|$X/zstd -d -q -c
 xz-9e|$X/xz -9e -T1 -c|$X/xz -d -T1 -c
 EOC
+[ -n "${3:-}" ] && { grep -E "^(${3})\|" "$W/codecs" > "$W/c2"; mv "$W/c2" "$W/codecs"; }
 run() { # "name|ccmd|dcmd<TAB>file"
   IFS=$'\t' read -r l f <<<"$1"; IFS='|' read -r name cc dc <<<"$l"; o="$W/$name.$(basename "$f")"
   read -r c _ ce < <($CT "$f" "$o.z" 3 0.5 3600 $cc)
