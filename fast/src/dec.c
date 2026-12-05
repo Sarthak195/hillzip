@@ -161,7 +161,9 @@ static inline __attribute__((always_inline)) int seqs_run(dec_t *s, dtab_t *tabs
     rb_t r;
     r.base = p; r.ptr = ssize;
     r.consumed = 8 * (int64_t)ssize - (8 * ((int64_t)ssize - 1) + (31 - __builtin_clz(p[ssize - 1])));
-    const fd_t *dl = tabs->dt[0], *dm = tabs->dt[T_ML], *dof = tabs->dt[T_OF], *dlo = tabs->dt[T_LO];
+    /* the context-selected tables are indexed as row [ctx][state] of tabs->dt, never past the end of one row */
+    fd_t (*dl)[1 << FSE_MAXLOG] = tabs->dt + 0, (*dm)[1 << FSE_MAXLOG] = tabs->dt + T_ML, (*dof)[1 << FSE_MAXLOG] = tabs->dt + T_OF;
+    const fd_t *dlo = tabs->dt[T_LO];
     rb_refill(&r);
     uint32_t sl = rb_get(&r, (unsigned)slog[0]), sm = rb_get(&r, (unsigned)slog[1]), so = rb_get(&r, (unsigned)slog[2]), sx = rb_get(&r, (unsigned)slog[3]);
     uint32_t plb = 0, pmb = 0;
@@ -172,16 +174,23 @@ static inline __attribute__((always_inline)) int seqs_run(dec_t *s, dtab_t *tabs
     uintptr_t ppos = (uintptr_t)s->op; /* predicted output position, only used to aim prefetches */
     uint32_t rep[HF_NREP] = { s->rep[0], s->rep[1], s->rep[2] };
     struct { uint32_t ll, ml, d; } q[CH];
+    uint32_t used = 0, unused = 0; /* bit t: table t was selected by a context / is marked unused (kind 3) by this block */
+    for (int t = 0; t < NTAB; t++) unused |= (uint32_t)(kind[t] == 3) << t;
 #define SEQ(LAST, J) do { \
         rb_refill(&r); \
-        fd_t el = dl[((size_t)ll_ctx(plb, pmb) << FSE_MAXLOG) + sl]; \
+        uint32_t cl = ll_ctx(plb, pmb); \
+        fd_t el = dl[cl][sl]; \
         if (!(LAST)) sl = (el.nstate + rb_get(&r, el.nb)) & FSE_MAXSTATE; \
-        fd_t em = dm[((size_t)ml_ctx(el.vbase) << FSE_MAXLOG) + sm]; \
+        uint32_t cm = ml_ctx(el.vbase); \
+        fd_t em = dm[cm][sm]; \
         if (!(LAST)) sm = (em.nstate + rb_get(&r, em.nb)) & FSE_MAXSTATE; \
-        fd_t eo = dof[((size_t)of_ctx(el.vbase, em.vbase) << FSE_MAXLOG) + so]; \
+        uint32_t co = of_ctx(el.vbase, em.vbase); \
+        fd_t eo = dof[co][so]; \
         if (!(LAST)) so = (eo.nstate + rb_get(&r, eo.nb)) & FSE_MAXSTATE; \
+        used |= (1u << cl) | (1u << (T_ML + cm)) | (1u << (T_OF + co)); \
         uint32_t low = 0; \
         if (eo.vbase >= 16) { \
+            used |= 1u << T_LO; \
             fd_t ex = dlo[sx]; \
             low = ex.vbase; \
             sx = (ex.nstate + rb_get(&r, ex.nb)) & FSE_MAXSTATE; \
@@ -208,7 +217,7 @@ static inline __attribute__((always_inline)) int seqs_run(dec_t *s, dtab_t *tabs
     }
 #undef SEQ
     memcpy(s->rep, rep, sizeof rep); /* repeat offsets carry over to the next block */
-    if (8 * r.ptr != r.consumed) return -1;
+    if (8 * r.ptr != r.consumed || (used & unused)) return -1; /* a context selected a table the block marks unused: corrupt */
     *pp = p + ssize;
     return 0;
 }
