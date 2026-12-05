@@ -156,9 +156,10 @@ static inline uint32_t dec_matched_lit(rc_dec *d, prob_t *probs, unsigned mb) {
     return m & 0xFF;
 }
 
-static void put_lit(rc_enc *e, lz_ctx *c, const uint8_t *in, size_t pos) {
+static void put_lit(rc_enc *e, rc_enc *el, lz_ctx *c, const uint8_t *in, size_t pos) {
     lz_model *m = c->m;
     rc_enc_bit(e, &m->is_match[c->st][pos & c->pmask], 0);
+    e = el; /* literal bits go to the literal stream */
     unsigned prev = pos ? in[pos - 1] : 0;
     prob_t *probs = m->lit[lit_ctx(c, pos, prev)];
     if (c->st % 3 != K_LIT) enc_matched_lit(e, probs, in[pos], in[pos - c->rep[0] - 1]);
@@ -338,10 +339,9 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
     uint32_t (*orep)[LZ_NREP] = (uint32_t (*)[LZ_NREP])malloc(OPT_CAP * sizeof *orep);
     uint32_t *stk_len = (uint32_t *)malloc(OPT_CAP * sizeof *stk_len);
     int32_t *stk_back = (int32_t *)malloc(OPT_CAP * sizeof *stk_back);
-    rc_enc e;
+    rc_enc e, el; /* control symbols and literal bits, in two range-coded streams */
     rc_enc_init(&e);
-    rc_enc_put(&e, (uint8_t)(p->lc | (p->lp << 4))); /* model parameters travel in the stream */
-    rc_enc_put(&e, (uint8_t)p->pb);
+    rc_enc_init(&el);
     if (!mf || !pr || !oprice || !oprev || !oback || !ost || !orep || !stk_len || !stk_back) goto fail;
 
     const lz_model *model = c.m;
@@ -466,7 +466,7 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
         while (k-- > 0) {
             int32_t bk = stk_back[k];
             uint32_t len = stk_len[k];
-            if (bk < 0) put_lit(&e, &c, in, q);
+            if (bk < 0) put_lit(&e, &el, &c, in, q);
             else if (bk < LZ_NREP) put_rep(&e, &c, q, bk, len);
             else put_match(&e, &c, q, (uint32_t)(bk - LZ_NREP), len);
             q += len;
@@ -474,14 +474,26 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
         pos += end;
     }
     rc_enc_flush(&e);
+    rc_enc_flush(&el);
     mf_free(mf); free(pr); free(oprice); free(oprev); free(oback); free(ost); free(orep); free(stk_len); free(stk_back);
     free(c.m); free(copy);
-    if (e.err) { free(e.buf); return -1; }
-    *out = e.buf; *out_n = e.len;
+    if (e.err || el.err) { free(e.buf); free(el.buf); return -1; }
+    /* layout: lc|lp<<4, pb, u32 LE control length, control stream, literal stream */
+    {
+        size_t tot = 6 + e.len + el.len;
+        uint8_t *o = (uint8_t *)malloc(tot);
+        if (!o || e.len > 0xFFFFFFFFu) { free(o); free(e.buf); free(el.buf); return -1; }
+        o[0] = (uint8_t)(p->lc | (p->lp << 4)); o[1] = (uint8_t)p->pb;
+        for (int i = 0; i < 4; i++) o[2 + i] = (uint8_t)(e.len >> (8 * i));
+        memcpy(o + 6, e.buf, e.len);
+        memcpy(o + 6 + e.len, el.buf, el.len);
+        free(e.buf); free(el.buf);
+        *out = o; *out_n = tot;
+    }
     return 0;
 fail:
     mf_free(mf); free(pr); free(oprice); free(oprev); free(oback); free(ost); free(orep); free(stk_len); free(stk_back);
-    free(c.m); free(copy); free(e.buf);
+    free(c.m); free(copy); free(e.buf); free(el.buf);
     return -1;
 }
 
@@ -573,21 +585,21 @@ HZ_AI void copy_match_wild(uint8_t *dst, uint32_t dist1, uint32_t len) {
 
 /* Decodes symbols from *ppos while input margin and output room allow.
  * Returns -1 on a malformed stream, 0 otherwise (caller finishes with the checked loop). */
-static int dec_fast(lz_ctx *c, rc_dec *dp, uint8_t *out, size_t *ppos, size_t out_n) {
+static int dec_fast(lz_ctx *c, rc_dec *dp, rc_dec *dlp, uint8_t *out, size_t *ppos, size_t out_n) {
     lz_model *m = c->m;
-    rc_dec d = *dp;
+    rc_dec d = *dp, dl = *dlp;
     unsigned st = c->st;
     uint32_t rep0 = c->rep[0], rep1 = c->rep[1], rep2 = c->rep[2], rep3 = c->rep[3];
     const unsigned lcshift = 8 - c->lc, lcbits = c->lc, lmask = c->lmask, pmask = c->pmask;
     size_t pos = *ppos;
     int rc = 0;
-    while (pos < out_n && (size_t)(d.end - d.p) >= HZ_FAST_MARGIN) {
+    while (pos < out_n && (size_t)(d.end - d.p) >= HZ_FAST_MARGIN && (size_t)(dl.end - dl.p) >= HZ_FAST_MARGIN) {
         unsigned pctx = (unsigned)pos & pmask;
         if (!rcf_flag(&d, &m->is_match[st][pctx])) {
             unsigned prev = pos ? out[pos - 1] : 0;
             prob_t *lp = m->lit[(((unsigned)pos & lmask) << lcbits) + (prev >> lcshift)];
-            if (st % 3 != K_LIT) out[pos] = (uint8_t)rcf_matched_lit(&d, lp, out[pos - rep0 - 1]);
-            else out[pos] = (uint8_t)rcf_tree_bl(&d, lp, 8);
+            if (st % 3 != K_LIT) out[pos] = (uint8_t)rcf_matched_lit(&dl, lp, out[pos - rep0 - 1]);
+            else out[pos] = (uint8_t)rcf_tree_bl(&dl, lp, 8);
             pos++;
             st = st_next[st][K_LIT];
             continue;
@@ -625,7 +637,7 @@ static int dec_fast(lz_ctx *c, rc_dec *dp, uint8_t *out, size_t *ppos, size_t ou
         pos += len;
     }
     c->st = st; c->rep[0] = rep0; c->rep[1] = rep1; c->rep[2] = rep2; c->rep[3] = rep3;
-    *dp = d; *ppos = pos;
+    *dp = d; *dlp = dl; *ppos = pos;
     return rc;
 }
 
@@ -638,21 +650,27 @@ int lz_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n, co
     lz_ctx c;
     if (ctx_init(&c, &sp) < 0) return -1;
     lz_model *m = c.m;
-    rc_dec d;
+    rc_dec d, dl;
     int rc = -1;
-    if (rc_dec_init(&d, in + 2, in_n - 2) < 0) goto done;
+    if (in_n < 6) goto done;
+    size_t cn = 0;
+    for (int i = 0; i < 4; i++) cn |= (size_t)in[2 + i] << (8 * i);
+    if (cn > in_n - 6) goto done;
+    if (rc_dec_init(&d, in + 6, cn) < 0) goto done;
+    if (rc_dec_init(&dl, in + 6 + cn, in_n - 6 - cn) < 0) goto done;
 
     size_t pos = 0;
-    if (dec_fast(&c, &d, out, &pos, out_n) < 0) goto done;
+    if (dec_fast(&c, &d, &dl, out, &pos, out_n) < 0) goto done;
     while (pos < out_n) {
         unsigned pctx = (unsigned)pos & c.pmask;
         if (!rc_dec_bit(&d, &m->is_match[c.st][pctx])) {
             unsigned prev = pos ? out[pos - 1] : 0;
             prob_t *probs = m->lit[lit_ctx(&c, pos, prev)];
-            if (c.st % 3 != K_LIT) out[pos] = (uint8_t)dec_matched_lit(&d, probs, out[pos - c.rep[0] - 1]);
-            else out[pos] = (uint8_t)rc_dec_tree(&d, probs, 8);
+            if (c.st % 3 != K_LIT) out[pos] = (uint8_t)dec_matched_lit(&dl, probs, out[pos - c.rep[0] - 1]);
+            else out[pos] = (uint8_t)rc_dec_tree(&dl, probs, 8);
             pos++;
             hist_push(&c, K_LIT);
+            if (dl.err) goto done;
         } else {
             uint32_t len, dist;
             if (rc_dec_bit(&d, &m->is_rep[c.st])) {
