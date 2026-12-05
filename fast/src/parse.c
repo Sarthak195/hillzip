@@ -5,12 +5,20 @@
 #include "hf.h"
 #include "fse.h"
 #include "mf.h"
+#include <stdio.h>
+#include <time.h>
+#ifdef F_PROF
+static double tt[8]; static inline double now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec+t.tv_nsec*1e-9;}
+#define TM(k,x) do{double t0=now();x;tt[k]+=now()-t0;}while(0)
+#else
+#define TM(k,x) x
+#endif
 
 #ifndef F_DEPTH
-#define F_DEPTH 48
+#define F_DEPTH 32
 #endif
 #ifndef F_NICE
-#define F_NICE 256
+#define F_NICE 128
 #endif
 #ifndef F_SPAN
 #define F_SPAN HF_BLOCK
@@ -25,7 +33,10 @@
 #define F_HBITS 22
 #endif
 #ifndef F_PASSES
-#define F_PASSES 3
+#define F_PASSES 2
+#endif
+#ifndef F_SEARCH
+#define F_SEARCH 8 /* full literal-plan search every F_SEARCH blocks (more often while the previous block had no context plan); other blocks refit the previous plan */
 #endif
 
 hf_params hf_params_default(void) {
@@ -302,11 +313,12 @@ int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, 
     void *sst0 = malloc(seqs_state_size()), *sst1 = malloc(seqs_state_size());
     if (!sst0 || !sst1 || !e.m || !e.nd || !e.stk || !e.ms || !e.mc || !seqs || !lits || !pr || !st) goto fail;
     int have_seq_prices = 0;
+    unsigned bno = 0;
     size_t raw_at = 0, raw_n = 0; /* pending run of stored blocks: [raw_at, raw_at + raw_n) */
     for (size_t bs = 0; bs < n;) {
         size_t be = n - bs > F_SPAN ? bs + F_SPAN : n;
         uint32_t L = (uint32_t)(be - bs), best_rep[HF_NREP], rep_try[HF_NREP];
-        if (fill_cache(&e, bs, L)) goto fail;
+        int fc; TM(0, fc = fill_cache(&e, bs, L)); if (fc) goto fail;
         /* first prices: literal histogram of the block, sequence prices of the previous block */
         collect_lits(st, in + bs, L);
         set_lit_table(pr->lit, st);
@@ -314,13 +326,15 @@ int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, 
         if (!have_seq_prices) flat_seq_prices(pr);
         best.n = 0;
         seqs_state_get(sst0); plan0 = lastplan; /* every trial starts from the tables the previous block left */
+        const int search_now = bno % F_SEARCH == 0 || (plan0.K < 2 && (bno & 1) == 0);
+        bno++;
         for (int pass = 0; pass < F_PASSES; pass++) {
-            run_dp(&e, bs, L, pr, e.rep);
-            uint32_t nlits, nseq = extract(&e, bs, L, e.rep, seqs, lits, &nlits, rep_try);
+            TM(1, run_dp(&e, bs, L, pr, e.rep));
+            uint32_t nlits, nseq; TM(2, nseq = extract(&e, bs, L, e.rep, seqs, lits, &nlits, rep_try));
             trial.n = 0;
             seqs_state_set(sst0); lastplan = plan0;
             /* literal plan: refit the previous plan, one full search in pass 1, then refit that */
-            if (emit_block(&trial, &lastplan, in + bs, bs, lits, nlits, seqs, nseq, pass == 0 ? &plan0 : &used, pass == 1 || F_PASSES == 1, &used)) goto fail;
+            int eb; TM(3+(pass>0), eb = emit_block(&trial, &lastplan, in + bs, bs, lits, nlits, seqs, nseq, pass == 0 ? &plan0 : &used, (pass == 1 && search_now) || F_PASSES == 1, &used)); if (eb) goto fail;
             if (best.n == 0 || trial.n < best.n) {
                 buf_t t = best; best = trial; trial = t;
                 seqs_state_get(sst1); plan1 = lastplan;
@@ -347,6 +361,9 @@ int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, 
     if (flush_raw(&ob, in, raw_at, raw_n)) goto fail;
     mf_free(e.m); free(e.nd); free(e.stk); free(e.ms); free(e.mc); free(seqs); free(lits); free(pr); free(st); free(sst0); free(sst1);
     free(trial.p); free(best.p);
+#ifdef F_PROF
+    fprintf(stderr, "mf %.2f dp %.2f extract %.2f emit0 %.2f emit12 %.2f", tt[0], tt[1], tt[2], tt[3], tt[4]); fputc(10, stderr);
+#endif
     *out = ob.p; *out_n = ob.n;
     return 0;
 fail:

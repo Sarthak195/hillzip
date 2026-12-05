@@ -49,6 +49,22 @@ static inline uint32_t bt_step(mf *m, size_t pos, uint32_t maxlen, uint32_t extm
     memcpy(&v, cur, 4);
     uint32_t i3 = ((v & 0xFFFFFFu) * 0x9E3779B1u) >> (32 - H3_BITS);
     uint32_t i4 = (v * 0x85EBCA6Bu) >> (32 - m->hash_bits);
+#ifndef F_PF1
+#define F_PF1 24
+#endif
+#ifndef F_PF2
+#define F_PF2 12
+#endif
+    if (pos + F_PF1 + 4 <= m->n) { /* hide the cache misses of upcoming positions: head slots first, then the nodes they point to */
+        uint32_t v1, v2;
+        memcpy(&v1, buf + pos + F_PF1, 4);
+        __builtin_prefetch(&m->h4[(v1 * 0x85EBCA6Bu) >> (32 - m->hash_bits)]);
+        __builtin_prefetch(&m->h3[((v1 & 0xFFFFFFu) * 0x9E3779B1u) >> (32 - H3_BITS)]);
+        memcpy(&v2, buf + pos + F_PF2, 4);
+        uint32_t p4 = m->h4[(v2 * 0x85EBCA6Bu) >> (32 - m->hash_bits)], p3 = m->h3[((v2 & 0xFFFFFFu) * 0x9E3779B1u) >> (32 - H3_BITS)];
+        if (p4 != NIL) { __builtin_prefetch(m->son + 2 * ((size_t)p4 & m->wmask)); __builtin_prefetch(buf + p4); }
+        if (p3 != NIL) __builtin_prefetch(buf + p3);
+    }
     uint32_t c3 = m->h3[i3], c4 = m->h4[i4];
     m->h3[i3] = (uint32_t)pos; m->h4[i4] = (uint32_t)pos;
 
