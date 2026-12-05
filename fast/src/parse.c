@@ -41,10 +41,10 @@ static cand_t find_best(enc_t *e, size_t pos, uint32_t maxlen) {
     return c;
 }
 
-static int emit_block(buf_t *ob, const uint8_t *lits, uint32_t nlits, const hf_seq *seqs, uint32_t nseq) {
+static int emit_block(buf_t *ob, const uint8_t *blk, size_t bpos, const uint8_t *lits, uint32_t nlits, const hf_seq *seqs, uint32_t nseq) {
     size_t h = ob->n;
     unsigned lm, sm = 0;
-    if (buf_byte(ob, 0) || buf_varint(ob, nlits) || lits_encode(ob, lits, nlits, &lm)) return -1;
+    if (buf_byte(ob, 0) || buf_varint(ob, nlits) || lits_encode(ob, lits, nlits, &lm, blk, bpos, seqs, nseq)) return -1;
     if (buf_varint(ob, nseq)) return -1;
     if (nseq && seqs_encode(ob, seqs, nseq, &sm)) return -1;
     ob->p[h] = (uint8_t)(lm | sm << 2);
@@ -81,7 +81,7 @@ int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, 
             pos += c.len; anchor = pos;
         }
         memcpy(lits + nlits, in + anchor, be - anchor); nlits += (uint32_t)(be - anchor);
-        if (emit_block(&ob, lits, nlits, seqs, nseq)) goto fail;
+        if (emit_block(&ob, in + bs, bs, lits, nlits, seqs, nseq)) goto fail;
         bs = be;
     }
     mf_free(e.m); free(seqs); free(lits);
