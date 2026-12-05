@@ -13,7 +13,9 @@
 #define OF_ALPHA (16 + (23 << OF_MB))
 #define FSE_MAXALPHA OF_ALPHA
 #define NS 4 /* streams: literal length, match length, offset, offset low bits */
+#ifndef LOWB
 #define LOWB 3
+#endif
 #define LO_ALPHA (1 << LOWB)
 static inline uint32_t of_code(uint32_t v) {
     if (v < 16) return v;
@@ -53,14 +55,26 @@ static inline uint32_t of_ctx(uint32_t llb, uint32_t mlb, uint32_t pob) { (void)
 #define NOC 24
 static inline uint32_t of_ctx(uint32_t llb, uint32_t mlb, uint32_t pob) { return (mlb < 2 ? mlb : mlb < 4 ? 2u : 3u) + (llb ? 4u : 0u) + 8u * (pob < 3 ? 0u : pob < 1024 ? 1u : 2u); }
 #endif
-#ifndef NLO
+#ifndef LOCTX
+#define LOCTX 0
+#endif
+#if LOCTX == 0
 #define NLO 1
+static inline uint32_t lo_ctx(uint32_t llb, uint32_t mlb, uint32_t hib) { (void)llb; (void)mlb; (void)hib; return 0; }
+#elif LOCTX == 1
+#define NLO 4
+static inline uint32_t lo_ctx(uint32_t llb, uint32_t mlb, uint32_t hib) { (void)llb; (void)hib; return mlb < 2 ? mlb : mlb < 4 ? 2u : 3u; }
+#elif LOCTX == 2
+#define NLO 3
+static inline uint32_t lo_ctx(uint32_t llb, uint32_t mlb, uint32_t hib) { (void)llb; (void)mlb; return hib < 64 ? 0u : hib < 2048 ? 1u : 2u; }
+#elif LOCTX == 3
+#define NLO 6
+static inline uint32_t lo_ctx(uint32_t llb, uint32_t mlb, uint32_t hib) { (void)llb; return (mlb < 3 ? 0u : 1u) + 2u * (hib < 64 ? 0u : hib < 2048 ? 1u : 2u); }
 #endif
 #define NTAB (2 + NOC + NLO)
 static inline int fse_stream(int t) { return t < 2 ? t : t < 2 + NOC ? 2 : 3; }
 static inline int fse_first(int k) { return k < 2 ? k : k == 2 ? 2 : 2 + NOC; }
 static inline int fse_end(int k) { return k < 2 ? k + 1 : k == 2 ? 2 + NOC : NTAB; }
-static inline uint32_t lo_ctx(uint32_t llb, uint32_t mlb) { (void)llb; (void)mlb; return 0; }
 /* Offsets >= 16 split into a coded high part (>= 16) and LOWB low bits that get their own FSE stream. */
 static inline uint32_t of_hi(uint32_t ofv, uint32_t *low) {
     if (ofv < 16) { *low = 0; return ofv; }

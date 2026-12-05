@@ -141,11 +141,30 @@ static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *e
     rb_t r;
     r.base = p; r.ptr = ssize;
     r.consumed = 8 * (int64_t)ssize - (8 * ((int64_t)ssize - 1) + (31 - __builtin_clz(p[ssize - 1])));
-    const fd_t *dl = tabs->dt[0], *dm = tabs->dt[1], *dof = tabs->dt[2], *dlo = tabs->dt[2 + NOC];
+    const fd_t *dl = tabs->dt[0], *dm = tabs->dt[1], *dof = tabs->dt[2], (*dlo)[1 << FSE_MAXLOG] = &tabs->dt[2 + NOC];
     rb_refill(&r);
     uint32_t sl = rb_get(&r, (unsigned)slog[0]), sm = rb_get(&r, (unsigned)slog[1]), so = rb_get(&r, (unsigned)slog[2]), sx = rb_get(&r, (unsigned)slog[3]);
     uint32_t pob = 0;
-#define SEQ(LAST) do {         rb_refill(&r);         fd_t el = dl[sl], em = dm[sm], eo = dof[((size_t)of_ctx(el.vbase, em.vbase, pob) << FSE_MAXLOG) + so];         uint32_t ofv = eo.vbase + rb_get(&r, eo.xbits);         uint32_t ml = em.vbase + rb_get(&r, em.xbits);         if (eo.vbase >= 16) {             fd_t ex = dlo[sx];             ofv = of_join(ofv, ex.vbase);             sx = ex.nstate + rb_get(&r, ex.nb);         }         rb_refill(&r);         uint32_t ll = el.vbase + rb_get(&r, el.xbits);         if (!(LAST)) {             sl = el.nstate + rb_get(&r, el.nb);             sm = em.nstate + rb_get(&r, em.nb);             so = eo.nstate + rb_get(&r, eo.nb);             pob = eo.vbase;         }         if (exec_seq(s, ll, ml, ofv)) return -1;     } while (0)
+#define SEQ(LAST) do { \
+        rb_refill(&r); \
+        fd_t el = dl[sl], em = dm[sm], eo = dof[((size_t)of_ctx(el.vbase, em.vbase, pob) << FSE_MAXLOG) + so]; \
+        uint32_t ofv = eo.vbase + rb_get(&r, eo.xbits); \
+        uint32_t ml = em.vbase + rb_get(&r, em.xbits); \
+        if (eo.vbase >= 16) { \
+            fd_t ex = dlo[lo_ctx(el.vbase, em.vbase, eo.vbase)][sx]; \
+            ofv = of_join(ofv, ex.vbase); \
+            sx = ex.nstate + rb_get(&r, ex.nb); \
+        } \
+        rb_refill(&r); \
+        uint32_t ll = el.vbase + rb_get(&r, el.xbits); \
+        if (!(LAST)) { \
+            sl = el.nstate + rb_get(&r, el.nb); \
+            sm = em.nstate + rb_get(&r, em.nb); \
+            so = eo.nstate + rb_get(&r, eo.nb); \
+            pob = eo.vbase; \
+        } \
+        if (exec_seq(s, ll, ml, ofv)) return -1; \
+    } while (0)
     for (uint32_t i = 0; i + 1 < nseq; i++) SEQ(0);
     SEQ(1);
 #undef SEQ

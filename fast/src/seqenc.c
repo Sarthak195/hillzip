@@ -146,7 +146,7 @@ int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode) {
         po = of_base(of_code(hi));
         freq[0][vcode(s[i].ll)]++; freq[1][mc]++; freq[oc][of_code(hi)]++;
         ntot[0]++; ntot[1]++; ntot[oc]++;
-        if (hi >= 16) { uint32_t lt = 2u + NOC + lo_ctx(lb, mb); freq[lt][low]++; ntot[lt]++; }
+        if (hi >= 16) { uint32_t lt = 2u + NOC + lo_ctx(lb, mb, of_base(of_code(hi))); freq[lt][low]++; ntot[lt]++; }
     }
     tab_t cur[NTAB];
     int kind[NTAB], slog[NS];
@@ -210,7 +210,7 @@ int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode) {
         }
         if (!rc) rc = fw_put(&w, s[i].ll - vcode_base(cl), (int)vcode_xbits(cl));
         if (!rc && hi >= 16 && slog[3]) {
-            uint32_t nb, ns = enc_state(&ct[2 + NOC + lo_ctx(lb, mb)], x[3], low, &nb);
+            uint32_t nb, ns = enc_state(&ct[2 + NOC + lo_ctx(lb, mb, of_base(co))], x[3], low, &nb);
             rc = fw_put(&w, x[3] & ((1u << nb) - 1), (int)nb);
             x[3] = ns;
         }
