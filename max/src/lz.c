@@ -379,7 +379,9 @@ static int stor_end(stor_t *S, lz_ctx *c, rc_enc *e, const uint8_t *in, size_t p
     size_t raw = pos - S->t_start;
     size_t coded = (e->len - S->esnap.len) + (size_t)e->cache_size + 4;
     S->trial = 0;
-    if (coded + 64 + raw / 128 < raw) return 0;
+    /* store only when coding clearly expands the chunk (random data costs about 1.5% in an untrained model):
+     * a rolled-back chunk teaches the model nothing, which costs the chunks after it more than a small saving gains */
+    if (coded < raw + raw / 80) return 0;
     memcpy(c->m, S->snap, sizeof(lz_model));
     c->st = S->st; memcpy(c->rep, S->rep, sizeof c->rep);
     e->low = S->esnap.low; e->range = S->esnap.range; e->cache = S->esnap.cache; e->cache_size = S->esnap.cache_size; e->len = S->esnap.len;

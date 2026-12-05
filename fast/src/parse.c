@@ -280,7 +280,7 @@ int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, 
             set_seq_prices(pr, st);
             have_seq_prices = 1;
         }
-        if (best.n + L / 128 + 8 >= L) { /* coding saves next to nothing: store the block raw, tables and repeat offsets stay as they were */
+        if (best.n + 32 >= L) { /* coding saves next to nothing: store the block raw, tables and repeat offsets stay as they were */
             seqs_state_set(sst0);
             if (!raw_n) raw_at = bs;
             raw_n += L;
