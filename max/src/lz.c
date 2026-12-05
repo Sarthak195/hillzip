@@ -2,9 +2,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <stdio.h>
 #include "hz.h"
 #include "mf.h"
 #include "rc.h"
+#include "litctx.h"
 #if defined(__ARM_NEON)
 #include <arm_neon.h>
 #endif
@@ -21,12 +23,13 @@
 #define LZ_SLOTS 64
 #define LZ_SPEC_SLOTS 14 /* slots < 14 code all footer bits with a reverse bit-tree */
 #define LZ_ALIGN_BITS 4
+#define LIT_MARGIN 0.995
 
 enum { K_LIT = 0, K_MATCH = 1, K_REP = 2 };
 
 hz_params hz_params_default(void) {
     hz_params p = {
-        .lc = 5, .lp = 2, .pb = 2,
+        .lc = 5, .lp = 2, .pb = 2, .lit_mode = LC_MODE_PLAIN,
         .chain_depth = 32, .nice_len = 273,
         .hash_bits = 22, .window_log = 26,
     };
@@ -57,20 +60,19 @@ typedef struct {
     lz_model *m;
     unsigned st;              /* history of last 3 symbol kinds, base 3 */
     uint32_t rep[LZ_NREP];    /* 0-based distances, most recent first */
-    unsigned lc, lmask, pmask; /* lmask: position mask for literal context */
+    litctx lt;
+    unsigned pmask;
 } lz_ctx;
 
 static int ctx_init(lz_ctx *c, const hz_params *p) {
-    if (p->lc < 0 || p->lc > LZ_LC_MAX || p->lp < 0 || p->lp > LZ_LP_MAX || p->lc + p->lp > LZ_LIT_BITS ||
-        p->pb < 0 || p->pb > LZ_PB_MAX) return -1;
+    if (p->lc < 0 || p->lc > LZ_LC_MAX || p->lp < 0 || p->lp > LZ_LP_MAX || p->lit_mode < 0 ||
+        p->pb < 0 || p->pb > LZ_PB_MAX || litctx_build(&c->lt, (unsigned)p->lit_mode, (unsigned)p->lc, (unsigned)p->lp) < 0) return -1;
     c->m = (lz_model *)malloc(sizeof(lz_model));
     if (!c->m) return -1;
     prob_t *a = (prob_t *)c->m;
     for (size_t i = 0; i < sizeof(lz_model) / sizeof(prob_t); i++) a[i] = RC_PROB_INIT;
     c->st = 0;
     for (int i = 0; i < LZ_NREP; i++) c->rep[i] = 0;
-    c->lc = (unsigned)p->lc;
-    c->lmask = (1u << p->lp) - 1;
     c->pmask = (1u << p->pb) - 1;
     return 0;
 }
@@ -123,9 +125,9 @@ static void enc_dist(rc_enc *e, lz_model *m, uint32_t d, uint32_t len) {
     }
 }
 
-/* literal context: top lc bits of the previous byte, below lp low position bits */
-static inline unsigned lit_ctx(const lz_ctx *c, size_t pos, unsigned prev) {
-    return (((unsigned)pos & c->lmask) << c->lc) + (prev >> (8 - c->lc));
+/* literal context of the bytes before pos (see litctx.h) */
+static inline unsigned lit_ctx(const lz_ctx *c, size_t pos, const uint8_t *buf) {
+    return litctx_get(&c->lt, pos, pos ? buf[pos - 1] : 0, pos > 1 ? buf[pos - 2] : 0);
 }
 
 /* Literal right after a match or rep (LZMA's matched literal): the byte at the
@@ -159,8 +161,7 @@ static inline uint32_t dec_matched_lit(rc_dec *d, prob_t *probs, unsigned mb) {
 static void put_lit(rc_enc *e, lz_ctx *c, const uint8_t *in, size_t pos) {
     lz_model *m = c->m;
     rc_enc_bit(e, &m->is_match[c->st][pos & c->pmask], 0);
-    unsigned prev = pos ? in[pos - 1] : 0;
-    prob_t *probs = m->lit[lit_ctx(c, pos, prev)];
+    prob_t *probs = m->lit[lit_ctx(c, pos, in)];
     if (c->st % 3 != K_LIT) enc_matched_lit(e, probs, in[pos], in[pos - c->rep[0] - 1]);
     else rc_enc_tree(e, probs, 8, in[pos]);
     hist_push(c, K_LIT);
@@ -288,6 +289,92 @@ static uint32_t mlit_price(const lz_model *m, unsigned ctx, unsigned byte, unsig
     return c;
 }
 
+
+/* ---- per-file literal context choice (encoder only) ----
+ * Every candidate context function codes the same sample of the input as plain bytes under the real
+ * adaptive bit model; the cheapest wins, and the default is kept unless the gain clears a margin. */
+typedef struct { uint8_t mode, lc, lp; } lit_cand;
+static const lit_cand lit_cands[] = {
+    { LC_MODE_PLAIN, 5, 2 }, /* default, must be first */
+    { LC_MODE_PLAIN, 3, 0 }, { LC_MODE_PLAIN, 4, 0 }, { LC_MODE_PLAIN, 4, 1 }, { LC_MODE_PLAIN, 6, 0 }, { LC_MODE_PLAIN, 8, 0 },
+    { LC_MODE_UTF8, 0, 0 }, { LC_MODE_SIGNED, 0, 0 }, { LC_MODE_SIGNED, 0, 2 }, { LC_MODE_HI2, 0, 0 }, { LC_MODE_MIX, 0, 0 },
+    { LC_MODE_MIX, 0, 1 },
+};
+#define LIT_SAMPLE_CHUNK 65536
+#define LIT_SAMPLE_CHUNKS 12
+
+/* Sample positions that a greedy match finder would leave as literals (bytes inside a repeat of 5 or more
+ * bytes are skipped: they are not coded under a literal context). Returns the number of positions. */
+static size_t lit_sample_positions(const uint8_t *in, size_t n, uint32_t *pos_out) {
+    uint32_t *tab = (uint32_t *)calloc(1 << 16, sizeof *tab);
+    if (!tab) return 0;
+    size_t nch = n / LIT_SAMPLE_CHUNK;
+    if (nch > LIT_SAMPLE_CHUNKS) nch = LIT_SAMPLE_CHUNKS;
+    if (nch == 0) nch = 1;
+    size_t cnt = 0;
+    for (size_t ch = 0; ch < nch; ch++) {
+        size_t beg = nch > 1 ? (n - LIT_SAMPLE_CHUNK) / (nch - 1) * ch : 0;
+        size_t end = beg + LIT_SAMPLE_CHUNK < n ? beg + LIT_SAMPLE_CHUNK : n;
+        for (size_t pos = beg; pos < end;) {
+            size_t len = 0;
+            if (pos + 8 <= end) {
+                uint32_t w; memcpy(&w, in + pos, 4);
+                uint32_t h = (w * 2654435761u) >> 16;
+                uint32_t cand = tab[h];
+                tab[h] = (uint32_t)pos + 1;
+                if (cand && cand - 1 < pos) {
+                    const uint8_t *a = in + cand - 1, *b = in + pos;
+                    while (len < 273 && pos + len < end && a[len] == b[len]) len++;
+                }
+            }
+            if (len >= 5) pos += len;
+            else pos_out[cnt++] = (uint32_t)pos++;
+        }
+    }
+    free(tab);
+    return cnt;
+}
+
+static uint64_t lit_sample_cost(const lit_cand *k, const uint8_t *in, const uint32_t *lp, size_t nl, prob_t *probs) {
+    litctx t;
+    if (litctx_build(&t, k->mode, k->lc, k->lp) < 0) return UINT64_MAX;
+    for (size_t i = 0; i < (size_t)1 << LZ_LIT_BITS << 8; i++) probs[i] = RC_PROB_INIT;
+    uint64_t cost = 0;
+    for (size_t j = 0; j < nl; j++) {
+        size_t pos = lp[j];
+        prob_t *pr = probs + ((size_t)litctx_get(&t, pos, pos ? in[pos - 1] : 0, pos > 1 ? in[pos - 2] : 0) << 8);
+        unsigned sym = in[pos], m = 1;
+        for (int i = 7; i >= 0; i--) {
+            unsigned b = (sym >> i) & 1;
+            cost += pbit(pr[m], b);
+            pr[m] = (prob_t)rc_upd(pr[m], b ? RC_T1 : RC_T0);
+            m = (m << 1) | b;
+        }
+    }
+    return cost;
+}
+
+static void choose_litctx(hz_params *p, const uint8_t *in, size_t n) {
+    const char *ov = getenv("HZ_LITMODE");
+    if (ov) { int a, b, c; if (sscanf(ov, "%d,%d,%d", &a, &b, &c) == 3) { p->lit_mode = a; p->lc = b; p->lp = c; } return; }
+    prob_t *probs = (prob_t *)malloc(sizeof(prob_t) << (LZ_LIT_BITS + 8));
+    uint32_t *lpos = (uint32_t *)malloc((size_t)LIT_SAMPLE_CHUNK * LIT_SAMPLE_CHUNKS * sizeof *lpos);
+    size_t nl = lpos ? lit_sample_positions(in, n, lpos) : 0;
+    if (!probs || !nl) { free(probs); free(lpos); return; }
+    const size_t nc = sizeof lit_cands / sizeof lit_cands[0];
+    uint64_t base = lit_sample_cost(&lit_cands[0], in, lpos, nl, probs), best = base;
+    size_t bi = 0;
+    for (size_t i = 1; i < nc; i++) {
+        uint64_t c = lit_sample_cost(&lit_cands[i], in, lpos, nl, probs);
+        if (getenv("HZ_LITDBG")) fprintf(stderr, "cand %zu mode %d lc %d lp %d: %.4f\n", i, lit_cands[i].mode, lit_cands[i].lc, lit_cands[i].lp, (double)c / (double)base);
+        if (c < best) { best = c; bi = i; }
+    }
+    if (bi && (double)best < (double)base * LIT_MARGIN) {
+        p->lit_mode = lit_cands[bi].mode; p->lc = lit_cands[bi].lc; p->lp = lit_cands[bi].lp;
+    }
+    free(probs); free(lpos);
+}
+
 /* ---- optimum parser: forward DP over a window, LZMA style ---- */
 /* The nodes are kept as three parallel arrays so a run of them can be relaxed with vector ops:
  * oprice = cheapest cost to reach the node, oprev = node its last symbol starts from,
@@ -322,6 +409,9 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
     if (n == 0) return 0;
     if (n >= 0xFFFFFFF0u) return -1; /* match finder positions are 32-bit */
     price_init();
+    hz_params chosen = *p;
+    choose_litctx(&chosen, in, n);
+    p = &chosen;
     lz_ctx c;
     if (ctx_init(&c, p) < 0) return -1;
     /* parse from a huge-page copy of the input: the match finder reads it at random */
@@ -342,6 +432,7 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
     rc_enc_init(&e);
     rc_enc_put(&e, (uint8_t)(p->lc | (p->lp << 4))); /* model parameters travel in the stream */
     rc_enc_put(&e, (uint8_t)p->pb);
+    rc_enc_put(&e, (uint8_t)p->lit_mode);
     if (!mf || !pr || !oprice || !oprev || !oback || !ost || !orep || !stk_len || !stk_back) goto fail;
 
     const lz_model *model = c.m;
@@ -418,8 +509,7 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
             if (rbest > reach - cur) reach = cur + rbest;
             while (lenend < reach) oprice[++lenend] = PRICE_INF;
             {
-                unsigned prev = ap ? in[ap - 1] : 0;
-                const unsigned lctx = (((unsigned)ap & c.lmask) << c.lc) + (prev >> (8 - c.lc));
+                const unsigned lctx = lit_ctx(&c, ap, in);
                 uint32_t lp = base + pbit(model->is_match[st][pctx], 0)
                             + (st % 3 != K_LIT ? mlit_price(model, lctx, in[ap], in[ap - reps[0] - 1])
                                                : lit_price(model, lctx, in[ap]));
@@ -578,14 +668,14 @@ static int dec_fast(lz_ctx *c, rc_dec *dp, uint8_t *out, size_t *ppos, size_t ou
     rc_dec d = *dp;
     unsigned st = c->st;
     uint32_t rep0 = c->rep[0], rep1 = c->rep[1], rep2 = c->rep[2], rep3 = c->rep[3];
-    const unsigned lcshift = 8 - c->lc, lcbits = c->lc, lmask = c->lmask, pmask = c->pmask;
+    const litctx *lt = &c->lt;
+    const unsigned pmask = c->pmask;
     size_t pos = *ppos;
     int rc = 0;
     while (pos < out_n && (size_t)(d.end - d.p) >= HZ_FAST_MARGIN) {
         unsigned pctx = (unsigned)pos & pmask;
         if (!rcf_flag(&d, &m->is_match[st][pctx])) {
-            unsigned prev = pos ? out[pos - 1] : 0;
-            prob_t *lp = m->lit[(((unsigned)pos & lmask) << lcbits) + (prev >> lcshift)];
+            prob_t *lp = m->lit[litctx_get(lt, pos, pos ? out[pos - 1] : 0, pos > 1 ? out[pos - 2] : 0)];
             if (st % 3 != K_LIT) out[pos] = (uint8_t)rcf_matched_lit(&d, lp, out[pos - rep0 - 1]);
             else out[pos] = (uint8_t)rcf_tree_bl(&d, lp, 8);
             pos++;
@@ -632,23 +722,22 @@ static int dec_fast(lz_ctx *c, rc_dec *dp, uint8_t *out, size_t *ppos, size_t ou
 int lz_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n, const hz_params *p) {
     if (out_n == 0) return 0;
     (void)p;
-    if (in_n < 2) return -1;
+    if (in_n < 3) return -1;
     hz_params sp = hz_params_default();
-    sp.lc = in[0] & 15; sp.lp = in[0] >> 4; sp.pb = in[1];
+    sp.lc = in[0] & 15; sp.lp = in[0] >> 4; sp.pb = in[1]; sp.lit_mode = in[2];
     lz_ctx c;
     if (ctx_init(&c, &sp) < 0) return -1;
     lz_model *m = c.m;
     rc_dec d;
     int rc = -1;
-    if (rc_dec_init(&d, in + 2, in_n - 2) < 0) goto done;
+    if (rc_dec_init(&d, in + 3, in_n - 3) < 0) goto done;
 
     size_t pos = 0;
     if (dec_fast(&c, &d, out, &pos, out_n) < 0) goto done;
     while (pos < out_n) {
         unsigned pctx = (unsigned)pos & c.pmask;
         if (!rc_dec_bit(&d, &m->is_match[c.st][pctx])) {
-            unsigned prev = pos ? out[pos - 1] : 0;
-            prob_t *probs = m->lit[lit_ctx(&c, pos, prev)];
+            prob_t *probs = m->lit[lit_ctx(&c, pos, out)];
             if (c.st % 3 != K_LIT) out[pos] = (uint8_t)dec_matched_lit(&d, probs, out[pos - c.rep[0] - 1]);
             else out[pos] = (uint8_t)rc_dec_tree(&d, probs, 8);
             pos++;
