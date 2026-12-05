@@ -1,4 +1,4 @@
-/* mf.h: hash-chain match finder interface (encoder side only). */
+/* mf.h: binary-tree match finder interface (encoder side only). */
 #ifndef HZ_MF_H
 #define HZ_MF_H
 #include <stddef.h>
@@ -10,19 +10,25 @@
 #error "little-endian target required"
 #endif
 
-#define MF_MIN_LEN 4 /* shortest match mf_find returns (= bytes hashed) */
+#define MF_MIN_LEN 2 /* shortest match mf_find returns */
+#define MF_MAX_LEN 273 /* longest match the format codes */
+#define MF_MAX_MATCHES 288
+
+typedef struct { uint32_t len, dist; } mf_match; /* dist: 1 = previous byte */
 
 typedef struct mf mf;
 
 mf *mf_new(const uint8_t *buf, size_t n, const hz_params *p);
 void mf_free(mf *m);
 
-/* Insert every position in [next, to) into the chains without searching. */
+/* Insert every position in [next, to) into the trees without searching. */
 void mf_skip(mf *m, size_t to);
 
-/* Insert pos, return the longest match (>= MF_MIN_LEN, <= maxlen) among the
- * chain candidates, or 0. *dist_out is the distance (1 = previous byte). */
-uint32_t mf_find(mf *m, size_t pos, uint32_t maxlen, uint32_t *dist_out);
+/* Insert pos and list its matches: out[] holds strictly increasing lengths
+ * (>= MF_MIN_LEN, <= maxlen), each with the smallest distance found for it.
+ * Returns the number of entries. The search stops at the tree depth limit or
+ * once a match reaches the nice length (then it is extended up to maxlen). */
+uint32_t mf_find(mf *m, size_t pos, uint32_t maxlen, mf_match *out);
 
 /* Length of common prefix of a and b, up to maxlen. */
 static inline uint32_t mf_match_len(const uint8_t *a, const uint8_t *b, uint32_t maxlen) {

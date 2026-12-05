@@ -15,9 +15,8 @@
 typedef struct {
     int lc;          /* FORMAT: literal context = top lc bits of previous byte (0..8) */
     int pb;          /* FORMAT: low position bits in is-match / short-len context (0..4) */
-    int chain_depth; /* max hash-chain candidates examined per position */
-    int nice_len;    /* stop searching once a match this long is found */
-    int lazy_max;    /* skip lazy lookahead when current match is at least this long */
+    int chain_depth; /* max binary-tree nodes visited per position */
+    int nice_len;    /* stop searching, and stop optimising, at a match this long */
     int hash_bits;   /* log2 of hash head table size (upper bound; shrunk for small inputs) */
     int window_log;  /* log2 of max match distance window (<= 26 for 64 MiB) */
 } hz_params;
