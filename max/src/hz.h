@@ -6,7 +6,7 @@
 
 #define HZ_MAGIC0 'H'
 #define HZ_MAGIC1 'Z'
-#define HZ_VERSION 0
+#define HZ_VERSION 1
 #define HZ_HEADER_SIZE 11 /* "HZ" + version byte + u64 LE original size */
 
 /* Tunables. Fields marked FORMAT change the bitstream: the decoder uses the
@@ -14,6 +14,7 @@
  * The rest are encoder-only search settings. */
 typedef struct {
     int lc;          /* FORMAT: literal context = top lc bits of previous byte (0..8) */
+    int lp;          /* FORMAT: low position bits in the literal context (0..4, lc + lp <= 8) */
     int pb;          /* FORMAT: low position bits in is-match / short-len context (0..4) */
     int chain_depth; /* max binary-tree nodes visited per position */
     int nice_len;    /* stop searching, and stop optimising, at a match this long */
