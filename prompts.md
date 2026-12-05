@@ -65,6 +65,14 @@ The agent created this repo (`hillzip`), opened a terminal tab in it, and moved 
 **Me:**
 > Also it is a "How I use AI" project, so i want u to actually keep in the circle, ask me questions and maintain a prompts.md, they will literally feed my repo to their agent to test my abilities
 
+**Questions the agent asked me after that, and my answers:**
+
+| Question (agent) | Options offered | My answer |
+|---|---|---|
+| How should "best of both worlds" be proven? "Beats X" = smaller than X **and** at least as fast as X at both packing and unpacking. | Two tracks (max beats xz, fast beats brotli) / Fast track only / Max track only | **Two tracks** |
+| How do you want to steer the climb? | After every round / At milestones only / Approve each plan first | **Approve each plan first**: before each round the agent shows me the planned ideas and I edit or approve them |
+| Add Gemini 4 Neon as a proposer next to Claude? | Later, if time / Yes, add it now / No, Claude only | **No, Claude only** |
+
 ## 4. Decision log
 
 | # | Decision | Made by | Why |
@@ -77,6 +85,9 @@ The agent created this repo (`hillzip`), opened a terminal tab in it, and moved 
 | 6 | Started from a from-scratch seed (LZ77 + adaptive binary range coder), not a fork of an existing compressor | Agent | The climb should show the agent finding the gains, starting from a clean baseline. |
 | 7 | Count speed, not only size, and use no invented target: gate each candidate on the competitors' own measured speeds | Me ("best of both worlds", no fixed target), agent plus a reviewer model (the gating rule) | A size-only win can be dismissed in one question. "Beats X" will mean smaller **and** at least as fast as X at both compressing and decompressing. |
 | 8 | Harness fixes before any speed claim: microsecond CPU timer with repeats, baselines built from source with the same compiler and flags, a trusted copy of the scorer that candidates cannot edit | Agent, after the reviewer model found the flaws | The first harness had a 10 ms timer, floors that never reached the VM, and candidate-shipped scoring scripts. |
+| 9 | Two tracks. **max**: from the current seed; must beat xz -9e on size and both speeds. **fast**: a new fast-decode seed; must beat brotli -11 on size and both speeds. Stretch: xz's size at brotli's speed. | Me | Agent proposed; I picked the two-track option |
+| 10 | I approve each round's plan before it runs | Me | Keeps the direction of the search in my hands; the agents implement and measure |
+| 11 | Claude agents only, no Gemini 4 Neon proposer | Me | Simpler; the harness stays model-agnostic |
 
 ## 5. Agent-written briefs for sub-agents
 

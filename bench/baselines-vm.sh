@@ -1,30 +1,28 @@
 #!/bin/bash
-# Runs ON the bench VM. Measures standard compressors at max settings with the
-# same method as score-vm.sh (CLI, stdin/stdout, single thread, user+sys CPU).
-# usage: bash bench/baselines-vm.sh <corpus_dir> [jobs]  -> JSON lines on stdout
+# Runs ON the bench VM. Measures the competitors exactly like the trusted scorer
+# measures hz: same cputime wrapper, stdin/stdout, single thread, compress =
+# fastest of up to 3 runs, decompress = fastest of up to 5 runs.
+# usage: bash bench/baselines-vm.sh <corpus_dir> [jobs=4]  -> JSON lines on stdout
 set -uo pipefail
-CORPUS=$1; JOBS=${2:-1}
+CORPUS=$1; JOBS=${2:-4}; CT=/opt/hzbench/cputime; X=/opt/base/bin
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
-# name | compress cmd | decompress cmd
-cat >"$W/codecs" <<'EOF'
-gzip-9|gzip -9 -c|gzip -d -c
-brotli-11|brotli -q 11 -c|brotli -d -c
-brotli-11-w24|brotli -q 11 -w 24 -c|brotli -d -c
-zstd-19|zstd -19 -T1 -q -c|zstd -d -q -c
-zstd-22|zstd --ultra -22 -T1 -q -c|zstd -d -q -c
-xz-9e|xz -9e -T1 -c|xz -d -c
-EOF
-run() { # codec_line file
-  IFS='|' read -r name c d <<<"$1"; f=$2; o="$W/$name.$(basename "$f")"
-  ct=$( { /usr/bin/time -f "%U %S" bash -c "$c" <"$f" >"$o.z"; } 2>&1 >/dev/null | tail -1)
-  dt=$( { /usr/bin/time -f "%U %S" bash -c "$d" <"$o.z" >"$o.out"; } 2>&1 >/dev/null | tail -1)
-  ok=false; cmp -s "$f" "$o.out" && ok=true
+cat >"$W/codecs" <<EOC
+gzip-9|/usr/bin/gzip -9 -c|/usr/bin/gzip -d -c
+brotli-11|$X/brotli -q 11 -c|$X/brotli -d -c
+zstd-19|$X/zstd -19 --single-thread -q -c|$X/zstd -d -q -c
+zstd-22|$X/zstd --ultra -22 --single-thread -q -c|$X/zstd -d -q -c
+xz-9e|$X/xz -9e -T1 -c|$X/xz -d -T1 -c
+EOC
+run() { # "name|ccmd|dcmd<TAB>file"
+  IFS=$'\t' read -r l f <<<"$1"; IFS='|' read -r name cc dc <<<"$l"; o="$W/$name.$(basename "$f")"
+  read -r c _ ce < <($CT "$f" "$o.z" 3 0.5 3600 $cc)
+  read -r d _ de < <($CT "$o.z" "$o.out" 5 1.0 3600 $dc)
+  ok=false; [ "$ce" = 0 ] && [ "$de" = 0 ] && cmp -s "$f" "$o.out" && ok=true
   jq -cn --arg codec "$name" --arg n "$(basename "$f")" --argjson in "$(stat -c %s "$f")" \
-    --argjson out "$(stat -c %s "$o.z")" --argjson c "$(echo "$ct" | awk '{print $1+$2}')" \
-    --argjson d "$(echo "$dt" | awk '{print $1+$2}')" --argjson ok "$ok" \
+    --argjson out "$(stat -c %s "$o.z")" --argjson c "${c:--1}" --argjson d "${d:--1}" --argjson ok "$ok" \
     '{codec:$codec, file:$n, in:$in, out:$out, c_cpu:$c, d_cpu:$d, ok:$ok}'
   rm -f "$o.z" "$o.out"
 }
-export -f run; export W
+export -f run; export W CT
 while read -r line; do for f in "$CORPUS"/*; do printf '%s\t%s\n' "$line" "$f"; done; done <"$W/codecs" |
-  xargs -P "$JOBS" -d '\n' -I{} bash -c 'IFS=$'"'"'\t'"'"' read -r l f <<<"$1"; run "$l" "$f"' _ {}
+  xargs -P "$JOBS" -d '\n' -I{} bash -c 'run "$1"' _ {}

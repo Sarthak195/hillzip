@@ -1,11 +1,14 @@
 #!/bin/bash
-# Local entry point: score a hillzip source tree on the bench VM.
-# usage: bench/score [tree=.] [corpus=/data/climb]   -> JSON on stdout
-# Ships src/, Makefile and bench/ over ssh (host alias "hzb"), builds and
-# round-trips there, cleans up. Exit 0 = ran (check .ok in the JSON).
+# Score one track of a hillzip tree on the bench VM.
+# usage: bench/score <max|fast> [tree=.] [corpus=/data/climb]   -> JSON on stdout
+# Ships only <tree>/<track>/{src,Makefile}; the VM runs its own trusted scorer
+# (/opt/hzbench, installed from main by bench/install-vm.sh), so a candidate
+# cannot change how it is measured. Exit 0 = ran; read .ok / .err in the JSON.
 set -euo pipefail
-T=$(cd "${1:-.}" && pwd); CORPUS=${2:-/data/climb}
-TAG="$(basename "$T")-$$-$RANDOM"
-tar -C "$T" -cf - src Makefile bench | ssh -o ConnectTimeout=30 hzb \
+TRACK=${1:?usage: bench/score <max|fast> [tree] [corpus]}
+T=$(cd "${2:-.}" && pwd); CORPUS=${3:-/data/climb}
+[ -d "$T/$TRACK/src" ] || { echo "{\"ok\":false,\"err\":\"no $TRACK/src in $T\"}"; exit 1; }
+TAG="$TRACK-$(basename "$T")-$$-$RANDOM"
+tar -C "$T/$TRACK" -cf - src Makefile | ssh -o ConnectTimeout=30 hzb \
   "mkdir -p /work/$TAG && tar -xf - -C /work/$TAG && cd /work/$TAG && \
-   DFLOOR=\${DFLOOR:-50} bash bench/score-vm.sh $CORPUS 4; rc=\$?; cd / && rm -rf /work/$TAG; exit \$rc"
+   bash /opt/hzbench/score-vm.sh $TRACK $CORPUS 4; rc=\$?; cd / && rm -rf /work/$TAG; exit \$rc"
