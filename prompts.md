@@ -73,6 +73,23 @@ The agent created this repo (`hillzip`), opened a terminal tab in it, and moved 
 | How do you want to steer the climb? | After every round / At milestones only / Approve each plan first | **Approve each plan first**: before each round the agent shows me the planned ideas and I edit or approve them |
 | Add Gemini 4 Neon as a proposer next to Claude? | Later, if time / Yes, add it now / No, Claude only | **No, Claude only** |
 
+## 3b. Round plans I approved
+
+Before each round the agent proposes concrete jobs from the per-file gaps against the competitors. I keep, drop, add or reword jobs, and only then does it launch.
+
+**Round 1** (2026-12-05). The agent showed the seed versus xz file by file: 7.05 MB (14.6%) bigger overall, with the biggest gaps on webster, mozilla, x-ray and nci (42% bigger). It also warned that the seed clears xz's unpack-speed gate by only 1.4%. Jobs offered and my choices:
+
+| Job | Track | What it tries | My decision |
+|---|---|---|---|
+| M1 Optimal parsing | max | Price-based optimal parsing plus deeper match search | **Run** |
+| M2 Matched literals | max | LZMA-style literal coding using the byte at the last match distance, plus position bits | **Run** |
+| M3 Faster decoder | max | Same output bytes, faster unpacking, to buy headroom for model gains | **Run** |
+| F0 Fast-track seed | fast | New brotli/zstd-class design; must unpack at 1.3x brotli or more before the fast track climbs | **Run** |
+
+| Question (agent) | Options offered | My answer |
+|---|---|---|
+| Which model should write F0, the fast-track seed? | Opus (recommended by the agent) / Sonnet | **Sonnet** |
+
 ## 4. Decision log
 
 | # | Decision | Made by | Why |
@@ -88,6 +105,8 @@ The agent created this repo (`hillzip`), opened a terminal tab in it, and moved 
 | 9 | Two tracks. **max**: from the current seed; must beat xz -9e on size and both speeds. **fast**: a new fast-decode seed; must beat brotli -11 on size and both speeds. Stretch: xz's size at brotli's speed. | Me | Agent proposed; I picked the two-track option |
 | 10 | I approve each round's plan before it runs | Me | Keeps the direction of the search in my hands; the agents implement and measure |
 | 11 | Claude agents only, no Gemini 4 Neon proposer | Me | Simpler; the harness stays model-agnostic |
+| 12 | Gates from the from-source baselines (same timer as hz) plus a 3% noise margin: max must pack at 2.28 MB/s or faster and unpack at 100 MB/s or faster (xz 5.8.5 -9e: 2.21 / 97.1); fast must pack at 0.67 MB/s or faster and unpack at 376 MB/s or faster (brotli 1.2.1 -q11: 0.65 / 365) | Agent | Re-measuring with the microsecond timer showed the first 10 ms timer had overstated brotli's and zstd's unpack speed by 15-35% |
+| 13 | Round 1 runs all four proposed jobs; F0 uses Sonnet, not the Opus the agent recommended | Me | See section 3b |
 
 ## 5. Agent-written briefs for sub-agents
 
