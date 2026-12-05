@@ -196,15 +196,20 @@ static void put_rep(rc_enc *e, lz_ctx *c, size_t pos, int r, uint32_t len) {
 #define OPT_N 4096 /* parse window: nodes per optimum block */
 #define PRICE_INF 0x0FFFFFFFu
 
-static uint16_t g_price[RC_PROB_ONE + 1]; /* cost of an event with probability p / 4096 */
+#define PRICE_BITS 12
+#define PRICE_ONE (1u << PRICE_BITS)
+static uint16_t g_price[PRICE_ONE + 1]; /* cost of an event with probability p / 4096 */
 
 static void price_init(void) {
     if (g_price[1]) return;
-    for (unsigned p = 1; p <= RC_PROB_ONE; p++) g_price[p] = (uint16_t)(-log2((double)p / RC_PROB_ONE) * PRICE_UNIT + 0.5);
+    for (unsigned p = 1; p <= PRICE_ONE; p++) g_price[p] = (uint16_t)(-log2((double)p / PRICE_ONE) * PRICE_UNIT + 0.5);
     g_price[0] = g_price[1];
 }
 
-static inline uint32_t pbit(prob_t p, unsigned bit) { return g_price[bit ? RC_PROB_ONE - p : p]; }
+static inline uint32_t pbit(prob_t s, unsigned bit) {
+    uint32_t p = rc_p(s) >> (RC_PROB_BITS - PRICE_BITS);
+    return g_price[bit ? PRICE_ONE - p : p];
+}
 
 static uint32_t ptree(const prob_t *probs, int nbits, uint32_t sym) {
     uint32_t m = 1, c = 0;
@@ -505,12 +510,15 @@ HZ_AI uint32_t rcf_matched_lit(rc_dec *d, prob_t *probs, unsigned mb) {
 #pragma GCC unroll 8
     for (int i = 0; i < 8; i++) {
         mb <<= 1;
-        uint32_t mbit = mb & offs, p = probs[offs + mbit + m];
-        uint32_t bound = (range >> RC_PROB_BITS) * p;
+        uint32_t mbit = mb & offs, s = probs[offs + mbit + m];
+        uint32_t bound = (range >> RC_PROB_BITS) * rc_p(s);
         uint32_t bit = code >= bound, mask = 0u - bit;
         range = bound ^ ((bound ^ (range - bound)) & mask);
         code -= bound & mask;
-        probs[offs + mbit + m] = (prob_t)(p + (((RC_PROB_ONE - p) >> RC_SHIFT) & ~mask) - ((p >> RC_SHIFT) & mask));
+        {
+            uint32_t u0 = rc_up0(s), u1 = rc_up1(s);
+            probs[offs + mbit + m] = u0 ^ ((u0 ^ u1) & mask);
+        }
         m = (m << 1) | bit;
         offs &= mbit ^ ~mask;
         if (range < RC_TOP) { range <<= 8; code = (code << 8) | *d->p++; }

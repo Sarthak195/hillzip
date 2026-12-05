@@ -1,16 +1,43 @@
-/* rc.h: adaptive binary range coder (12-bit probs, shift-5 update, LZMA-style carry) and bit-tree helpers. */
+/* rc.h: adaptive binary range coder (two-rate probabilities, LZMA-style carry) and bit-tree helpers. */
 #ifndef HZ_RC_H
 #define HZ_RC_H
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 
-typedef uint16_t prob_t; /* P(bit==0) in 1/4096 units */
-#define RC_PROB_BITS 12
+/* A context holds two 16-bit estimates of P(bit==0), packed: a fast one (high half,
+ * adapts with shift RC_SHIFT_F) and a slow one (low half, shift RC_SHIFT_S). The
+ * coding probability is their mean, in 1/RC_PROB_ONE units. Neither half can reach
+ * 0 or 65535, so the mean stays strictly inside (0, 1). */
+typedef uint32_t prob_t;
+#define RC_PROB_BITS 15
 #define RC_PROB_ONE (1u << RC_PROB_BITS)
-#define RC_PROB_INIT (RC_PROB_ONE / 2)
-#define RC_SHIFT 5
+#define RC_PROB_INIT 0x80008000u
+#ifndef RC_SHIFT_F
+#define RC_SHIFT_F 4
+#endif
+#ifndef RC_SHIFT_S
+#define RC_SHIFT_S 7
+#endif
 #define RC_TOP (1u << 24)
+
+#define RC_MASK_F ((0xFFFFu >> RC_SHIFT_F) << 16)
+#define RC_MASK_S (0xFFFFu >> RC_SHIFT_S)
+/* coding probability of a zero bit */
+#ifndef RC_PMIN
+#define RC_PMIN 0
+#endif
+static inline uint32_t rc_p(uint32_t s) {
+    uint32_t p = ((s >> 16) + (s & 0xFFFFu)) >> (17 - RC_PROB_BITS);
+#if RC_PMIN > 0
+    p = p < RC_PMIN ? RC_PMIN : p;
+    p = p > RC_PROB_ONE - RC_PMIN ? RC_PROB_ONE - RC_PMIN : p;
+#endif
+    return p;
+}
+/* state after a zero bit / a one bit */
+static inline uint32_t rc_up0(uint32_t s) { uint32_t n = ~s; return s + ((n >> RC_SHIFT_F) & RC_MASK_F) + ((n >> RC_SHIFT_S) & RC_MASK_S); }
+static inline uint32_t rc_up1(uint32_t s) { return s - ((s >> RC_SHIFT_F) & RC_MASK_F) - ((s >> RC_SHIFT_S) & RC_MASK_S); }
 
 /* ---------------- encoder ---------------- */
 typedef struct {
@@ -50,9 +77,9 @@ static inline void rc_enc_shift_low(rc_enc *e) {
 }
 
 static inline void rc_enc_bit(rc_enc *e, prob_t *p, unsigned bit) {
-    uint32_t bound = (e->range >> RC_PROB_BITS) * *p;
-    if (!bit) { e->range = bound; *p = (prob_t)(*p + ((RC_PROB_ONE - *p) >> RC_SHIFT)); }
-    else { e->low += bound; e->range -= bound; *p = (prob_t)(*p - (*p >> RC_SHIFT)); }
+    uint32_t bound = (e->range >> RC_PROB_BITS) * rc_p(*p);
+    if (!bit) { e->range = bound; *p = rc_up0(*p); }
+    else { e->low += bound; e->range -= bound; *p = rc_up1(*p); }
     while (e->range < RC_TOP) { e->range <<= 8; rc_enc_shift_low(e); }
 }
 
@@ -114,10 +141,10 @@ static inline void rc_dec_norm(rc_dec *d) {
 }
 
 static inline unsigned rc_dec_bit(rc_dec *d, prob_t *p) {
-    uint32_t bound = (d->range >> RC_PROB_BITS) * *p;
+    uint32_t bound = (d->range >> RC_PROB_BITS) * rc_p(*p);
     unsigned bit;
-    if (d->code < bound) { d->range = bound; *p = (prob_t)(*p + ((RC_PROB_ONE - *p) >> RC_SHIFT)); bit = 0; }
-    else { d->code -= bound; d->range -= bound; *p = (prob_t)(*p - (*p >> RC_SHIFT)); bit = 1; }
+    if (d->code < bound) { d->range = bound; *p = rc_up0(*p); bit = 0; }
+    else { d->code -= bound; d->range -= bound; *p = rc_up1(*p); bit = 1; }
     rc_dec_norm(d);
     return bit;
 }
@@ -168,10 +195,10 @@ HZ_AI void rcf_norm(rc_dec *d) {
 
 HZ_AI unsigned rcf_flag(rc_dec *d, prob_t *pp) {
     uint32_t p = *pp;
-    uint32_t bound = (d->range >> RC_PROB_BITS) * p;
+    uint32_t bound = (d->range >> RC_PROB_BITS) * rc_p(p);
     unsigned bit;
-    if (d->code < bound) { d->range = bound; *pp = (prob_t)(p + ((RC_PROB_ONE - p) >> RC_SHIFT)); bit = 0; }
-    else { d->code -= bound; d->range -= bound; *pp = (prob_t)(p - (p >> RC_SHIFT)); bit = 1; }
+    if (d->code < bound) { d->range = bound; *pp = rc_up0(p); bit = 0; }
+    else { d->code -= bound; d->range -= bound; *pp = rc_up1(p); bit = 1; }
     rcf_norm(d);
     return bit;
 }
@@ -207,36 +234,38 @@ HZ_AI uint32_t rcf_tree(rc_dec *d, prob_t *probs, int nbits) {
 }
 
 #if defined(__aarch64__)
-/* One compare feeds the conditional selects for range, code, the probability
- * update, the next probability and the node index. */
+/* One compare feeds the conditional selects for range, code, the updated state,
+ * the next node's state and coding probability, and the node index. */
 #define HZ_TREE_CSEL                                  \
     "cmp %w[code], %w[bound]\n\t"                     \
     "csel %w[nr], %w[r1], %w[bound], hs\n\t"          \
     "csel %w[nc], %w[c1], %w[code], hs\n\t"           \
     "csel %w[pu], %w[pu1], %w[pu0], hs\n\t"           \
     "csel %w[pn], %w[hi], %w[lo], hs\n\t"             \
+    "csel %w[sn], %w[shi], %w[slo], hs\n\t"           \
     "cinc %w[mn], %w[m2], hs"
-#define HZ_TREE_OUT [nr] "=&r"(nr), [nc] "=&r"(nc), [pu] "=&r"(pu), [pn] "=&r"(pn), [mn] "=&r"(mn)
+#define HZ_TREE_OUT [nr] "=&r"(nr), [nc] "=&r"(nc), [pu] "=&r"(pu), [pn] "=&r"(pn), [sn] "=&r"(sn), [mn] "=&r"(mn)
 #define HZ_TREE_IN                                                                         \
     [code] "r"(code), [bound] "r"(bound), [r1] "r"(range - bound), [c1] "r"(code - bound), \
-    [pu1] "r"(p - (p >> RC_SHIFT)), [pu0] "r"(p + ((RC_PROB_ONE - p) >> RC_SHIFT)),        \
-    [hi] "r"(hi), [lo] "r"(lo), [m2] "r"(m << 1)
+    [pu1] "r"(rc_up1(s)), [pu0] "r"(rc_up0(s)),                                            \
+    [hi] "r"(hi), [lo] "r"(lo), [shi] "r"(shi), [slo] "r"(slo), [m2] "r"(m << 1)
 #endif
 
 /* Branch-free tree decode with the next probability fetched ahead: the two
- * children of node m are loaded as soon as m is known, so the per-bit
- * dependency chain is multiply, compare, select (no load). The last level
- * skips the fetch, which would read past the tree. Returns the tree symbol,
- * or the bit-reversed symbol when rev is set. */
+ * children of node m are loaded as soon as m is known (and their coding
+ * probabilities derived), so the per-bit dependency chain is multiply,
+ * compare, select (no load). The last level skips the fetch, which would
+ * read past the tree. Returns the tree symbol, or the bit-reversed symbol
+ * when rev is set. */
 HZ_AI uint32_t rcf_tree_bl_gen(rc_dec *d, prob_t *probs, const int nbits, const int rev) {
-    uint32_t m = 1, sym = 0, p = probs[1], range = d->range, code = d->code;
+    uint32_t m = 1, sym = 0, s = probs[1], p = rc_p(s), range = d->range, code = d->code;
 #pragma GCC unroll 8
     for (int i = 0; i < nbits; i++) {
-        uint32_t lo = 0, hi = 0;
-        if (i + 1 < nbits) { lo = probs[2 * m]; hi = probs[2 * m + 1]; }
+        uint32_t lo = 0, hi = 0, slo = 0, shi = 0;
+        if (i + 1 < nbits) { slo = probs[2 * m]; shi = probs[2 * m + 1]; lo = rc_p(slo); hi = rc_p(shi); }
         uint32_t bound = (range >> RC_PROB_BITS) * p;
 #if defined(__aarch64__)
-        uint32_t nr, nc, pu, pn, mn;
+        uint32_t nr, nc, pu, pn, sn, mn;
         if (rev) {
             uint32_t ns;
             __asm__(HZ_TREE_CSEL "\n\tcsel %w[ns], %w[so], %w[sym], hs"
@@ -247,14 +276,18 @@ HZ_AI uint32_t rcf_tree_bl_gen(rc_dec *d, prob_t *probs, const int nbits, const 
         } else {
             __asm__(HZ_TREE_CSEL : HZ_TREE_OUT : HZ_TREE_IN : "cc");
         }
-        range = nr; code = nc; probs[m] = (prob_t)pu; p = pn; m = mn;
+        range = nr; code = nc; probs[m] = pu; p = pn; s = sn; m = mn;
 #else
         uint32_t bit = code >= bound;
         uint32_t mask = 0u - bit;
         range = bound ^ ((bound ^ (range - bound)) & mask);
         code -= bound & mask;
-        probs[m] = (prob_t)(p + (((RC_PROB_ONE - p) >> RC_SHIFT) & ~mask) - ((p >> RC_SHIFT) & mask));
+        {
+            uint32_t u0 = rc_up0(s), u1 = rc_up1(s);
+            probs[m] = u0 ^ ((u0 ^ u1) & mask);
+        }
         p = lo ^ ((lo ^ hi) & mask);
+        s = slo ^ ((slo ^ shi) & mask);
         m = (m << 1) | bit;
         sym |= bit << i;
 #endif
