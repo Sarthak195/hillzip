@@ -107,6 +107,7 @@ Before each round the agent proposes concrete jobs from the per-file gaps agains
 | 11 | Claude agents only, no Gemini 4 Neon proposer | Me | Simpler; the harness stays model-agnostic |
 | 12 | Gates from the from-source baselines (same timer as hz) plus a 3% noise margin: max must pack at 2.28 MB/s or faster and unpack at 100 MB/s or faster (xz 5.8.5 -9e: 2.21 / 97.1); fast must pack at 0.67 MB/s or faster and unpack at 376 MB/s or faster (brotli 1.2.1 -q11: 0.65 / 365) | Agent | Re-measuring with the microsecond timer showed the first 10 ms timer had overstated brotli's and zstd's unpack speed by 15-35% |
 | 13 | Round 1 runs all four proposed jobs; F0 uses Sonnet, not the Opus the agent recommended | Me | See section 3b |
+| 14 | Round 1, max track, integrated by the agent: M1 (optimal parser) + M3 (fast decoder) + M2 (matched literals), then one extra idea of the integrator's own, a one-byte short rep, found by comparing x-ray against xz (xz was 5% smaller on it with the same model). Result 48,280,261 bytes (xz -9e: 48,456,004), 2.59 MB/s pack, 117.5 MB/s unpack: first max build to beat xz on all three. Details in `climb/max.jsonl` | Agent (integrator sub-agent; it could not ask me, it ran inside the workflow) | Each idea was re-scored by `bench/score` before it counted; the merge was scored four times (M1+M3, +M2, +short rep). I have not yet been asked about the short rep or the format change (HZ_VERSION 1, 2-byte parameter prefix); see the open questions in prompts/agents/r1-M3-faster-decoder.md |
 
 ## 5. Agent-written briefs for sub-agents
 
@@ -116,3 +117,4 @@ The exact prompts the main agent gave its sub-agents, in full, are in [`prompts/
 |---|---|---|
 | [01-research.md](prompts/agents/01-research.md): state of the art, corpora, baselines | Sonnet | Report with sources: zstd vs OpenZL, Silesia/enwik numbers, prior LLM-evolved compressors |
 | [02-seed.md](prompts/agents/02-seed.md): write the from-scratch seed compressor hz v0 | Sonnet | 55,508,642 bytes on Silesia (ratio 3.82), 3.66 MB/s compress, 107 MB/s decompress. Round-trip and malformed-input checks passed; the main agent re-ran the score itself. |
+| [r1-M3-faster-decoder.md](prompts/agents/r1-M3-faster-decoder.md): faster max decoder, same bytes | Sonnet | d 101.4 to 130.7 MB/s, stream unchanged. Three open questions for me are at the end of the file (inline asm vs pure C, the fast-path bounds argument, how to spend the headroom). Headroom is now spent: matched literals and short rep cost about 10% of it |
