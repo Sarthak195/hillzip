@@ -5,7 +5,6 @@
  * context costs no extra lookup on the dependency chain. */
 #include <math.h>
 #include <stdio.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include "hf.h"
 
@@ -75,10 +74,15 @@ static int read_tables(const uint8_t **pp, const uint8_t *end, int K, hl_t *tab,
     return 0;
 }
 
-int lits_ctx_init(lctx_t *lc, const uint8_t **pp, const uint8_t *end, uint32_t n) {
+int lits_ctx_init(lctx_t *lc, const uint8_t **pp, const uint8_t *end, uint32_t n, int reuse) {
     const uint8_t *p = *pp;
     uint8_t cmap[LC_NCTX], cm[256], nexto[256];
-    if (n == 0 || p >= end) return -1;
+    if (n == 0) return -1;
+    if (reuse) {
+        if (!lc->valid) return -1;
+        goto stream;
+    }
+    if (p >= end) return -1;
     int cmode = *p & 15, K = (*p >> 4) + 1;
     p++;
     if (K < 2 || cmode >= LC_NMODES) return -1;
@@ -98,6 +102,8 @@ int lits_ctx_init(lctx_t *lc, const uint8_t **pp, const uint8_t *end, uint32_t n
     if (read_tables(&p, end, K, lc->tab, &T, nexto)) return -1;
     for (int s = 0; s < 256; s++) lc->cmapoff[s] = (uint16_t)((unsigned)cmap[(cmode & 4 ? LC_BASE : 0) + cm[s]] << T);
     lc->mask = (1u << T) - 1;
+    lc->valid = 1;
+stream:;
     uint32_t sz;
     if (get_varint(&p, end, &sz) || sz > (size_t)(end - p)) return -1;
     br_init(&lc->b, p, sz);
@@ -164,12 +170,7 @@ static inline int bw_flush(bw_t *w) {
     return 0;
 }
 
-typedef struct {
-    int mode, K;                       /* mode < 0: single table, no context */
-    uint8_t cmap[LC_NCTX];
-    uint8_t lens[LC_MAXK][HF_LIT_ALPHA];
-    uint64_t cost;                     /* estimated bytes */
-} lplan;
+typedef lc_plan_t lplan; /* mode < 0: single table, no context */
 
 static double *nlogn;
 static int lc_init(void) {
@@ -298,7 +299,7 @@ static int encode_one(buf_t *out, const uint8_t *lit, uint32_t n, const lplan *p
 }
 
 /* K >= 2 section: one stream, tables picked by the previous output byte pv[i]. */
-static int encode_ctx(buf_t *out, const uint8_t *lit, const uint8_t *pv, const uint8_t *pf, uint32_t n, const lplan *pl, unsigned *mode) {
+static int encode_ctx(buf_t *out, const uint8_t *lit, const uint8_t *pv, const uint8_t *pf, uint32_t n, const lplan *pl, int reuse, unsigned *mode) {
     uint16_t codes[LC_MAXK][HF_LIT_ALPHA];
     uint8_t wl[LC_MAXK][HF_LIT_ALPHA], cm[256];
     for (int k = 0; k < pl->K; k++) {
@@ -310,22 +311,22 @@ static int encode_ctx(buf_t *out, const uint8_t *lit, const uint8_t *pv, const u
     lc_map(pl->mode, cm);
     buf_t t = { 0, 0, 0 }, str = { 0, 0, 0 };
     int bpe = lc_bpe(pl->K);
-    int rc = buf_byte(&t, (unsigned)pl->mode | (unsigned)(pl->K - 1) << 4);
+    int rc = 0;
+    if (!reuse) rc = buf_byte(&t, (unsigned)pl->mode | (unsigned)(pl->K - 1) << 4);
     uint64_t acc = 0; int have = 0;
-    for (int i = 0; i < lc_nctx(pl->mode) && !rc; i++) {
+    for (int i = 0; i < lc_nctx(pl->mode) && !rc && !reuse; i++) {
         acc |= (uint64_t)pl->cmap[i] << have; have += bpe;
         while (have >= 8 && !rc) { rc = buf_byte(&t, (unsigned)(acc & 255)); acc >>= 8; have -= 8; }
     }
-    for (int k = 0; k < pl->K && !rc; k++) rc = huff_write_lens(&t, pl->lens[k], HF_LIT_ALPHA);
+    for (int k = 0; k < pl->K && !rc && !reuse; k++) rc = huff_write_lens(&t, pl->lens[k], HF_LIT_ALPHA);
     bw_t w = { 0, 0, &str };
     for (uint32_t i = 0; i < n && !rc; i++) {
         unsigned c = pl->cmap[cm[pv[i]] + (pf[i] && pl->mode & 4 ? LC_BASE : 0)], s = lit[i];
         rc = bw_put(&w, codes[c][s], wl[c][s]);
     }
     if (!rc) rc = bw_flush(&w);
-    if (getenv("F2DBG")) fprintf(stderr, "CTX n=%u mode=%d K=%d hdr=%zu str=%zu est=%llu%c", n, pl->mode, pl->K, t.n, str.n, (unsigned long long)pl->cost, 10);
     if (!rc && t.n + str.n + 5 < n) {
-        *mode = LM_CTX;
+        *mode = LM_CTX | (reuse ? 8u : 0u);
         rc = buf_put(out, t.p, t.n);
         if (!rc) rc = buf_varint(out, (uint32_t)str.n);
         if (!rc) rc = buf_put(out, str.p, str.n);
@@ -334,7 +335,7 @@ static int encode_ctx(buf_t *out, const uint8_t *lit, const uint8_t *pv, const u
     return rc ? -1 : 0;
 }
 
-int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode, const uint8_t *blk, size_t bpos, const hf_seq *seqs, uint32_t nseq) {
+int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode, const uint8_t *blk, size_t bpos, const hf_seq *seqs, uint32_t nseq, lc_plan_t *last) {
     *mode = LM_RAW;
     if (n == 0) return 0;
     uint32_t freq[HF_LIT_ALPHA] = { 0 };
@@ -367,10 +368,23 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode, cons
         }
         if (plan_search(lit, pv, pf, n, &pl)) { free(pv); return -1; }
     }
-    int rc = 0;
-    if (pl.cost >= n) rc = 0;
-    else if (pl.mode >= 0) rc = encode_ctx(out, lit, pv, pf, n, &pl, mode);
-    else rc = encode_one(out, lit, n, &pl, mode);
+    int rc = 0, reuse = 0;
+    if (pv && last->K >= 2) { /* can the previous block's tables code this one, and is that cheaper than a new header? */
+        uint8_t cm[256];
+        uint64_t bits = 0;
+        lc_map(last->mode, cm);
+        for (uint32_t i = 0; i < n && bits != UINT64_MAX; i++) {
+            unsigned c = last->cmap[cm[pv[i]] + (pf[i] && last->mode & 4 ? LC_BASE : 0)], s = lit[i];
+            if (!last->lens[c][s]) bits = UINT64_MAX;
+            else bits += last->lens[c][s];
+        }
+        if (bits != UINT64_MAX && bits / 8 + 6 <= pl.cost) { pl = *last; reuse = 1; }
+    }
+    if (pl.cost >= n && !reuse) rc = 0;
+    else if (pl.mode >= 0) {
+        rc = encode_ctx(out, lit, pv, pf, n, &pl, reuse, mode);
+        if (!rc && (*mode & 3) == LM_CTX && !reuse) *last = pl;
+    } else rc = encode_one(out, lit, n, &pl, mode);
     free(pv);
     if (rc) return -1;
     if (*mode != LM_RAW) return 0;

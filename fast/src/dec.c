@@ -104,14 +104,16 @@ int hf_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n) {
     uint8_t *litbuf = (uint8_t *)malloc(HF_BLOCK + HF_SLACK);
     s.lc = (lctx_t *)malloc(sizeof(lctx_t));
     if (!litbuf || !s.lc) { free(litbuf); free(s.lc); return -1; }
+    s.lc->valid = 0;
     while (s.op < s.oend) {
         if (ip >= iend) goto done;
         unsigned hb = *ip++;
         uint32_t nlits, nseq;
-        if (hb & ~7u) goto done;
+        if (hb & ~15u) goto done;
+        if ((hb & 8) && (hb & 3) != LM_CTX) goto done;
         if (get_varint(&ip, iend, &nlits) || nlits > HF_BLOCK) goto done;
         const int cx = (hb & 3) == LM_CTX;
-        if (cx) { if (lits_ctx_init(s.lc, &ip, iend, nlits)) goto done; s.lleft = nlits; }
+        if (cx) { if (lits_ctx_init(s.lc, &ip, iend, nlits, (hb >> 3) & 1)) goto done; s.lleft = nlits; }
         else { if (lits_decode(&ip, iend, hb & 3, nlits, litbuf, &s.lp)) goto done; s.lend = s.lp + nlits; }
         if (get_varint(&ip, iend, &nseq) || nseq > HF_BLOCK) goto done;
         if (nseq && (cx ? seqs_run_ctx : seqs_run_lit)(&s, &ip, iend, (hb >> 2) & 1, nseq)) goto done;

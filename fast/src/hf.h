@@ -13,6 +13,7 @@
 
 /* Literals modes: 0 raw, 1 one Huffman table (4 interleaved streams), 2 one repeated byte, 3 context tables
  * (2..8 Huffman tables picked by the previous output byte, one bitstream, decoded inside the sequence loop).
+ * Header bit 3 with mode 3: reuse the tables of the previous mode 3 block (only the stream is stored).
  * Stream: "HF", version byte, u64 LE original size, then blocks until the output is full.
  * Block: header byte (bits 0-1 literals mode, bit 2 sequences mode), varint nlits, literals payload,
  *        varint nseq, sequences payload (absent when nseq == 0). Literals left after the last
@@ -146,11 +147,19 @@ int lits_decode(const uint8_t **pp, const uint8_t *end, unsigned mode, uint32_t 
 #define LC_MAXK 8
 typedef struct {
     br_t b;
+    int valid;             /* tables below are loaded (a later block may reuse them) */
     uint32_t mask;
     uint16_t cmapoff[256]; /* previous output byte -> offset of its table */
     hl_t tab[LC_MAXK << HF_LIT_MAXLEN];
 } lctx_t;
-int lits_ctx_init(lctx_t *lc, const uint8_t **pp, const uint8_t *end, uint32_t n);
+int lits_ctx_init(lctx_t *lc, const uint8_t **pp, const uint8_t *end, uint32_t n, int reuse);
+/* Encoder side plan: context function, table count (K == 0: none yet), cluster of each context, code lengths. */
+typedef struct {
+    int mode, K;
+    uint8_t cmap[LC_NCTX];
+    uint8_t lens[LC_MAXK][HF_LIT_ALPHA];
+    uint64_t cost;
+} lc_plan_t;
 /* Decode ll literals to op (prev = op[-1] unless op == obase). The caller bounds ll by the literal count. */
 static inline __attribute__((always_inline)) void lc_run(lctx_t *lc, uint8_t *op, const uint8_t *obase, uint32_t ll) {
     const hl_t *tab = lc->tab;
@@ -173,7 +182,7 @@ static inline __attribute__((always_inline)) void lc_run(lctx_t *lc, uint8_t *op
 typedef struct { uint32_t ll, ml, ofv; } hf_seq; /* ml is length - HF_MINMATCH */
 int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode);
 /* blk = the block's input bytes, bpos = its offset in the whole input (the byte before it is the first context). */
-int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode, const uint8_t *blk, size_t bpos, const hf_seq *seqs, uint32_t nseq);
+int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode, const uint8_t *blk, size_t bpos, const hf_seq *seqs, uint32_t nseq, lc_plan_t *last);
 
 /* ---- parse.c / dec.c ---- */
 int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, size_t *out_n);
