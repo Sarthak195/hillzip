@@ -1,0 +1,11 @@
+#!/bin/bash
+# Local entry point: score a hillzip source tree on the bench VM.
+# usage: bench/score [tree=.] [corpus=/data/climb]   -> JSON on stdout
+# Ships src/, Makefile and bench/ over ssh (host alias "hzb"), builds and
+# round-trips there, cleans up. Exit 0 = ran (check .ok in the JSON).
+set -euo pipefail
+T=$(cd "${1:-.}" && pwd); CORPUS=${2:-/data/climb}
+TAG="$(basename "$T")-$$-$RANDOM"
+tar -C "$T" -cf - src Makefile bench | ssh -o ConnectTimeout=30 hzb \
+  "mkdir -p /work/$TAG && tar -xf - -C /work/$TAG && cd /work/$TAG && \
+   DFLOOR=\${DFLOOR:-50} bash bench/score-vm.sh $CORPUS 4; rc=\$?; cd / && rm -rf /work/$TAG; exit \$rc"
