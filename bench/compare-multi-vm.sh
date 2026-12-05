@@ -1,0 +1,35 @@
+#!/bin/bash
+# Runs ON the bench VM while it is otherwise idle. Serial head-to-head of several codecs,
+# interleaved file by file: compress 3 runs and decompress 5 runs each, fastest kept, same
+# cputime wrapper (user+sys CPU time of the whole process, stdin to stdout) for every codec.
+# usage: bash compare-multi-vm.sh <corpus_dir> <codec>...
+#   codec: hz-<name>=<track_tree_with_Makefile> | xz-9e | brotli-11 | zstd-19 | paca-<1..9>
+#   paca-N needs PACA=<path to a built paca CLI> in the environment.
+set -uo pipefail
+CORPUS=$1; shift; CT=/opt/hzbench/cputime; X=/opt/base/bin
+W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
+declare -A C D; ORDER=()
+for spec in "$@"; do
+  case $spec in
+    hz-*=*) who=${spec%%=*}; tree=${spec#*=}
+            (cd "$tree" && make -s clean >/dev/null && make -s) >&2 || exit 1
+            cp "$tree/build/hz" "$W/$who"; C[$who]="$W/$who c"; D[$who]="$W/$who d" ;;
+    xz-9e)      who=$spec; C[$who]="$X/xz -9e -T1 -c";   D[$who]="$X/xz -d -T1 -c" ;;
+    brotli-11)  who=$spec; C[$who]="$X/brotli -q 11 -c"; D[$who]="$X/brotli -d -c" ;;
+    zstd-19)    who=$spec; C[$who]="$X/zstd -19 -q -c";  D[$who]="$X/zstd -d -q -c" ;;
+    paca-[1-9]) who=$spec; cp "${PACA:?set PACA to the paca binary}" "$W/paca"
+                C[$who]="$W/paca -${spec#paca-} c"; D[$who]="$W/paca d" ;;
+    *) echo "unknown codec $spec" >&2; exit 2 ;;
+  esac
+  ORDER+=("$who")
+done
+for f in $(ls -1S "$CORPUS"/*); do
+  for who in "${ORDER[@]}"; do
+    read -r ct _ ce < <($CT "$f" "$W/z" 3 1e9 3600 ${C[$who]})
+    read -r dt _ de < <($CT "$W/z" "$W/o" 5 1e9 3600 ${D[$who]})
+    ok=false; [ "$ce" = 0 ] && [ "$de" = 0 ] && cmp -s "$f" "$W/o" && ok=true
+    jq -cn --arg who "$who" --arg n "$(basename "$f")" --argjson in "$(stat -c %s "$f")" \
+      --argjson out "$(stat -c %s "$W/z")" --argjson c "${ct:--1}" --argjson d "${dt:--1}" --argjson ok "$ok" \
+      '{who:$who, file:$n, in:$in, out:$out, c_cpu:$c, d_cpu:$d, ok:$ok}'
+  done
+done
