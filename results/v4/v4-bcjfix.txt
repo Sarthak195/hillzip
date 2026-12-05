@@ -1,0 +1,24 @@
+== the whole patch:
+diff --git a/codec/paca_transforms.c b/codec/paca_transforms.c
+index bc4d063..2184710 100644
+--- a/codec/paca_transforms.c
++++ b/codec/paca_transforms.c
+@@ -721,7 +721,7 @@ static void x86_bcj_lzma_exact(uint8_t *data, size_t size, uint32_t ip, int enco
+             mask = (mask << (d - 1u)) & 7u;
+             if (mask != 0u) {
+                 uint8_t b = data[pos + 4u - kMaskToBitNum[mask]];
+-                if (!kMaskToAllowed[mask] || (b != 0x00u && b != 0xFFu)) {
++                if (!kMaskToAllowed[mask] || (b == 0x00u || b == 0xFFu)) {
+                     prev_pos = pos;
+                     mask = (mask << 1) | 1u;
+                     pos++;
+patched build: ok
+paca-orig -9 first50M: c_rc=0 d_rc=0 packed=13300808 differing_bytes=100 first_diff=349380 c_sec=21.4
+paca-fixed -9 first50M: c_rc=0 d_rc=0 packed=13269828 differing_bytes=0 first_diff= c_sec=21.0
+paca-orig -8 first50M: c_rc=0 d_rc=0 packed=12118088 differing_bytes=91 first_diff=1101388 c_sec=23.7
+paca-fixed -8 first50M: c_rc=0 d_rc=0 packed=12087086 differing_bytes=0 first_diff= c_sec=23.5
+paca-orig -6 first50M: c_rc=0 d_rc=0 packed=12985760 differing_bytes=90 first_diff=1101388 c_sec=2.7
+paca-fixed -6 first50M: c_rc=0 d_rc=0 packed=12954590 differing_bytes=0 first_diff= c_sec=2.7
+paca-fixed -9 at100M: c_rc=0 d_rc=0 packed=14753309 differing_bytes=0 first_diff= c_sec=25.8
+paca-fixed -8 at100M: c_rc=0 d_rc=0 packed=14990303 differing_bytes=0 first_diff= c_sec=24.3
+paca-fixed -6 at100M: c_rc=0 d_rc=0 packed=17570988 differing_bytes=0 first_diff= c_sec=3.2

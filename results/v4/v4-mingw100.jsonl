@@ -1,0 +1,9 @@
+{"who":"hz-max","file":"mingw-w64-gcc-tar-at100M","in":50000000,"out":12443969,"c_cpu":17.038494,"d_cpu":0.531351,"ok":true}
+{"who":"hz-fast","file":"mingw-w64-gcc-tar-at100M","in":50000000,"out":13709203,"c_cpu":21.161504,"d_cpu":0.128787,"ok":true}
+{"who":"pv4-1","file":"mingw-w64-gcc-tar-at100M","in":50000000,"out":27043079,"c_cpu":0.112157,"d_cpu":0.046123,"ok":true}
+{"who":"pv4-6","file":"mingw-w64-gcc-tar-at100M","in":50000000,"out":0,"c_cpu":303.313259,"d_cpu":0.002955,"ok":false}
+{"who":"pv4-8","file":"mingw-w64-gcc-tar-at100M","in":50000000,"out":0,"c_cpu":305.434197,"d_cpu":0.000980,"ok":false}
+{"who":"pv4-9","file":"mingw-w64-gcc-tar-at100M","in":50000000,"out":0,"c_cpu":305.416161,"d_cpu":0.000949,"ok":false}
+{"who":"pv4-10","file":"mingw-w64-gcc-tar-at100M","in":50000000,"out":12714531,"c_cpu":39.225802,"d_cpu":0.581853,"ok":true}
+{"who":"xz-9e","file":"mingw-w64-gcc-tar-at100M","in":50000000,"out":13258184,"c_cpu":17.608613,"d_cpu":0.602118,"ok":true}
+{"who":"brotli-11","file":"mingw-w64-gcc-tar-at100M","in":50000000,"out":13640483,"c_cpu":96.228686,"d_cpu":0.172802,"ok":true}

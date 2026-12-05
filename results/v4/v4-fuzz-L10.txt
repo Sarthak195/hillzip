@@ -1,0 +1,154 @@
+seed sm: first 1 MiB of /home/hzext/v4fuzz/seed-mingw
+ASan positive control: heap overflow caught (exit 99)
+WARN: UBSan build does not round-trip s2 -10
+WARN: UBSan build does not round-trip s4 -10
+WARN: UBSan build does not round-trip s9 -10
+crcfix reproduces the CRCs of 10 of 10 valid streams
+undefined behaviour on VALID streams (count, site):
+      6 codec/paca_fast_lz.c:99:8: runtime error: member access within misaligned address NxN for type 'pf_seq_tans_cache_t', which requires N byte alignment
+      6 codec/paca_fast_lz.c:99:8: runtime error: member access within misaligned address NxN for type 'pf_reuse_t', which requires N byte alignment
+      6 codec/paca_fast_lz.c:99:15: runtime error: store to misaligned address NxN for type 'bool', which requires N byte alignment
+      6 codec/paca_fast_lz.c:98:8: runtime error: member access within misaligned address NxN for type 'pf_seq_tans_cache_t', which requires N byte alignment
+      6 codec/paca_fast_lz.c:98:8: runtime error: member access within misaligned address NxN for type 'pf_reuse_t', which requires N byte alignment
+      6 codec/paca_fast_lz.c:98:15: runtime error: store to misaligned address NxN for type 'bool', which requires N byte alignment
+      6 codec/paca_fast_lz.c:97:8: runtime error: member access within misaligned address NxN for type 'pf_reuse_t', which requires N byte alignment
+      6 codec/paca_fast_lz.c:97:8: runtime error: member access within misaligned address NxN for type 'paca_tans_o1_cache_t', which requires N byte alignment
+      6 codec/paca_fast_lz.c:97:15: runtime error: store to misaligned address NxN for type 'bool', which requires N byte alignment
+      6 codec/paca_fast_lz.c:96:8: runtime error: member access within misaligned address NxN for type 'pf_reuse_t', which requires N byte alignment
+      6 codec/paca_fast_lz.c:96:8: runtime error: member access within misaligned address NxN for type 'paca_tans_o0_cache_t', which requires N byte alignment
+      6 codec/paca_fast_lz.c:96:15: runtime error: store to misaligned address NxN for type 'bool', which requires N byte alignment
+      6 codec/paca_fast_lz.c:101:8: runtime error: member access within misaligned address NxN for type 'pf_reuse_t', which requires N byte alignment
+      6 codec/paca_fast_lz.c:101:8: runtime error: member access within misaligned address NxN for type 'paca_img2d_reuse_t', which requires N byte alignment
+      6 codec/paca_fast_lz.c:101:21: runtime error: store to misaligned address NxN for type 'bool', which requires N byte alignment
+      6 codec/paca_fast_lz.c:101:14: runtime error: member access within misaligned address NxN for type 'paca_tans_o1_cache_t', which requires N byte alignment
+      6 codec/paca_fast_lz.c:100:8: runtime error: member access within misaligned address NxN for type 'pf_seq_tans_cache_t', which requires N byte alignment
+      6 codec/paca_fast_lz.c:100:8: runtime error: member access within misaligned address NxN for type 'pf_reuse_t', which requires N byte alignment
+      6 codec/paca_fast_lz.c:100:15: runtime error: store to misaligned address NxN for type 'bool', which requires N byte alignment
+      6 codec/paca_codec.c:225:8: runtime error: member access within misaligned address NxN for type 'paca_lz_reuse_t', which requires N byte alignment
+      6 codec/paca_codec.c:225:8: runtime error: member access within misaligned address NxN for type 'paca_img2d_reuse_t', which requires N byte alignment
+      6 codec/paca_codec.c:225:21: runtime error: store to misaligned address NxN for type 'bool', which requires N byte alignment
+      6 codec/paca_codec.c:225:14: runtime error: member access within misaligned address NxN for type 'paca_tans_o1_cache_t', which requires N byte alignment
+      6 codec/paca_codec.c:224:8: runtime error: member access within misaligned address NxN for type 'paca_tans_o15_cache_t', which requires N byte alignment
+      6 codec/paca_codec.c:224:8: runtime error: member access within misaligned address NxN for type 'paca_lz_reuse_t', which requires N byte alignment
+      6 codec/paca_codec.c:224:16: runtime error: store to misaligned address NxN for type 'bool', which requires N byte alignment
+      6 codec/paca_codec.c:223:8: runtime error: member access within misaligned address NxN for type 'paca_tans_o1_cache_t', which requires N byte alignment
+      6 codec/paca_codec.c:223:8: runtime error: member access within misaligned address NxN for type 'paca_lz_reuse_t', which requires N byte alignment
+      6 codec/paca_codec.c:223:15: runtime error: store to misaligned address NxN for type 'bool', which requires N byte alignment
+      6 codec/paca_codec.c:222:8: runtime error: member access within misaligned address NxN for type 'paca_tans_gram_cache_t', which requires N byte alignment
+      6 codec/paca_codec.c:222:8: runtime error: member access within misaligned address NxN for type 'paca_lz_reuse_t', which requires N byte alignment
+      6 codec/paca_codec.c:222:19: runtime error: store to misaligned address NxN for type 'bool', which requires N byte alignment
+      6 codec/paca_codec.c:221:52: runtime error: store to misaligned address NxN for type 'bool', which requires N byte alignment
+      6 codec/paca_codec.c:221:36: runtime error: member access within misaligned address NxN for type 'paca_lz_reuse_t', which requires N byte alignment
+      6 codec/paca_codec.c:221:33: runtime error: member access within misaligned address NxN for type 'paca_tans_o1_cache_t', which requires N byte alignment
+      6 codec/paca_codec.c:220:52: runtime error: store to misaligned address NxN for type 'bool', which requires N byte alignment
+      6 codec/paca_codec.c:220:36: runtime error: member access within misaligned address NxN for type 'paca_lz_reuse_t', which requires N byte alignment
+      6 codec/paca_codec.c:220:33: runtime error: member access within misaligned address NxN for type 'paca_tans_o0_cache_t', which requires N byte alignment
+      6 codec/paca_codec.c:219:8: runtime error: member access within misaligned address NxN for type 'paca_tans_o0_cache_t', which requires N byte alignment
+      6 codec/paca_codec.c:219:8: runtime error: member access within misaligned address NxN for type 'paca_lz_reuse_t', which requires N byte alignment
+      6 codec/paca_codec.c:219:16: runtime error: store to misaligned address NxN for type 'bool', which requires N byte alignment
+      6 codec/paca_codec.c:218:8: runtime error: member access within misaligned address NxN for type 'paca_tans_o0_cache_t', which requires N byte alignment
+      6 codec/paca_codec.c:218:8: runtime error: member access within misaligned address NxN for type 'paca_lz_reuse_t', which requires N byte alignment
+      6 codec/paca_codec.c:218:15: runtime error: store to misaligned address NxN for type 'bool', which requires N byte alignment
+      6 codec/paca_codec.c:217:8: runtime error: member access within misaligned address NxN for type 'paca_tans_o0_cache_t', which requires N byte alignment
+      6 codec/paca_codec.c:217:8: runtime error: member access within misaligned address NxN for type 'paca_lz_reuse_t', which requires N byte alignment
+      6 codec/paca_codec.c:217:15: runtime error: store to misaligned address NxN for type 'bool', which requires N byte alignment
+      6 codec/paca_codec.c:216:43: runtime error: store to misaligned address NxN for type 'bool', which requires N byte alignment
+      6 codec/paca_codec.c:216:36: runtime error: member access within misaligned address NxN for type 'paca_lz_reuse_t', which requires N byte alignment
+      6 codec/paca_codec.c:216:33: runtime error: member access within misaligned address NxN for type 'paca_tans_o0_cache_t', which requires N byte alignment
+      6 codec/paca_codec.c:215:42: runtime error: store to misaligned address NxN for type 'bool', which requires N byte alignment
+      6 codec/paca_codec.c:215:36: runtime error: member access within misaligned address NxN for type 'paca_lz_reuse_t', which requires N byte alignment
+      6 codec/paca_codec.c:215:33: runtime error: member access within misaligned address NxN for type 'paca_tans_o0_cache_t', which requires N byte alignment
+      6 codec/paca_codec.c:214:42: runtime error: store to misaligned address NxN for type 'bool', which requires N byte alignment
+      6 codec/paca_codec.c:214:36: runtime error: member access within misaligned address NxN for type 'paca_lz_reuse_t', which requires N byte alignment
+      6 codec/paca_codec.c:214:33: runtime error: member access within misaligned address NxN for type 'paca_tans_o0_cache_t', which requires N byte alignment
+      6 codec/paca_codec.c:213:48: runtime error: store to misaligned address NxN for type 'bool', which requires N byte alignment
+      6 codec/paca_codec.c:213:36: runtime error: member access within misaligned address NxN for type 'paca_lz_reuse_t', which requires N byte alignment
+      6 codec/paca_codec.c:213:33: runtime error: member access within misaligned address NxN for type 'paca_tans_o0_cache_t', which requires N byte alignment
+      6 codec/paca_codec.c:212:8: runtime error: member access within misaligned address NxN for type 'paca_tans_o0_cache_t', which requires N byte alignment
+      6 codec/paca_codec.c:212:8: runtime error: member access within misaligned address NxN for type 'paca_lz_reuse_t', which requires N byte alignment
+      6 codec/paca_codec.c:212:15: runtime error: store to misaligned address NxN for type 'bool', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:305:24: runtime error: member access within misaligned address NxN for type 'ul_cdf16_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:304:43: runtime error: member access within misaligned address NxN for type 'ul_cdf16_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:297:74: runtime error: member access within misaligned address NxN for type 'ul_cdf16_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:297:40: runtime error: member access within misaligned address NxN for type 'ul_cdf16_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:279:24: runtime error: member access within misaligned address NxN for type 'ul_cdf16_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:278:43: runtime error: member access within misaligned address NxN for type 'ul_cdf16_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:271:74: runtime error: member access within misaligned address NxN for type 'ul_cdf16_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:271:40: runtime error: member access within misaligned address NxN for type 'ul_cdf16_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:228:5: runtime error: member access within misaligned address NxN for type 'ul_cdf16_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:227:5: runtime error: member access within misaligned address NxN for type 'ul_cdf16_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:222:20: runtime error: member access within misaligned address NxN for type 'ul_cdf16_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:221:20: runtime error: member access within misaligned address NxN for type 'ul_cdf16_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:211:5: runtime error: member access within misaligned address NxN for type 'ul_cdf16_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:210:5: runtime error: member access within misaligned address NxN for type 'ul_cdf16_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:205:20: runtime error: member access within misaligned address NxN for type 'ul_cdf16_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:204:20: runtime error: member access within misaligned address NxN for type 'ul_cdf16_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:198:32: runtime error: member access within misaligned address NxN for type 'ul_cdf16_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:197:32: runtime error: member access within misaligned address NxN for type 'ul_cdf16_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:192:39: runtime error: member access within misaligned address NxN for type 'ul_cdf16_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1766:26: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1766:21: runtime error: store to misaligned address NxN for type 'uint32_t *' (aka 'unsigned int *'), which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1718:84: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1715:90: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1714:101: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1711:88: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1708:86: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1700:86: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1699:88: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1692:88: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1690:84: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1680:92: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1678:88: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1674:54: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1665:52: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1661:83: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1654:57: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1647:58: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1635:84: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1633:80: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1626:72: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1626:59: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1626:46: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1626:33: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1626:28: runtime error: load of misaligned address NxN for type 'uint32_t' (aka 'unsigned int'), which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1258:8: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1258:5: runtime error: store to misaligned address NxN for type 'uint32_t' (aka 'unsigned int'), which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1258:53: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1258:38: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1258:23: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1257:25: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1256:25: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1255:25: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1254:25: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1253:51: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1251:55: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1250:29: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1249:27: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1248:27: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1246:52: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1245:52: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1244:56: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1244:100: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1243:37: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1242:37: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      4 codec/paca_ultra_lz.c:1241:68: runtime error: member access within misaligned address NxN for type 'ul_mod_t', which requires N byte alignment
+      2 codec/paca_tans.c:1458:39: runtime error: member access within misaligned address NxN for type 'paca_tans_o1_cache_t', which requires N byte alignment
+      2 codec/paca_tans.c:1456:36: runtime error: member access within misaligned address NxN for type 'paca_tans_o1_cache_t', which requires N byte alignment
+      2 codec/paca_img2d.c:787:63: runtime error: member access within misaligned address NxN for type 'paca_img2d_reuse_t', which requires N byte alignment
+      2 codec/paca_codec.c:1697:78: runtime error: member access within misaligned address NxN for type 'paca_lz_reuse_t', which requires N byte alignment
+      1 codec/paca_ultra_lz.c:1765:42: runtime error: load of misaligned address NxN for type 'ul_mod_t *', which requires N byte alignment
+      1 codec/paca_ultra_lz.c:1765:37: runtime error: store to misaligned address NxN for type 'ul_mod_t *', which requires N byte alignment
+      1 codec/paca_ultra_lz.c:1594:29: runtime error: load of misaligned address NxN for type 'ul_mod_t *', which requires N byte alignment
+      1 codec/paca_ultra_lz.c:1594:20: runtime error: store to misaligned address NxN for type 'ul_mod_t *', which requires N byte alignment
+6000 cases
+crcfix applied to 3000 fix cases
+findings in /home/hzext/fuzz-findings/run-20261205-174301
+paca-asan L10 fix WRONG: 660 cases
+paca-asan L10 fix reject-block: 1994 cases
+paca-asan L10 fix reject-frame: 248 cases
+paca-asan L10 fix reject-other: 64 cases
+paca-asan L10 fix same: 34 cases
+paca-asan L10 raw reject-frame: 2988 cases
+paca-asan L10 raw same: 12 cases
+distinct ASan reports (count, summary):
+undefined behaviour on MALFORMED cases at sites never hit by valid streams (count, family and site):

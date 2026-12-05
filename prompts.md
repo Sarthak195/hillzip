@@ -232,6 +232,15 @@ After the pass, the agent asked before pushing:
 |---|---|---|
 | Extra-data pass and the /btw log are committed locally as 417068f (README section 'More data sets, after round 4', results/x/, bench/x/, prompts.md with the 4 /btw questions and decisions 48-52). Secret scan is clean and all 3 VMs are stopped. Push this commit to github.com/Sarthak195/hillzip main? | Push now (recommended) / I'll review first | **Push now** |
 
+**Me (22:46 IST, after the submission deadline):**
+> paca seems to have an update, check that
+
+The agent found paca's commit d49c133 ("PACA v4: 100% 4-Arena Pareto Sweep"), pushed at 19:35 IST, minutes after the extra-data pass had tested 93e6b64. v4 adds levels -1 to -10 and four new engines, and its README puts paca -10 at 43,872,026 bytes on Silesia, 4.9% under max. The agent started a read-only review of the v4 code (section 5) and tried to restart the three VMs, but Claude Code's permission check blocked the restart. It asked:
+
+| Question | Options | My answer |
+|---|---|---|
+| paca pushed v4 (d49c133, 19:35 IST, after our last check of 93e6b64). It adds levels -1 to -10 and claims paca -10 is about 5% smaller than our max on Silesia. A read-only code review is running now. Measuring it needs the 3 stopped bench VMs, and my attempt to start them was blocked by the permission check. What should I do? | Full check on VMs (Recommended): Start the 3 VMs (start only, nothing deleted), build v4 as hzext, and benchmark levels -1/-8/-9/-10 against hz-max, hz-fast, xz -9e and brotli -11 on Silesia, held-out, enwik8, the blind set and the new slices. Then recheck the MinGW corruption, sanitizer-fuzz the new decoders, and stop the VMs. About 1.5 to 2 hours. / Benchmarks only, no fuzz: Same VM benchmarks and MinGW recheck, without the sanitizer fuzz of the new decoders. About 1 hour. / Code review only: Don't touch the VMs. Report what the static review finds (integrity checks, MinGW bug cause, Linux build/JIT, fairness) and v4's own published numbers. | **Full check on VMs (Recommended)** |
+
 
 ## 3b. Round plans I approved
 

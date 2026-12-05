@@ -1,0 +1,21 @@
+== tar members around byte 349,380 (GNU tar block numbers x 512 = header offset)
+holds it: block 135: -rwxr-xr-x root/root   3303828 2026-11-13 15:20 mingw64/bin/c++.exe
+next:     block 6589: -rwxr-xr-x root/root   3300756 2026-11-13 15:20 mingw64/bin/cc.exe
+paca-7253b5b -9 in: c_rc=0 d_rc=0 in=50000000 packed=13300808 out=50000000 differing_bytes=100 first_diff_byte_1based=349380 c_sec=21.8 ==> c.err <==  ==> d.err <== 
+paca-7253b5b -9 w1m: c_rc=0 d_rc=0 in=1048576 packed=483938 out=1048576 differing_bytes=3 first_diff_byte_1based=349380 c_sec=0.3 ==> c.err <==  ==> d.err <== 
+paca-7253b5b -9 w64k: c_rc=0 d_rc=0 in=65536 packed=31070 out=65536 differing_bytes=3 first_diff_byte_1based=32768 c_sec=0.0 ==> c.err <==  ==> d.err <== 
+paca-v4 -1 in: c_rc=0 d_rc=0 in=50000000 packed=26081430 out=50000000 differing_bytes=0 first_diff_byte_1based=none c_sec=0.2 ==> c.err <==  ==> d.err <== 
+paca-v4 -1 w1m: c_rc=0 d_rc=0 in=1048576 packed=703862 out=1048576 differing_bytes=0 first_diff_byte_1based=none c_sec=0.0 ==> c.err <==  ==> d.err <== 
+paca-v4 -1 w64k: c_rc=0 d_rc=0 in=65536 packed=44186 out=65536 differing_bytes=0 first_diff_byte_1based=none c_sec=0.0 ==> c.err <==  ==> d.err <== 
+paca-v4 -6 in: c_rc=0 d_rc=0 in=50000000 packed=12985760 out=50000000 differing_bytes=90 first_diff_byte_1based=1101388 c_sec=2.8 ==> c.err <==  ==> d.err <== 
+paca-v4 -6 w1m: c_rc=0 d_rc=0 in=1048576 packed=504689 out=1048576 differing_bytes=3 first_diff_byte_1based=349380 c_sec=0.1 ==> c.err <==  ==> d.err <== 
+paca-v4 -6 w64k: c_rc=0 d_rc=0 in=65536 packed=31756 out=65536 differing_bytes=3 first_diff_byte_1based=32768 c_sec=0.0 ==> c.err <==  ==> d.err <== 
+paca-v4 -8 in: c_rc=0 d_rc=0 in=50000000 packed=12118088 out=50000000 differing_bytes=91 first_diff_byte_1based=1101388 c_sec=24.2 ==> c.err <==  ==> d.err <== 
+paca-v4 -8 w1m: c_rc=0 d_rc=0 in=1048576 packed=487668 out=1048576 differing_bytes=3 first_diff_byte_1based=349380 c_sec=0.3 ==> c.err <==  ==> d.err <== 
+paca-v4 -8 w64k: c_rc=0 d_rc=0 in=65536 packed=30919 out=65536 differing_bytes=3 first_diff_byte_1based=32768 c_sec=0.1 ==> c.err <==  ==> d.err <== 
+paca-v4 -9 in: c_rc=0 d_rc=0 in=50000000 packed=13300808 out=50000000 differing_bytes=100 first_diff_byte_1based=349380 c_sec=21.9 ==> c.err <==  ==> d.err <== 
+paca-v4 -9 w1m: c_rc=0 d_rc=0 in=1048576 packed=483938 out=1048576 differing_bytes=3 first_diff_byte_1based=349380 c_sec=0.3 ==> c.err <==  ==> d.err <== 
+paca-v4 -9 w64k: c_rc=0 d_rc=0 in=65536 packed=31070 out=65536 differing_bytes=3 first_diff_byte_1based=32768 c_sec=0.0 ==> c.err <==  ==> d.err <== 
+paca-v4 -10 in: c_rc=0 d_rc=0 in=50000000 packed=9836395 out=50000000 differing_bytes=0 first_diff_byte_1based=none c_sec=45.1 ==> c.err <==  ==> d.err <== 
+paca-v4 -10 w1m: c_rc=0 d_rc=0 in=1048576 packed=466806 out=1048576 differing_bytes=0 first_diff_byte_1based=none c_sec=0.4 ==> c.err <==  ==> d.err <== 
+paca-v4 -10 w64k: c_rc=0 d_rc=0 in=65536 packed=30371 out=65536 differing_bytes=0 first_diff_byte_1based=none c_sec=0.0 ==> c.err <==  ==> d.err <== 

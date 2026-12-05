@@ -1,0 +1,31 @@
+sample 664043 bytes
+== gcc: make rc=2 extra_flags=-D_GNU_SOURCE warnings=21 (cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0)
+  No directory
+  No directory
+  93290 compiler/libpaca_jit.a
+  jit-related symbols in the CLI: 0
+  -1 c_rc=127 d_rc=127 0 FAIL ==> /home/hzext/v4tmp/ce <== bash: line 15: ./codec/paca: No such file or directory  ==> /home/hzext/v4tmp/de <== bash: line 15: ./codec/paca: No such file or directory 
+  -2 c_rc=127 d_rc=127 0 FAIL ==> /home/hzext/v4tmp/ce <== bash: line 15: ./codec/paca: No such file or directory  ==> /home/hzext/v4tmp/de <== bash: line 15: ./codec/paca: No such file or directory 
+  -3 c_rc=127 d_rc=127 0 FAIL ==> /home/hzext/v4tmp/ce <== bash: line 15: ./codec/paca: No such file or directory  ==> /home/hzext/v4tmp/de <== bash: line 15: ./codec/paca: No such file or directory 
+  -4 c_rc=127 d_rc=127 0 FAIL ==> /home/hzext/v4tmp/ce <== bash: line 15: ./codec/paca: No such file or directory  ==> /home/hzext/v4tmp/de <== bash: line 15: ./codec/paca: No such file or directory 
+  -5 c_rc=127 d_rc=127 0 FAIL ==> /home/hzext/v4tmp/ce <== bash: line 15: ./codec/paca: No such file or directory  ==> /home/hzext/v4tmp/de <== bash: line 15: ./codec/paca: No such file or directory 
+  -6 c_rc=127 d_rc=127 0 FAIL ==> /home/hzext/v4tmp/ce <== bash: line 15: ./codec/paca: No such file or directory  ==> /home/hzext/v4tmp/de <== bash: line 15: ./codec/paca: No such file or directory 
+  -7 c_rc=127 d_rc=127 0 FAIL ==> /home/hzext/v4tmp/ce <== bash: line 15: ./codec/paca: No such file or directory  ==> /home/hzext/v4tmp/de <== bash: line 15: ./codec/paca: No such file or directory 
+  -8 c_rc=127 d_rc=127 0 FAIL ==> /home/hzext/v4tmp/ce <== bash: line 15: ./codec/paca: No such file or directory  ==> /home/hzext/v4tmp/de <== bash: line 15: ./codec/paca: No such file or directory 
+  -9 c_rc=127 d_rc=127 0 FAIL ==> /home/hzext/v4tmp/ce <== bash: line 15: ./codec/paca: No such file or directory  ==> /home/hzext/v4tmp/de <== bash: line 15: ./codec/paca: No such file or directory 
+  -10 c_rc=127 d_rc=127 0 FAIL ==> /home/hzext/v4tmp/ce <== bash: line 15: ./codec/paca: No such file or directory  ==> /home/hzext/v4tmp/de <== bash: line 15: ./codec/paca: No such file or directory 
+== clang: make rc=0 extra_flags=none warnings=0 (Ubuntu clang version 18.1.3 (1ubuntu1))
+  625968 codec/paca
+  7032 codec/paca_turbo_arm64.o
+  100002 compiler/libpaca_jit.a
+  jit-related symbols in the CLI: 19
+  -1 c_rc=0 d_rc=0 354121 ok ==> /home/hzext/v4tmp/ce <==  ==> /home/hzext/v4tmp/de <== 
+  -2 c_rc=0 d_rc=0 285938 ok ==> /home/hzext/v4tmp/ce <==  ==> /home/hzext/v4tmp/de <== 
+  -3 c_rc=0 d_rc=0 238728 ok ==> /home/hzext/v4tmp/ce <==  ==> /home/hzext/v4tmp/de <== 
+  -4 c_rc=0 d_rc=0 238728 ok ==> /home/hzext/v4tmp/ce <==  ==> /home/hzext/v4tmp/de <== 
+  -5 c_rc=0 d_rc=0 238728 ok ==> /home/hzext/v4tmp/ce <==  ==> /home/hzext/v4tmp/de <== 
+  -6 c_rc=0 d_rc=0 224623 ok ==> /home/hzext/v4tmp/ce <==  ==> /home/hzext/v4tmp/de <== 
+  -7 c_rc=0 d_rc=0 209717 ok ==> /home/hzext/v4tmp/ce <==  ==> /home/hzext/v4tmp/de <== 
+  -8 c_rc=0 d_rc=0 220088 ok ==> /home/hzext/v4tmp/ce <==  ==> /home/hzext/v4tmp/de <== 
+  -9 c_rc=0 d_rc=0 207806 ok ==> /home/hzext/v4tmp/ce <==  ==> /home/hzext/v4tmp/de <== 
+  -10 c_rc=0 d_rc=0 154384 ok ==> /home/hzext/v4tmp/ce <==  ==> /home/hzext/v4tmp/de <== 
