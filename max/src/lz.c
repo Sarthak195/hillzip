@@ -238,7 +238,7 @@ HZ_AI uint32_t dec_len_fast(rc_dec *d, len_model *lm, unsigned pctx) {
 }
 
 HZ_AI uint32_t dec_dist_fast(rc_dec *d, lz_model *m, uint32_t len) {
-    uint32_t slot = rcf_tree(d, m->dist_slot[len - LZ_MIN_LEN < 3 ? len - LZ_MIN_LEN : 3], 6);
+    uint32_t slot = rcf_tree_bl(d, m->dist_slot[len - LZ_MIN_LEN < 3 ? len - LZ_MIN_LEN : 3], 6);
     if (slot < 4) return slot;
     int nb = (int)(slot >> 1) - 1;
     uint32_t base = (2u | (slot & 1)) << nb, rem;

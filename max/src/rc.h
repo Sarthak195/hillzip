@@ -177,14 +177,26 @@ HZ_AI unsigned rcf_flag(rc_dec *d, prob_t *pp) {
 }
 
 HZ_AI uint32_t rcf_direct(rc_dec *d, int nbits) {
-    uint32_t v = 0;
+    uint32_t v = 0, range = d->range, code = d->code;
     for (int i = 0; i < nbits; i++) {
-        d->range >>= 1;
-        unsigned b = d->code >= d->range;
-        d->code -= b ? d->range : 0;
-        v = (v << 1) | b;
-        rcf_norm(d);
+        range >>= 1;
+#if defined(__aarch64__)
+        uint32_t nc, nv;
+        __asm__("cmp %w[code], %w[range]\n\t"
+                "csel %w[nc], %w[c1], %w[code], hs\n\t"
+                "cinc %w[nv], %w[v2], hs"
+                : [nc] "=&r"(nc), [nv] "=&r"(nv)
+                : [code] "r"(code), [range] "r"(range), [c1] "r"(code - range), [v2] "r"(v << 1)
+                : "cc");
+        code = nc; v = nv;
+#else
+        uint32_t mask = 0u - (code >= range);
+        code -= range & mask;
+        v = (v << 1) | (mask & 1);
+#endif
+        if (range < RC_TOP) { range <<= 8; code = (code << 8) | *d->p++; }
     }
+    d->range = range; d->code = code;
     return v;
 }
 
