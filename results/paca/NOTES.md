@@ -69,7 +69,9 @@ One run on the Delhi 4-core VM; per-file rows in [`all7-heldout.jsonl`](all7-hel
 - **paca -9 beats our fast track** on size (5.1% and 3.7% smaller) and compression speed (1.6 and 1.4 times faster). It decompresses 13% faster on Silesia and 4% slower on held-out.
 - **Our max track is smaller than paca -9** by 4.6% on Silesia and 0.7% on held-out. paca -9 decompresses 4.2 and 3.2 times faster than max.
 - **Large English text is fast's decode weak spot.** Against brotli, fast decodes webster at 0.87x, nci at 0.89x and enwik8 at 0.89x (0.83x in the round-2 run). Fast is ahead on almost every other file, so its held-out total moves around brotli's: 3% slower in the round-2 run on the 8-core VM, 2.7% faster in this one.
-- **Fairness notes.** paca was developed on Silesia and enwik8, and our tracks were climbed on Silesia, so neither Silesia total is blind. Our decoders also check a CRC32C of the decoded data, which costs about 3 to 4% of fast's decode time; paca does not (below). paca runs here without its Apple-only JIT.
+- **Fairness notes.** paca was developed on Silesia and enwik8, and our tracks were climbed on Silesia, so neither Silesia total is blind. Our decoders also check a CRC32C of the decoded data; paca does not (below). The check is cheap: CRC32C runs at about 18.7 GB/s on these VMs (11 ms of CPU for Silesia's 212 MB), about 2% of fast's decode time. paca runs here without its Apple-only JIT.
+
+- **Precision.** Speed differences under about 6% are within today's spread between runs and VMs (see "Only speeds from one run are compared" above). On held-out, paca -9 decoding 1.5% slower than brotli and 4% slower than fast, and fast decoding 2.7% faster than brotli, are ties at this precision.
 
 ### Malformed input (21,600 cases)
 
@@ -79,5 +81,5 @@ Full report in [`fuzz.txt`](fuzz.txt), from the run with the positive control.
 - **raw** (10,800): all rejected by paca's frame and checksum checks, except 23 that decoded to the original (truncations at the full length and forged fields that already held the forged value).
 - **fix** (10,800): 9,201 reached the block decoders. 6,081 were rejected by a block decoder, 92 decoded to the original and 3,028 decoded to wrong output with exit 0. The wrong outputs are expected: paca stores a CRC32C of the original data but never checks it (`codec/paca_codec.c:1180`), so damage that gets past the stream checksum goes undetected. Our two tracks check the original data's CRC32C when decoding.
 - **No AddressSanitizer report, crash or hang** in any of the 21,600 cases.
-- **UndefinedBehaviorSanitizer** on valid streams: misaligned accesses to structs in many places (for example `codec/paca_codec.c:130-143`, the decoder's reuse caches) and one non-zero offset applied to a null pointer (`codec/paca_lz.c:2520`). The malformed cases hit no further UB sites. These are harmless on ARM64 and x86 in practice but undefined in C.
+- **UndefinedBehaviorSanitizer** on valid streams: misaligned accesses to structs in many places (for example `codec/paca_codec.c:130-143`, the decoder's reuse caches) and one non-zero offset applied to a null pointer (`codec/paca_lz.c:2520`). The malformed cases hit no further UB sites. On these ARM64 VMs they caused no fault or wrong output, but they are undefined behavior in C.
 - The review's four static memory-safety suspicions (a ~4 GiB memset through an integer wrap, and three over-reads) were not reproduced. They remain unverified: random mutation cannot rule them out.
