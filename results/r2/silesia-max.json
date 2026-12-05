@@ -1,0 +1,117 @@
+{
+  "ok": true,
+  "track": "max",
+  "roundtrip_ok": true,
+  "total_in": 211938580,
+  "total_out": 46612419,
+  "ratio": 4.546826458416587,
+  "c_mbps": 3.4936517693361377,
+  "d_mbps": 112.78416008923175,
+  "bin_bytes": 133032,
+  "gates": {
+    "vs": "xz-9e",
+    "c_mbps": 2.28,
+    "d_mbps": 100.0,
+    "size_line": 48456004
+  },
+  "beats_line": true,
+  "err": null,
+  "files": [
+    {
+      "file": "dickens",
+      "in": 10192446,
+      "out": 2823337,
+      "c_cpu": 3.147548,
+      "d_cpu": 0.086663,
+      "ok": true
+    },
+    {
+      "file": "mozilla",
+      "in": 51220480,
+      "out": 13312290,
+      "c_cpu": 14.491198,
+      "d_cpu": 0.558575,
+      "ok": true
+    },
+    {
+      "file": "mr",
+      "in": 9970564,
+      "out": 2099120,
+      "c_cpu": 1.956246,
+      "d_cpu": 0.130976,
+      "ok": true
+    },
+    {
+      "file": "nci",
+      "in": 33553445,
+      "out": 1477851,
+      "c_cpu": 10.719109,
+      "d_cpu": 0.091703,
+      "ok": true
+    },
+    {
+      "file": "ooffice",
+      "in": 6152192,
+      "out": 2093112,
+      "c_cpu": 1.642533,
+      "d_cpu": 0.086618,
+      "ok": true
+    },
+    {
+      "file": "osdb",
+      "in": 10085684,
+      "out": 2797286,
+      "c_cpu": 2.748374,
+      "d_cpu": 0.114064,
+      "ok": true
+    },
+    {
+      "file": "reymont",
+      "in": 6627202,
+      "out": 1313248,
+      "c_cpu": 2.114390,
+      "d_cpu": 0.045885,
+      "ok": true
+    },
+    {
+      "file": "samba",
+      "in": 21606400,
+      "out": 3753429,
+      "c_cpu": 4.996199,
+      "d_cpu": 0.140144,
+      "ok": true
+    },
+    {
+      "file": "sao",
+      "in": 7251944,
+      "out": 4402371,
+      "c_cpu": 1.631894,
+      "d_cpu": 0.157145,
+      "ok": true
+    },
+    {
+      "file": "webster",
+      "in": 41458703,
+      "out": 8355691,
+      "c_cpu": 14.476928,
+      "d_cpu": 0.312312,
+      "ok": true
+    },
+    {
+      "file": "x-ray",
+      "in": 8474240,
+      "out": 3746349,
+      "c_cpu": 1.463038,
+      "d_cpu": 0.136300,
+      "ok": true
+    },
+    {
+      "file": "xml",
+      "in": 5345280,
+      "out": 438335,
+      "c_cpu": 1.276454,
+      "d_cpu": 0.018767,
+      "ok": true
+    }
+  ]
+}

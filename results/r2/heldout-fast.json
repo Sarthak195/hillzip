@@ -1,0 +1,141 @@
+{
+  "ok": false,
+  "track": "fast",
+  "roundtrip_ok": true,
+  "total_in": 160544790,
+  "total_out": 41706633,
+  "ratio": 3.8493826629447647,
+  "c_mbps": 1.3895240473400026,
+  "d_mbps": 323.47553555021847,
+  "bin_bytes": 67496,
+  "gates": {
+    "vs": "brotli-11",
+    "c_mbps": 0.67,
+    "d_mbps": 376.1,
+    "size_line": 49564563
+  },
+  "beats_line": false,
+  "err": "decode 323 MB/s below gate 376.1",
+  "files": [
+    {
+      "file": "E.coli",
+      "in": 4638690,
+      "out": 1142994,
+      "c_cpu": 3.279783,
+      "d_cpu": 0.007078,
+      "ok": true
+    },
+    {
+      "file": "airport-codes.csv",
+      "in": 8838817,
+      "out": 2394519,
+      "c_cpu": 3.982664,
+      "d_cpu": 0.023609,
+      "ok": true
+    },
+    {
+      "file": "bible.txt",
+      "in": 4047392,
+      "out": 900419,
+      "c_cpu": 1.851001,
+      "d_cpu": 0.008617,
+      "ok": true
+    },
+    {
+      "file": "bootstrap.css",
+      "in": 281046,
+      "out": 27481,
+      "c_cpu": 0.084737,
+      "d_cpu": 0.000959,
+      "ok": true
+    },
+    {
+      "file": "canterbury.cat",
+      "in": 2810784,
+      "out": 510598,
+      "c_cpu": 0.898026,
+      "d_cpu": 0.007327,
+      "ok": true
+    },
+    {
+      "file": "cc1-aarch64",
+      "in": 26761448,
+      "out": 8755624,
+      "c_cpu": 11.176562,
+      "d_cpu": 0.087066,
+      "ok": true
+    },
+    {
+      "file": "d3.js",
+      "in": 587043,
+      "out": 120394,
+      "c_cpu": 0.159887,
+      "d_cpu": 0.001824,
+      "ok": true
+    },
+    {
+      "file": "enwik8",
+      "in": 100000000,
+      "out": 25507000,
+      "c_cpu": 90.613530,
+      "d_cpu": 0.336939,
+      "ok": true
+    },
+    {
+      "file": "jquery.js",
+      "in": 285314,
+      "out": 74189,
+      "c_cpu": 0.070028,
+      "d_cpu": 0.001208,
+      "ok": true
+    },
+    {
+      "file": "lodash.js",
+      "in": 544098,
+      "out": 78645,
+      "c_cpu": 0.181409,
+      "d_cpu": 0.001448,
+      "ok": true
+    },
+    {
+      "file": "npm-react.json",
+      "in": 7194605,
+      "out": 1347091,
+      "c_cpu": 1.592397,
+      "d_cpu": 0.009565,
+      "ok": true
+    },
+    {
+      "file": "react-dom.production.min.js",
+      "in": 131835,
+      "out": 39767,
+      "c_cpu": 0.026926,
+      "d_cpu": 0.000872,
+      "ok": true
+    },
+    {
+      "file": "three.module.js",
+      "in": 1272972,
+      "out": 211465,
+      "c_cpu": 0.387551,
+      "d_cpu": 0.002943,
+      "ok": true
+    },
+    {
+      "file": "wiki-data-compression.html",
+      "in": 677346,
+      "out": 90635,
+      "c_cpu": 0.219135,
+      "d_cpu": 0.001633,
+      "ok": true
+    },
+    {
+      "file": "world192.txt",
+      "in": 2473400,
+      "out": 505812,
+      "c_cpu": 1.015775,
+      "d_cpu": 0.005224,
+      "ok": true
+    }
+  ]
+}
