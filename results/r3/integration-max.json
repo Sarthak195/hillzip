@@ -1,0 +1,21 @@
+{
+ "track": "max",
+ "main_commit": "31aefded1ddff772e7807058068eab0fd0e0bf55",
+ "improved": true,
+ "accepted": [
+  "M9",
+  "M8",
+  "M7",
+  "X3",
+  "X2"
+ ],
+ "rejected": [
+  "M10: claimed 46612501 (+82 bytes over main) with no decode speed-up (111.6 vs 112.8), so it fails every clause of the rule; not re-scored, and the job itself advises against merging"
+ ],
+ "ok": true,
+ "total_out": 46108996,
+ "c_mbps": 2.769,
+ "d_mbps": 109.27,
+ "per_file": "dickens:2799339,mozilla:13228417,mr:2044100,nci:1442778,ooffice:2059113,osdb:2747839,reymont:1302530,samba:3726614,sao:4387366,webster:8256965,x-ray:3683997,xml:429938",
+ "notes": "All runs were on hzb. Main's baseline scored 46612419 (c 3.43, d 111.7). M9, M8 and M7 verified at their claims. Merges: M9+M8 by hand gave 46180479; adding M7's depth gave 128: 46126406, 192: 46118684, 256: 46114655, 512: 46108996 (kept, c 2.79), 2048: 46121434. X3 was ported by hand onto the new 7-byte header (+0 bytes), and all six X2 max commits were kept (+0 bytes), with finding 2 applied per range-coder piece. Caveat: M8's tuned ladders bring random data down to about 0.7% expansion, so X3's 1.25% trigger now rarely fires (a 0.5% trigger cost +1513 bytes on mozilla). Next to try: overlap between M8 and M9 is large (M8 alone was -246K, but only -48K on top of M9), so tune the literal context and the ladders jointly in one sample replay, and spend the remaining compress budget (c 2.77 against the 2.40 floor) on a 2-state parser rather than more tree depth."
+}

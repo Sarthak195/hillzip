@@ -1,0 +1,19 @@
+== max (maxc: max built with -U__aarch64__, the portable C paths)
+4320
+positive control: planted heap overflow caught (exit 98)
+exit 0: 77 cases
+exit 1: 4243 cases
+
+== maxc (maxc: max built with -U__aarch64__, the portable C paths)
+4320
+positive control: planted heap overflow caught (exit 98)
+exit 0: 77 cases
+exit 1: 4243 cases
+
+== fast (maxc: max built with -U__aarch64__, the portable C paths)
+4320
+positive control: planted heap overflow caught (exit 98)
+exit 0: 20 cases
+exit 1: 4300 cases
+
+== findings kept: 0

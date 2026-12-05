@@ -1,0 +1,22 @@
+{
+ "track": "fast",
+ "main_commit": "634b8a2",
+ "improved": true,
+ "accepted": [
+  "DEC",
+  "FL",
+  "F2R (lite variant climb/r3-F2R-lite)",
+  "PR",
+  "X3",
+  "X2"
+ ],
+ "rejected": [
+  "F2R (full variant): merged on DEC+FL it decodes at 367.6 MB/s, below the 376.1 gate and the 390 budget; the lite variant was merged instead"
+ ],
+ "ok": true,
+ "total_out": 48560452,
+ "c_mbps": 1.451,
+ "d_mbps": 401.02,
+ "per_file": "dickens:2824061,mozilla:14220394,mr:2284420,nci:1602746,ooffice:2193548,osdb:2931890,reymont:1312971,samba:3868400,sao:4716195,webster:8405763,x-ray:3749264,xml:450800",
+ "notes": "Fast on main is 51508211 -> 48560452 bytes (-5.7%, below the brotli-11 line of 49,564,563) at c 1.451 and d 401.0 MB/s on hzb3, ok true. The merge order was DEC, FL, F2R-lite, PR, X3, X2 (7 score runs; F2R-lite gave 49126590 and PR then gave 48560452), and X3 and X2 added 0 bytes. Beyond the plain ports, I fixed one bug: FL made the encoder write 16 bytes for empty input, but the decoder rejected that as trailing data, so empty input did not round-trip. The decoder now accepts the empty stream the encoder writes (commit 9778ac8). Next to try: use the 401 vs 390 MB/s decode headroom for a middle F2R setting (10-bit codes, K=4 was claimed to give -0.14% for about -9 MB/s), and run the filter trial more cheaply, since c is now 1.45 MB/s against a 0.67 gate."
+}
