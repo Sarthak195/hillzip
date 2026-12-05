@@ -126,11 +126,33 @@ static void s16_inv(uint8_t *p, size_t n, unsigned w, unsigned ch, uint8_t *tmp)
     size_t m = n / 2;
     if (m < 2) return;
     const uint8_t *lo = p, *hi = p + m;
-    for (size_t i = 0; i < m; i++) {
+    size_t pre = w ? (size_t)w + 2 : ch; /* the edges (no left / above / above-left neighbour yet) go through the generic predictor */
+    if (pre > m) pre = m;
+    size_t i = 0;
+    for (; i < pre; i++) {
         uint16_t z = (uint16_t)(lo[i] | hi[i] << 8);
         uint16_t d = (uint16_t)((z >> 1) ^ (uint16_t)(0 - (z & 1)));
         uint16_t x = (uint16_t)(s16_pred(tmp, i, w, ch) + d);
         tmp[2 * i] = (uint8_t)x; tmp[2 * i + 1] = (uint8_t)(x >> 8);
+    }
+    /* Interior: no edge tests. The median edge detector is clamp(a + b - c, min(a, b), max(a, b)), a short dependency chain through a. */
+    uint16_t *o = (uint16_t *)tmp;
+    if (!w) {
+        for (; i < m; i++) {
+            unsigned z = (unsigned)(lo[i] | hi[i] << 8), d = (z >> 1) ^ (0u - (z & 1));
+            o[i] = (uint16_t)(o[i - ch] + d);
+        }
+    } else {
+        unsigned a = o[i - ch];
+        for (; i < m; i++) {
+            unsigned z = (unsigned)(lo[i] | hi[i] << 8), d = (z >> 1) ^ (0u - (z & 1));
+            int b = o[i - w], c = o[i - w - 1], ia = (int)a;
+            int mn = ia < b ? ia : b, mx = ia > b ? ia : b, g = ia + b - c;
+            g = g < mn ? mn : g;
+            g = g > mx ? mx : g;
+            a = (uint16_t)((unsigned)g + d);
+            o[i] = (uint16_t)a;
+        }
     }
     memcpy(p, tmp, 2 * m);
 }

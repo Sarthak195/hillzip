@@ -164,10 +164,10 @@ typedef struct {
     uint64_t cost;
 } lc_plan_t;
 /* Decode ll literals to op (prev = op[-1] unless op == obase). The caller bounds ll by the literal count. */
-static inline __attribute__((always_inline)) void lc_run(lctx_t *lc, uint8_t *op, const uint8_t *obase, uint32_t ll) {
+static inline __attribute__((always_inline)) void lc_run(lctx_t *lc, br_t *bp, uint8_t *op, const uint8_t *obase, uint32_t ll) {
     const hl_t *tab = lc->tab;
     const uint32_t mask = lc->mask;
-    br_t b = lc->b;
+    br_t b = *bp;
     size_t pos = (size_t)(op - obase);
     uint32_t c = lc->first[pos >= 2 ? op[-2] >> 4 : 0][pos >= 1 ? op[-1] : 0];
 #define LCSYM() do { hl_t e = tab[c + (b.bits & mask)]; *op++ = e.sym; b.bits >>= e.len; b.nb -= e.len; c = e.next; } while (0)
@@ -182,7 +182,7 @@ static inline __attribute__((always_inline)) void lc_run(lctx_t *lc, uint8_t *op
     default: break;
     }
 #undef LCSYM
-    lc->b = b;
+    *bp = b;
 }
 
 /* ---- seqenc.c: sequences section payload (caller writes nseq and the mode) ---- */
