@@ -66,6 +66,7 @@ static int do_decompress(void) {
     if (size > ((uint64_t)body << 17) || size > (uint64_t)SIZE_MAX / 2) { fprintf(stderr, "hz: declared size is impossible for this input\n"); return 1; }
     if (size == 0) {
         if (body) { fprintf(stderr, "hz: trailing data after empty stream\n"); return 1; }
+        free(in);
         return 0;
     }
     uint8_t *out = (uint8_t *)malloc((size_t)size + HF_SLACK);
