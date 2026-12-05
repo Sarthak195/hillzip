@@ -297,7 +297,8 @@ typedef struct { uint8_t mode, lc, lp; } lit_cand;
 static const lit_cand lit_cands[] = {
     { LC_MODE_PLAIN, 5, 2 }, /* default, must be first */
     { LC_MODE_PLAIN, 3, 0 }, { LC_MODE_PLAIN, 4, 0 }, { LC_MODE_PLAIN, 4, 1 }, { LC_MODE_PLAIN, 6, 0 }, { LC_MODE_PLAIN, 8, 0 },
-    { LC_MODE_UTF8, 0, 0 }, { LC_MODE_HI2, 0, 0 }, { LC_MODE_MIX, 0, 0 }, { LC_MODE_MIX, 0, 1 },
+    { LC_MODE_UTF8, 0, 0 }, { LC_MODE_SIGNED, 0, 0 }, { LC_MODE_SIGNED, 0, 2 }, { LC_MODE_HI2, 0, 0 }, { LC_MODE_MIX, 0, 0 },
+    { LC_MODE_MIX, 0, 1 },
 };
 #define LIT_SAMPLE_CHUNK 65536
 #define LIT_SAMPLE_CHUNKS 12
@@ -670,9 +671,8 @@ HZ_AI int dec_fast_impl(lz_ctx *c, rc_dec *dp, uint8_t *out, size_t *ppos, size_
     const litctx *lt = &c->lt;
     const unsigned pmask = c->pmask;
     /* literal context as a row offset into m->lit: byte -1 and -2 are kept in registers and the tables hold offsets */
-    uint32_t la[256];
-    for (unsigned i = 0; i < 256; i++) la[i] = lt->a[i] * LZ_LIT_SIZE;
-    const unsigned bsh = lt->bsh, bmask = lt->bmask;
+    uint32_t la[256], lb[256];
+    for (unsigned i = 0; i < 256; i++) { la[i] = lt->a[i] * LZ_LIT_SIZE; lb[i] = lt->b[i] * LZ_LIT_SIZE; }
     const unsigned lmask = lt->lmask, lstep = LZ_LIT_SIZE << lt->lshift, lcshift = 8 - lt->lshift;
     size_t pos = *ppos;
     int rc = 0;
@@ -680,7 +680,7 @@ HZ_AI int dec_fast_impl(lz_ctx *c, rc_dec *dp, uint8_t *out, size_t *ppos, size_
     while (pos < out_n && (size_t)(d.end - d.p) >= HZ_FAST_MARGIN) {
         unsigned pctx = (unsigned)pos & pmask;
         if (!rcf_flag(&d, &m->is_match[st][pctx])) {
-            prob_t *lp = m->lit[0] + ((unsigned)pos & lmask) * lstep + (plain ? (p1 >> lcshift) * LZ_LIT_SIZE : la[p1] + ((p2 >> bsh) & bmask) * LZ_LIT_SIZE);
+            prob_t *lp = m->lit[0] + ((unsigned)pos & lmask) * lstep + (plain ? (p1 >> lcshift) * LZ_LIT_SIZE : la[p1] + lb[p2]);
             unsigned sym;
             if (st % 3 != K_LIT) sym = rcf_matched_lit(&d, lp, out[pos - rep0 - 1]);
             else sym = rcf_tree_bl(&d, lp, 8);
