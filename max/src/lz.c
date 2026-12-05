@@ -30,7 +30,7 @@ enum { K_LIT = 0, K_MATCH = 1, K_REP = 2 };
 hz_params hz_params_default(void) {
     hz_params p = {
         .lc = 5, .lp = 2, .pb = 2, .lit_mode = LC_MODE_PLAIN,
-        .chain_depth = 32, .nice_len = 273,
+        .chain_depth = 128, .nice_len = 273,
         .hash_bits = 22, .window_log = 26,
         .sh = { 0, 0, 0, 0 }, .tune = 0,
     };
