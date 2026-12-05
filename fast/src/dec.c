@@ -168,7 +168,8 @@ static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *e
             sx = (ex.nstate + rb_get(&r, ex.nb)) & FSE_MAXSTATE; \
         } \
         plb = el.vbase; pmb = em.vbase; \
-        rb_refill(&r); \
+        /* refill only if the window cannot hold the extra bits */ \
+        if (r.consumed + el.xbits + em.xbits + eo.xbits > 64) rb_refill(&r); \
         q[J].ll = el.vbase + rb_get(&r, el.xbits); \
         q[J].ml = em.vbase + rb_get(&r, em.xbits); \
         q[J].d = of_join(eo.vbase + rb_get(&r, eo.xbits), low); \
