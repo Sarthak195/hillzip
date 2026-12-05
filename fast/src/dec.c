@@ -141,17 +141,22 @@ static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *e
     rb_t r;
     r.base = p; r.ptr = ssize;
     r.consumed = 8 * (int64_t)ssize - (8 * ((int64_t)ssize - 1) + (31 - __builtin_clz(p[ssize - 1])));
-    const fd_t *dl = tabs->dt[0], *dm = tabs->dt[T_ML], *dof = tabs->dt[T_OF], *dlo = tabs->dt[T_LO];
+    /* the context-selected tables are indexed as row [ctx][state] of tabs->dt, never past the end of one row */
+    fd_t (*dl)[1 << FSE_MAXLOG] = tabs->dt + 0, (*dm)[1 << FSE_MAXLOG] = tabs->dt + T_ML, (*dof)[1 << FSE_MAXLOG] = tabs->dt + T_OF;
+    const fd_t *dlo = tabs->dt[T_LO];
     rb_refill(&r);
     uint32_t sl = rb_get(&r, (unsigned)slog[0]), sm = rb_get(&r, (unsigned)slog[1]), so = rb_get(&r, (unsigned)slog[2]), sx = rb_get(&r, (unsigned)slog[3]);
     uint32_t plb = 0, pmb = 0;
 #define SEQ(LAST) do { \
         rb_refill(&r); \
-        fd_t el = dl[((size_t)ll_ctx(plb, pmb) << FSE_MAXLOG) + sl]; \
+        uint32_t cl = ll_ctx(plb, pmb); \
+        fd_t el = dl[cl][sl]; \
         if (!(LAST)) sl = (el.nstate + rb_get(&r, el.nb)) & FSE_MAXSTATE; \
-        fd_t em = dm[((size_t)ml_ctx(el.vbase) << FSE_MAXLOG) + sm]; \
+        uint32_t cm = ml_ctx(el.vbase); \
+        fd_t em = dm[cm][sm]; \
         if (!(LAST)) sm = (em.nstate + rb_get(&r, em.nb)) & FSE_MAXSTATE; \
-        fd_t eo = dof[((size_t)of_ctx(el.vbase, em.vbase) << FSE_MAXLOG) + so]; \
+        uint32_t co = of_ctx(el.vbase, em.vbase); \
+        fd_t eo = dof[co][so]; \
         if (!(LAST)) so = (eo.nstate + rb_get(&r, eo.nb)) & FSE_MAXSTATE; \
         uint32_t low = 0; \
         if (eo.vbase >= 16) { \
