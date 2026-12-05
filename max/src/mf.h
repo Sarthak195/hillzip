@@ -10,7 +10,7 @@
 #error "little-endian target required"
 #endif
 
-#define MF_MIN_LEN 2 /* shortest match mf_find returns */
+#define MF_MIN_LEN 3 /* shortest match mf_find returns (shorter ones only come from rep distances) */
 #define MF_MAX_LEN 273 /* longest match the format codes */
 #define MF_MAX_MATCHES 288
 

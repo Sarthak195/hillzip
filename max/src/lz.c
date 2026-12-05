@@ -21,7 +21,7 @@ enum { K_LIT = 0, K_MATCH = 1, K_REP = 2 };
 hz_params hz_params_default(void) {
     hz_params p = {
         .lc = 3, .pb = 2,
-        .chain_depth = 48, .nice_len = 128,
+        .chain_depth = 32, .nice_len = 273,
         .hash_bits = 22, .window_log = 26,
     };
     return p;
@@ -234,6 +234,7 @@ typedef struct {
 int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, size_t *out_n) {
     *out = NULL; *out_n = 0;
     if (n == 0) return 0;
+    if (n >= 0xFFFFFFF0u) return -1; /* match finder positions are 32-bit */
     price_init();
     lz_ctx c;
     if (ctx_init(&c, p) < 0) return -1;

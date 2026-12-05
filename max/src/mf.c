@@ -1,4 +1,4 @@
-/* mf.c: binary-tree match finder (hash2 + hash3 + hash4 heads, cyclic child arrays over a power-of-two window). */
+/* mf.c: binary-tree match finder (hash3 + hash4 heads, cyclic child arrays over a power-of-two window). */
 #include <stdlib.h>
 #if defined(__linux__)
 #include <sys/mman.h>
@@ -6,13 +6,12 @@
 #include "mf.h"
 
 #define NIL 0xFFFFFFFFu
-#define H2_BITS 16
 #define H3_BITS 18
 
 struct mf {
     const uint8_t *buf;
     size_t n;
-    uint32_t *h2, *h3, *h4; /* hash -> most recent position */
+    uint32_t *h3, *h4;      /* hash -> most recent position */
     uint32_t *son;          /* 2 children per (pos & wmask): [0] smaller suffixes, [1] larger */
     size_t wsize, wmask;
     size_t next;            /* first position not yet inserted */
@@ -44,12 +43,10 @@ mf *mf_new(const uint8_t *buf, size_t n, const hz_params *p) {
     int hb = p->hash_bits;
     while (hb > 10 && ((size_t)1 << (hb - 1)) >= n) hb--;
     m->hash_bits = hb;
-    m->h2 = (uint32_t *)malloc(sizeof(uint32_t) << H2_BITS);
     m->h3 = (uint32_t *)malloc(sizeof(uint32_t) << H3_BITS);
     m->h4 = (uint32_t *)mf_big_alloc(sizeof(uint32_t) << hb);
     m->son = (uint32_t *)mf_big_alloc(2 * w * sizeof(uint32_t));
-    if (!m->h2 || !m->h3 || !m->h4 || !m->son) { mf_free(m); return NULL; }
-    memset(m->h2, 0xFF, sizeof(uint32_t) << H2_BITS);
+    if (!m->h3 || !m->h4 || !m->son) { mf_free(m); return NULL; }
     memset(m->h3, 0xFF, sizeof(uint32_t) << H3_BITS);
     memset(m->h4, 0xFF, sizeof(uint32_t) << hb);
     return m;
@@ -57,7 +54,7 @@ mf *mf_new(const uint8_t *buf, size_t n, const hz_params *p) {
 
 void mf_free(mf *m) {
     if (!m) return;
-    free(m->h2); free(m->h3); free(m->h4); free(m->son); free(m);
+    free(m->h3); free(m->h4); free(m->son); free(m);
 }
 
 /* Insert pos (needs pos + 4 <= n). If out is non-NULL, also list matches. */
@@ -65,23 +62,20 @@ static inline uint32_t bt_step(mf *m, size_t pos, uint32_t maxlen, mf_match *out
     const uint8_t *buf = m->buf, *cur = buf + pos;
     uint32_t v;
     memcpy(&v, cur, 4);
-    uint32_t i2 = v & 0xFFFFu;
     uint32_t i3 = ((v & 0xFFFFFFu) * 0x9E3779B1u) >> (32 - H3_BITS);
     uint32_t i4 = (v * 0x85EBCA6Bu) >> (32 - m->hash_bits);
-    uint32_t c2 = m->h2[i2], c3 = m->h3[i3], c4 = m->h4[i4];
-    m->h2[i2] = (uint32_t)pos; m->h3[i3] = (uint32_t)pos; m->h4[i4] = (uint32_t)pos;
+    uint32_t c3 = m->h3[i3], c4 = m->h4[i4];
+    m->h3[i3] = (uint32_t)pos; m->h4[i4] = (uint32_t)pos;
 
     uint32_t limit = maxlen < m->nice ? maxlen : m->nice;
-    uint32_t count = 0, best = 1;
+    uint32_t count = 0, best = MF_MIN_LEN - 1;
     const size_t wsize = m->wsize;
     if (out) {
-        if (c2 != NIL && pos - c2 < wsize) { out[0].len = 2; out[0].dist = (uint32_t)(pos - c2); count = 1; best = 2; }
         if (c3 != NIL && pos - c3 < wsize) {
             uint32_t w3;
             memcpy(&w3, buf + c3, 4);
             if (((w3 ^ v) & 0xFFFFFFu) == 0) {
-                if (count && out[0].dist == (uint32_t)(pos - c3)) count = 0; /* same candidate: replace the len-2 entry */
-                out[count].len = 3; out[count].dist = (uint32_t)(pos - c3); count++; best = 3;
+                out[0].len = 3; out[0].dist = (uint32_t)(pos - c3); count = 1; best = 3;
             }
         }
         if (count) {
