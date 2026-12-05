@@ -12,7 +12,7 @@ typedef struct {
 } dec_t;
 
 /* Run one sequence with its distance already resolved (rep_apply); ml is length - HF_MINMATCH. Returns -1 on any violation. */
-static inline __attribute__((always_inline)) int exec_d(dec_t *s, uint32_t ll, uint32_t ml, uint32_t d, const int cx) {
+static inline __attribute__((always_inline)) int exec_d(dec_t *s, br_t *lb, uint32_t ll, uint32_t ml, uint32_t d, const int cx) {
     uint8_t *op = s->op;
     const uint8_t *lp = s->lp;
     size_t mlen = (size_t)ml + HF_MINMATCH;
@@ -20,7 +20,7 @@ static inline __attribute__((always_inline)) int exec_d(dec_t *s, uint32_t ll, u
     if (UNLIKELY(ll + mlen > (size_t)(s->oend - op))) return -1;
     if (UNLIKELY(d > (size_t)(op + ll - s->obase))) return -1;
     if (cx) {
-        lc_run(s->lc, op, s->obase, ll);
+        if (ll) lc_run(s->lc, lb, op, s->obase, ll);
         s->lleft -= ll;
     } else {
         memcpy(op, lp, 16);
@@ -58,8 +58,8 @@ static inline __attribute__((always_inline)) uint32_t rep_sel(uint32_t rep[HF_NR
     return d;
 }
 
-static inline __attribute__((always_inline)) int exec_seq(dec_t *s, uint32_t ll, uint32_t ml, uint32_t ofv, const int cx) {
-    return exec_d(s, ll, ml, rep_apply(s->rep, ofv), cx);
+static inline __attribute__((always_inline)) int exec_seq(dec_t *s, br_t *lb, uint32_t ll, uint32_t ml, uint32_t ofv, const int cx) {
+    return exec_d(s, lb, ll, ml, rep_apply(s->rep, ofv), cx);
 }
 
 typedef struct { int valid[NTAB], tlog[NTAB]; fd_t dt[NTAB][1 << FSE_MAXLOG]; } dtab_t;
@@ -119,12 +119,14 @@ static int read_norm(br_t *b, uint16_t *norm, int alpha, int tlog) {
 
 static inline __attribute__((always_inline)) int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *end, unsigned mode, uint32_t nseq, const int cx) {
     const uint8_t *p = *pp;
+    br_t lb = s->lc->b; /* the literal bit reader lives in registers while sequences run */
     if (mode == SM_RAW) {
         for (uint32_t i = 0; i < nseq; i++) {
             uint32_t ll, ml, ofv;
             if (get_varint(&p, end, &ll) || get_varint(&p, end, &ml) || get_varint(&p, end, &ofv)) return -1;
-            if (exec_seq(s, ll, ml, ofv, cx)) return -1;
+            if (exec_seq(s, &lb, ll, ml, ofv, cx)) return -1;
         }
+        s->lc->b = lb;
         *pp = p;
         return 0;
     }
@@ -212,10 +214,11 @@ static inline __attribute__((always_inline)) int seqs_run(dec_t *s, dtab_t *tabs
         if (last) m--;
         for (uint32_t j = 0; j < m; j++) SEQ(0, j);
         if (last) SEQ(1, m);
-        for (uint32_t j = 0; j < n; j++) if (exec_d(s, q[j].ll, q[j].ml, q[j].d, cx)) return -1;
+        for (uint32_t j = 0; j < n; j++) if (exec_d(s, &lb, q[j].ll, q[j].ml, q[j].d, cx)) return -1;
         done += n;
     }
 #undef SEQ
+    s->lc->b = lb;
     memcpy(s->rep, rep, sizeof rep); /* repeat offsets carry over to the next block */
     if (8 * r.ptr != r.consumed || (used & unused)) return -1; /* a context selected a table the block marks unused: corrupt */
     *pp = p + ssize;
@@ -231,7 +234,7 @@ int hf_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n) {
     int rc = -1;
     uint8_t *litbuf = (uint8_t *)malloc(HF_BLOCK + HF_SLACK);
     dtab_t *tabs = (dtab_t *)calloc(1, sizeof *tabs);
-    s.lc = (lctx_t *)malloc(sizeof(lctx_t));
+    s.lc = (lctx_t *)calloc(1, sizeof(lctx_t));
     if (!litbuf || !tabs || !s.lc) { free(litbuf); free(tabs); free(s.lc); return -1; }
     s.lc->valid = 0;
     while (s.op < s.oend) {
@@ -255,7 +258,7 @@ int hf_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n) {
         if (nseq && (cx ? seqs_run_ctx : seqs_run_lit)(&s, tabs, &ip, iend, (hb >> 2) & 1, nseq)) goto done;
         size_t rem = cx ? (size_t)s.lleft : (size_t)(s.lend - s.lp);
         if (rem > (size_t)(s.oend - s.op)) goto done;
-        if (cx) { lc_run(s.lc, s.op, s.obase, (uint32_t)rem); if (br_overrun(&s.lc->b)) goto done; }
+        if (cx) { lc_run(s.lc, &s.lc->b, s.op, s.obase, (uint32_t)rem); if (br_overrun(&s.lc->b)) goto done; }
         else memcpy(s.op, s.lp, rem);
         s.op += rem;
     }
