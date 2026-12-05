@@ -47,6 +47,7 @@ static int do_compress(void) {
     if (read_all(&in, &n) < 0) { fprintf(stderr, "hz: failed to read input\n"); return 1; }
     hf_params p = hf_params_default();
     uint8_t *body, *side; size_t bn, sn;
+    if (n >= 0xFFFFFFF0u) { fprintf(stderr, "hz: input too large (limit is just under 4 GiB)\n"); return 1; } /* positions are 32-bit */
     uint32_t crc = hz_crc32c(in, n); /* of the original data: filter_encode rewrites the buffer in place */
     if (filter_encode(in, n, &side, &sn) < 0) { fprintf(stderr, "hz: out of memory\n"); return 1; }
     if (hf_compress(in, n, &p, &body, &bn) < 0) { fprintf(stderr, "hz: compression failed (input too large or out of memory)\n"); return 1; }
