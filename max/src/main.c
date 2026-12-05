@@ -37,11 +37,11 @@ static int do_compress(void) {
     if (read_all(stdin, &in, &n) < 0) { fprintf(stderr, "hz: failed to read input\n"); return 1; }
     hz_params p = hz_params_default();
     uint8_t *side, *body; size_t sn, bn;
+    uint32_t crc = hz_crc32c(in, n); /* of the original data: filter_encode rewrites the buffer in place */
     if (filter_encode(in, n, &side, &sn) < 0) { fprintf(stderr, "hz: out of memory\n"); return 1; }
     if (lz_compress(in, n, &p, &body, &bn) < 0) { fprintf(stderr, "hz: out of memory\n"); return 1; }
     uint8_t hdr[HZ_HEADER_SIZE + 4] = { HZ_MAGIC0, HZ_MAGIC1, HZ_VERSION };
     for (int i = 0; i < 8; i++) hdr[3 + i] = (uint8_t)((uint64_t)n >> (8 * i));
-    uint32_t crc = hz_crc32c(in, n);
     for (int i = 0; i < 4; i++) hdr[11 + i] = (uint8_t)(crc >> (8 * i));
     for (int i = 0; i < 4; i++) hdr[HZ_HEADER_SIZE + i] = (uint8_t)(sn >> (8 * i));
     if (write_all(hdr, sizeof hdr) < 0 || write_all(side, sn) < 0 || write_all(body, bn) < 0 || fflush(stdout) != 0) {
