@@ -140,7 +140,8 @@ if (A.proposeOnly) return { round: R, results, dropped }
 phase('Integrate')
 const integration = {}
 // Both tracks integrate at the same time (they touch different directories); the prompt covers git contention on main.
-await parallel(['max', 'fast'].map(track => async () => {
+// A.tracks limits a run to some tracks, so a track whose jobs are all done can integrate while the other's still run.
+await parallel((A.tracks || ['max', 'fast']).map(track => async () => {
   const cands = results.filter(r => r.track === track || r.track === 'both')
     .map(r => { const j = A.jobs.find(x => x.id === r.id) || {}; return { ...r, kind: j.kind || 'propose', maxGrowth: j.maxGrowth || 48 } })
   if (!cands.length) return
