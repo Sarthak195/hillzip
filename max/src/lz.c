@@ -2,7 +2,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#include <stdio.h>
 #include "hz.h"
 #include "mf.h"
 #include "rc.h"
@@ -293,10 +292,10 @@ static uint32_t mlit_price(const lz_model *m, unsigned ctx, unsigned byte, unsig
 /* ---- per-file literal context choice (encoder only) ----
  * Every candidate context function codes the same sample of the input as plain bytes under the real
  * adaptive bit model; the cheapest wins, and the default is kept unless the gain clears a margin. */
-typedef struct { uint8_t mode, lc, lp; uint16_t pen; } lit_cand; /* pen: cost factor in 1/1000 for decode footprint */
+typedef struct { uint8_t mode, lc, lp; } lit_cand;
 static const lit_cand lit_cands[] = {
     { LC_MODE_PLAIN, 5, 2 }, /* default, must be first */
-    { LC_MODE_PLAIN, 3, 0 }, { LC_MODE_PLAIN, 4, 0 }, { LC_MODE_PLAIN, 4, 1 }, { LC_MODE_PLAIN, 6, 0 }, { LC_MODE_PLAIN, 8, 0, 1030 },
+    { LC_MODE_PLAIN, 3, 0 }, { LC_MODE_PLAIN, 4, 0 }, { LC_MODE_PLAIN, 4, 1 }, { LC_MODE_PLAIN, 6, 0 }, { LC_MODE_PLAIN, 8, 0 },
     { LC_MODE_UTF8, 0, 0 }, { LC_MODE_SIGNED, 0, 0 }, { LC_MODE_SIGNED, 0, 2 }, { LC_MODE_HI2, 0, 0 }, { LC_MODE_MIX, 0, 0 },
     { LC_MODE_MIX, 0, 1 },
 };
@@ -355,8 +354,6 @@ static uint64_t lit_sample_cost(const lit_cand *k, const uint8_t *in, const uint
 }
 
 static void choose_litctx(hz_params *p, const uint8_t *in, size_t n) {
-    const char *ov = getenv("HZ_LITMODE");
-    if (ov) { int a, b, c; if (sscanf(ov, "%d,%d,%d", &a, &b, &c) == 3) { p->lit_mode = a; p->lc = b; p->lp = c; } return; }
     prob_t *probs = (prob_t *)malloc(sizeof(prob_t) << (LZ_LIT_BITS + 8));
     uint32_t *lpos = (uint32_t *)malloc((size_t)LIT_SAMPLE_CHUNK * LIT_SAMPLE_CHUNKS * sizeof *lpos);
     size_t nl = lpos ? lit_sample_positions(in, n, lpos) : 0;
@@ -366,8 +363,6 @@ static void choose_litctx(hz_params *p, const uint8_t *in, size_t n) {
     size_t bi = 0;
     for (size_t i = 1; i < nc; i++) {
         uint64_t c = lit_sample_cost(&lit_cands[i], in, lpos, nl, probs);
-        if (getenv("HZ_LITDBG")) fprintf(stderr, "cand %zu mode %d lc %d lp %d: %.4f\n", i, lit_cands[i].mode, lit_cands[i].lc, lit_cands[i].lp, (double)c / (double)base);
-        if (lit_cands[i].pen && n >= ((size_t)1 << 20)) c = c / 1000 * lit_cands[i].pen; /* small inputs: decode time is moot */
         if (c < best) { best = c; bi = i; }
     }
     if (bi && (double)best < (double)base * LIT_MARGIN) {
