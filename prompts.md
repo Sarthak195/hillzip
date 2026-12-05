@@ -226,6 +226,12 @@ The README answers both: "paca -9 corrupted the MinGW slice without an error" (i
 
 Claude Code answers a `/btw` question beside the main conversation, so the agent doing the work never saw these questions, and they are not in the session transcript. The agent found them in Claude Code's local prompt history: four from this session, not three, plus an empty `/btw` at 19:18. It logged all four above, each where it was asked, with its time. Their answers were not in the transcript either, so only the questions are logged, each with a pointer to where the record answers it.
 
+After the pass, the agent asked before pushing:
+
+| Question | Options | My answer |
+|---|---|---|
+| Extra-data pass and the /btw log are committed locally as 417068f (README section 'More data sets, after round 4', results/x/, bench/x/, prompts.md with the 4 /btw questions and decisions 48-52). Secret scan is clean and all 3 VMs are stopped. Push this commit to github.com/Sarthak195/hillzip main? | Push now (recommended) / I'll review first | **Push now** |
+
 
 ## 3b. Round plans I approved
 
