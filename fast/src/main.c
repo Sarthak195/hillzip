@@ -4,26 +4,61 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/mman.h>
+#endif
 #include "hf.h"
 #include "crc.h"
 #include "filter.h"
+
+/* Large buffers (input and output of a big file): on Linux a 2 MiB aligned mapping advised for transparent huge pages, which makes
+ * the first-touch faults (the main system cost of handling a big file) 512 times fewer. Anything else, or any failure, falls
+ * back to malloc. big_free accepts both kinds. */
+#define BIG_MIN ((size_t)2 << 20)
+#define BIG_ALIGN ((size_t)2 << 20)
+static struct { void *base, *p; size_t len; } bigs[2];
+static uint8_t *big_alloc(size_t n) {
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+    if (n >= BIG_MIN && n < SIZE_MAX - 2 * BIG_ALIGN) {
+        for (int i = 0; i < 2; i++) {
+            if (bigs[i].base) continue;
+            size_t len = (n + BIG_ALIGN - 1) & ~(BIG_ALIGN - 1);
+            uint8_t *m = (uint8_t *)mmap(NULL, len + BIG_ALIGN, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (m == (uint8_t *)MAP_FAILED) break;
+            uint8_t *a = (uint8_t *)(((uintptr_t)m + BIG_ALIGN - 1) & ~(uintptr_t)(BIG_ALIGN - 1));
+            madvise(a, len, MADV_HUGEPAGE);
+            bigs[i].base = m; bigs[i].p = a; bigs[i].len = len + BIG_ALIGN;
+            return a;
+        }
+    }
+#endif
+    return (uint8_t *)malloc(n);
+}
+static void big_free(uint8_t *p) {
+#ifdef __linux__
+    for (int i = 0; i < 2; i++) if (bigs[i].base && bigs[i].p == p) { munmap(bigs[i].base, bigs[i].len); bigs[i].base = NULL; return; }
+#endif
+    free(p);
+}
 
 /* Reads all of fd 0 into a malloc'ed buffer with HF_SLACK zeroed bytes after the data. */
 static int read_all(uint8_t **buf, size_t *len) {
     struct stat st;
     size_t cap = 1 << 20, n = 0;
     if (fstat(0, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) cap = (size_t)st.st_size + 1;
-    uint8_t *b = (uint8_t *)malloc(cap + HF_SLACK);
+    uint8_t *b = big_alloc(cap + HF_SLACK);
     if (!b) return -1;
     for (;;) {
         if (n == cap) {
-            if (cap > SIZE_MAX / 4) { free(b); return -1; }
-            uint8_t *nb = (uint8_t *)realloc(b, cap * 2 + HF_SLACK);
-            if (!nb) { free(b); return -1; }
+            if (cap > SIZE_MAX / 4) { big_free(b); return -1; }
+            uint8_t *nb = (uint8_t *)malloc(cap * 2 + HF_SLACK);
+            if (!nb) { big_free(b); return -1; }
+            memcpy(nb, b, n);
+            big_free(b);
             b = nb; cap *= 2;
         }
         ssize_t r = read(0, b + n, cap - n);
-        if (r < 0) { free(b); return -1; }
+        if (r < 0) { big_free(b); return -1; }
         if (r == 0) break;
         n += (size_t)r;
     }
@@ -57,7 +92,7 @@ static int do_compress(void) {
     buf_t sb = { 0, 0, 0 };
     if (buf_varint(&sb, (uint32_t)sn) || buf_put(&sb, side, sn)) { fprintf(stderr, "hz: out of memory\n"); return 1; }
     if (write_all(hdr, sizeof hdr) < 0 || write_all(sb.p, sb.n) < 0 || write_all(body, bn) < 0) { fprintf(stderr, "hz: write error\n"); return 1; }
-    free(body); free(in); free(side); free(sb.p);
+    free(body); big_free(in); free(side); free(sb.p);
     return 0;
 }
 
@@ -77,7 +112,7 @@ static int do_decompress(void) {
     if (size == 0) { /* the encoder writes just the header and a zero filter side length */
         if (body != 1 || in[HF_HEADER_SIZE]) { fprintf(stderr, "hz: trailing data after empty stream\n"); return 1; }
         if (want != hz_crc32c(NULL, 0)) { fprintf(stderr, "hz: checksum mismatch\n"); return 1; }
-        free(in);
+        big_free(in);
         return 0;
     }
     const uint8_t *ip = in + HF_HEADER_SIZE, *iend = in + n;
@@ -85,13 +120,13 @@ static int do_decompress(void) {
     if (get_varint(&ip, iend, &sn) || sn > (size_t)(iend - ip)) { fprintf(stderr, "hz: corrupt filter description\n"); return 1; }
     const uint8_t *side = ip;
     ip += sn;
-    uint8_t *out = (uint8_t *)malloc((size_t)size + HF_SLACK);
+    uint8_t *out = big_alloc((size_t)size + HF_SLACK);
     if (!out) { fprintf(stderr, "hz: cannot allocate %llu bytes\n", (unsigned long long)size); return 1; }
     if (hf_decompress(ip, (size_t)(iend - ip), out, (size_t)size) < 0) { fprintf(stderr, "hz: corrupt or truncated stream\n"); return 1; }
     if (filter_decode(out, (size_t)size, side, sn) < 0) { fprintf(stderr, "hz: corrupt filter description\n"); return 1; }
     if (hz_crc32c(out, (size_t)size) != want) { fprintf(stderr, "hz: checksum mismatch (data corrupt)\n"); return 1; }
     if (write_all(out, (size_t)size) < 0) { fprintf(stderr, "hz: write error\n"); return 1; }
-    free(out); free(in);
+    big_free(out); big_free(in);
     return 0;
 }
 
