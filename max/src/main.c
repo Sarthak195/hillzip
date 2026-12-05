@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "hz.h"
+#include "filter.h"
 
 static int read_all(FILE *f, uint8_t **buf, size_t *len) {
     size_t cap = (size_t)1 << 20, n = 0;
@@ -34,14 +35,16 @@ static int do_compress(void) {
     uint8_t *in; size_t n;
     if (read_all(stdin, &in, &n) < 0) { fprintf(stderr, "hz: failed to read input\n"); return 1; }
     hz_params p = hz_params_default();
-    uint8_t *body; size_t bn;
+    uint8_t *side, *body; size_t sn, bn;
+    if (filter_encode(in, n, &side, &sn) < 0) { fprintf(stderr, "hz: out of memory\n"); return 1; }
     if (lz_compress(in, n, &p, &body, &bn) < 0) { fprintf(stderr, "hz: out of memory\n"); return 1; }
-    uint8_t hdr[HZ_HEADER_SIZE] = { HZ_MAGIC0, HZ_MAGIC1, HZ_VERSION };
+    uint8_t hdr[HZ_HEADER_SIZE + 4] = { HZ_MAGIC0, HZ_MAGIC1, HZ_VERSION };
     for (int i = 0; i < 8; i++) hdr[3 + i] = (uint8_t)((uint64_t)n >> (8 * i));
-    if (write_all(hdr, sizeof hdr) < 0 || write_all(body, bn) < 0 || fflush(stdout) != 0) {
+    for (int i = 0; i < 4; i++) hdr[HZ_HEADER_SIZE + i] = (uint8_t)(sn >> (8 * i));
+    if (write_all(hdr, sizeof hdr) < 0 || write_all(side, sn) < 0 || write_all(body, bn) < 0 || fflush(stdout) != 0) {
         fprintf(stderr, "hz: write error\n"); return 1;
     }
-    free(body); free(in);
+    free(side); free(body); free(in);
     return 0;
 }
 
@@ -56,14 +59,21 @@ static int do_decompress(void) {
     for (int i = 0; i < 8; i++) size |= (uint64_t)in[3 + i] << (8 * i);
     if (size > (uint64_t)SIZE_MAX / 2) { fprintf(stderr, "hz: declared size too large\n"); return 1; }
     if (size == 0) {
-        if (n != HZ_HEADER_SIZE) { fprintf(stderr, "hz: trailing data after empty stream\n"); return 1; }
+        if (n != HZ_HEADER_SIZE + 4) { fprintf(stderr, "hz: trailing data after empty stream\n"); return 1; }
         free(in);
         return fflush(stdout) != 0;
     }
     uint8_t *out = (uint8_t *)malloc((size_t)size);
     if (!out) { fprintf(stderr, "hz: cannot allocate %llu bytes\n", (unsigned long long)size); return 1; }
     hz_params p = hz_params_default();
-    if (lz_decompress(in + HZ_HEADER_SIZE, n - HZ_HEADER_SIZE, out, (size_t)size, &p) < 0) {
+    if (n < HZ_HEADER_SIZE + 4) { fprintf(stderr, "hz: truncated stream\n"); return 1; }
+    size_t sn = 0;
+    for (int i = 0; i < 4; i++) sn |= (size_t)in[HZ_HEADER_SIZE + i] << (8 * i);
+    size_t used = HZ_HEADER_SIZE + 4;
+    if (sn > n - used) { fprintf(stderr, "hz: corrupt or truncated stream\n"); return 1; }
+    const uint8_t *side = in + used;
+    used += sn;
+    if (lz_decompress(in + used, n - used, out, (size_t)size, &p) < 0 || filter_decode(out, (size_t)size, side, sn) < 0) {
         fprintf(stderr, "hz: corrupt or truncated stream\n"); return 1;
     }
     if (write_all(out, (size_t)size) < 0 || fflush(stdout) != 0) { fprintf(stderr, "hz: write error\n"); return 1; }
