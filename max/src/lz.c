@@ -1005,6 +1005,8 @@ static int dec_piece(lz_ctx *c, const uint8_t *buf, size_t len, uint8_t *out, si
         }
         if (d.err) return -1;
     }
+    /* the encoder's flush writes exactly the bytes the decoder consumes: anything left over is trailing garbage */
+    if (d.p != d.end) return -1;
     *ppos = pos;
     return 0;
 }
@@ -1047,6 +1049,7 @@ int lz_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n, co
             memcpy(out + pos, ip, (size_t)raw);
             ip += raw; pos += (size_t)raw;
         }
+        if (ip != iend) goto done; /* trailing bytes after the last piece */
     }
     rc = 0;
 done:
