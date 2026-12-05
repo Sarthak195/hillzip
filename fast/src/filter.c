@@ -135,23 +135,55 @@ static void s16_inv(uint8_t *p, size_t n, unsigned w, unsigned ch, uint8_t *tmp)
     memcpy(p, tmp, 2 * m);
 }
 
-/* row width (in words) that makes vertical neighbours closest, or 0 when none is convincing */
-#define FLT_WMAX 4096
-static unsigned find_width(const uint8_t *p, size_t n, uint16_t *wbuf /* 32768 */) {
-    size_t m = n / 2, cnt = m < 32768 ? m : 32768;
-    if (cnt < 4 * 64) return 0;
+/* Row-width detection works on a sample of up to FLT_SAMPLE_W words from the middle of the block (wbuf). */
+#define FLT_WMAX 8192 /* widest row (in words) the search considers; also bounded by a quarter of the sample, and by the u16 side field */
+#define FLT_SAMPLE_W 32768
+#define FLT_COARSE 8192 /* words per lag in the coarse pass */
+#define FLT_NCAND 8
+static size_t width_sample(const uint8_t *p, size_t n, uint16_t *wbuf /* FLT_SAMPLE_W */) {
+    size_t m = n / 2, cnt = m < FLT_SAMPLE_W ? m : FLT_SAMPLE_W;
     for (size_t i = 0; i < cnt; i++) wbuf[i] = (uint16_t)rd16(p, (m - cnt) / 2 + i);
-    uint64_t s1 = 0;
-    for (size_t i = 1; i < cnt; i++) s1 += (uint32_t)abs((int)wbuf[i] - (int)wbuf[i - 1]);
-    double m1 = (double)s1 / (double)(cnt - 1), bm = 1e30;
-    unsigned bw = 0, wmax = (unsigned)(cnt / 4 < FLT_WMAX ? cnt / 4 : FLT_WMAX);
+    return cnt;
+}
+
+/* sum of |x[i] - x[i - w]| for i in [lo, hi), lo >= w; fits 32 bits for up to 65535 words */
+static inline uint32_t lag_sad(const uint16_t *x, size_t lo, size_t hi, size_t w) {
+    uint32_t s = 0;
+    for (size_t i = lo; i < hi; i++) { int d = (int)x[i] - (int)x[i - w]; s += (uint32_t)(d < 0 ? -d : d); }
+    return s;
+}
+
+static inline double lag_mean(const uint16_t *x, size_t cnt, size_t w) { return (double)lag_sad(x, w, cnt, w) / (double)(cnt - w); }
+
+/* row width (in words) that makes vertical neighbours closest, or 0 when none is convincing.
+ * Two passes keep a wide search cheap: every candidate width is scored on the same short stretch of the sample,
+ * then the best few are scored on the whole sample and the closest one wins (the smaller width on a tie). */
+static unsigned find_width(const uint8_t *p, size_t n, uint16_t *wbuf /* FLT_SAMPLE_W */) {
+    size_t cnt = width_sample(p, n, wbuf);
+    if (cnt < 4 * 64) return 0;
+    double m1 = lag_mean(wbuf, cnt, 1), bm = 1e30;
+    unsigned wmax = (unsigned)(cnt / 4 < FLT_WMAX ? cnt / 4 : FLT_WMAX), bw = 0;
+    size_t clo = wmax, chi = cnt < wmax + FLT_COARSE ? cnt : wmax + FLT_COARSE;
+    uint32_t cs[FLT_NCAND]; unsigned cw[FLT_NCAND], nc = 0;
     for (unsigned w = 8; w <= wmax; w++) {
-        uint32_t s = 0;
-        for (size_t i = w; i < cnt; i++) { int d = (int)wbuf[i] - (int)wbuf[i - w]; s += (uint32_t)(d < 0 ? -d : d); }
-        double mw = (double)s / (double)(cnt - w);
-        if (mw < bm) { bm = mw; bw = w; }
+        uint32_t s = lag_sad(wbuf, clo, chi, w);
+        if (nc == FLT_NCAND && s >= cs[nc - 1]) continue;
+        unsigned k = nc < FLT_NCAND ? nc++ : nc - 1;
+        while (k > 0 && cs[k - 1] > s) { cs[k] = cs[k - 1]; cw[k] = cw[k - 1]; k--; }
+        cs[k] = s; cw[k] = w;
+    }
+    for (unsigned k = 0; k < nc; k++) {
+        double mw = lag_mean(wbuf, cnt, cw[k]);
+        if (mw < bm || (mw == bm && cw[k] < bw)) { bm = mw; bw = cw[k]; }
     }
     return bm < 1.5 * m1 ? bw : 0;
+}
+
+/* does the row width w still look right for this block? (the criterion find_width applies to its winner) */
+static int width_still_pays(const uint8_t *p, size_t n, unsigned w, uint16_t *wbuf) {
+    size_t cnt = width_sample(p, n, wbuf);
+    if (cnt < 4 * 64 || w >= cnt) return 1;
+    return lag_mean(wbuf, cnt, w) <= 1.5 * lag_mean(wbuf, cnt, 1);
 }
 
 /* ---- statistics ---- */
@@ -231,7 +263,7 @@ int filter_encode(uint8_t *buf, size_t n, uint8_t **side, size_t *side_n) {
     uint16_t *cnt = (uint16_t *)malloc(65536 * sizeof *cnt);
     uint8_t *tab = (uint8_t *)malloc(2 * 65536);
     uint8_t *smp = (uint8_t *)calloc(FLT_BLK + HF_SLACK, 1);
-    uint16_t *wbuf = (uint16_t *)malloc(32768 * sizeof *wbuf);
+    uint16_t *wbuf = (uint16_t *)malloc(FLT_SAMPLE_W * sizeof *wbuf);
     int rc = -1, any = 0;
     if (!modes || !args || !tmp || !cnt || !tab || !smp || !wbuf) goto done;
     int hk = -1, hage = 0;           /* stride that last won/lost a trial, and how many blocks reused it */
@@ -274,7 +306,9 @@ int filter_encode(uint8_t *buf, size_t n, uint8_t **side, size_t *side_n) {
         if (bk < 0 || best >= 0.93 * h1) { hk = -1; continue; }
         /* the statistics only nominate a stride; a quick LZ pass over the whole block decides.
          * The verdict carries over to the following blocks that nominate the same stride. */
-        if (!(hk == bk && hage < 16)) {
+        /* a reused image width is checked against this block's sample: when it stops fitting (a second image of another
+         * width), the verdict is dropped and the block is searched afresh */
+        if (!(hk == bk && hage < 16 && !(hmode == FM_S16_2D && !width_still_pays(p, L, harg, wbuf)))) {
             unsigned cm[4], ca[4], nc = 0;
             if (FLT_STRIDE[bk] == 2 || FLT_STRIDE[bk] == 4) {
                 /* 16-bit samples: mono, interleaved stereo, and (mono) images with a detected row width */
