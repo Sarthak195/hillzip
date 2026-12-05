@@ -104,7 +104,7 @@ function integratorPrompt(track, cands) {
 You integrate round ${R} for track "${track}". ${cur}
 Candidate results from this round's jobs follow. They are claims: only scores you run yourself count.
 ${A.integratorTimeLimit ? A.integratorTimeLimit + '\n' : ''}${host ? `Measure everything on one VM, so every comparison shares a machine: every score you run, in every step below, is \`${SC} ...\`. If that VM cannot be reached, do not switch VMs: stop, and report it in notes with improved false.
-` : ''}${host && b ? `Before step 1, score main's ${track} code on that VM: \`${SC} ${track} ${REPO}\`. Its total_out must equal ${b.total_out}; if it does not, stop, and report it in notes with improved false. Use its ok, c_mbps and d_mbps as the current best's in the rule below. If its ok is false, or its c_mbps or d_mbps is more than 6% below the values above, that VM is not measuring normally: stop, and report it in notes with improved false.
+` : ''}${host && b ? `Before step 1, score main's ${track} code on that VM: \`${SC} ${track} ${REPO}\`. Its total_out must equal ${b.total_out}; if it does not, stop, and report it in notes with improved false. Use its ok, c_mbps and d_mbps as the current best's in the rule below. If its ok is false, or its c_mbps or d_mbps is more than 6% below the values above, wait 90 s and score it again, up to 4 tries in all (busy results do not count): the VMs have short slow spells. Use the first try that is within 6%. If none is, that VM is not measuring normally: stop, and report it in notes with improved false.
 ` : ''}${JSON.stringify(cands, null, 1)}
 Acceptance rule (apply it exactly). A verified result V improves on X when V.ok is true and one of these holds:
 - V.total_out < X.total_out;
