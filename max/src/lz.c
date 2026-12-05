@@ -683,6 +683,8 @@ int lz_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n, co
         }
         if (d.err) goto done;
     }
+    /* the encoder's flush writes exactly the bytes the decoder consumes: anything left over is trailing garbage */
+    if (d.p != d.end) goto done;
     rc = 0;
 done:
     free(c.m);
