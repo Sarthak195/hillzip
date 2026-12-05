@@ -6,10 +6,13 @@
 #include "mf.h"
 
 #ifndef F_DEPTH
-#define F_DEPTH 32
+#define F_DEPTH 48
 #endif
 #ifndef F_NICE
-#define F_NICE 128
+#define F_NICE 256
+#endif
+#ifndef F_SPAN
+#define F_SPAN HF_BLOCK
 #endif
 #ifndef F_PASSES
 #define F_PASSES 3
@@ -249,7 +252,7 @@ int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, 
     if (!e.m || !e.nd || !e.stk || !e.ms || !e.mc || !seqs || !lits || !pr || !st) goto fail;
     int have_seq_prices = 0;
     for (size_t bs = 0; bs < n;) {
-        size_t be = n - bs > HF_BLOCK ? bs + HF_BLOCK : n;
+        size_t be = n - bs > F_SPAN ? bs + F_SPAN : n;
         uint32_t L = (uint32_t)(be - bs), best_rep[HF_NREP], rep_try[HF_NREP];
         if (fill_cache(&e, bs, L)) goto fail;
         /* first prices: literal histogram of the block, sequence prices of the previous block */
