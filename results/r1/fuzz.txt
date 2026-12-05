@@ -1,0 +1,12 @@
+== max (cases, then exit-code counts; 0 = decoded, 1 = clean error)
+2100
+exit 0: 85 cases
+exit 1: 2015 cases
+== fast (cases, then exit-code counts; 0 = decoded, 1 = clean error)
+2100
+exit 0: 218 cases
+exit 1: 1882 cases
+== maxc (cases, then exit-code counts; 0 = decoded, 1 = clean error)
+2100
+exit 0: 85 cases
+exit 1: 2015 cases

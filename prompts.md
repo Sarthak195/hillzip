@@ -106,7 +106,19 @@ What the agents did:
 - **The integrator** then added a one-byte "short rep" that was not in my plan. Without it the merge (48,679,638 B) would not have beaten xz.
 - **The fast seed** cleared its speed target (1.55x brotli's unpack speed) but starts 20% bigger.
 
-The agents' integrator reported 2.59 / 117.5 for max, and the main agent's re-score is the number above. Sizes match exactly, but compress speed moved 6% between two runs of the same build. The speed verdicts against xz are therefore **provisional** until a serial, interleaved hz-versus-xz re-timing on an idle VM (`bench/compare-vm.sh`). The held-out per-file numbers have now been seen, so round 2 is planned from Silesia only, and a fresh, never-seen set will be fetched once for the final claim.
+The agents' integrator reported 2.59 / 117.5 for max, and the main agent's re-score is the number above. Sizes match exactly, but compress speed moved 6% between two runs of the same build. So the main agent re-timed max against xz on an idle VM: one job at a time, interleaved file by file, fastest of 3 compress and 5 decompress runs (`bench/compare-vm.sh`, raw data in `results/r1/compare-xz-*.jsonl`):
+
+| Corpus | hz max | xz -9e | Speed margin |
+|---|---|---|---|
+| Silesia | 2.51 / 114.8 MB/s | 2.13 / 93.5 MB/s | +18% compress, +23% decompress; faster on 8/12 and 11/12 files |
+| Held-out | 1.76 / 111.6 MB/s | 1.60 / 91.6 MB/s | +10% compress, +22% decompress; faster on 13/15 and 15/15 files |
+
+The main agent also checked safety and portability itself (`results/r1/fuzz.txt`):
+- **Fuzzing:** max (ARM assembly path), max (plain-C fallback) and fast were built with AddressSanitizer and UndefinedBehaviorSanitizer and fed 2,100 corrupted streams each: byte flips, truncations, garbage bodies and forged sizes. There were 0 crashes, 0 sanitizer reports and 0 hangs; every case decoded or failed cleanly.
+- **Silent corruption:** 85 corrupted max streams and 218 corrupted fast streams decoded without an error. The format has no checksum yet; xz stores a CRC64.
+- **Portability:** both tracks build warning-free for x86-64 and round-trip under qemu with identical compressed sizes.
+
+The held-out per-file numbers have now been seen. Round 2 is planned from Silesia only, and a fresh, never-seen set will be fetched once for the final claim.
 
 ## 4. Decision log
 
