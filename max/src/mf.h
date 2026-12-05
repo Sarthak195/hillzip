@@ -13,6 +13,7 @@
 #define MF_MIN_LEN 3 /* shortest match mf_find returns (shorter ones only come from rep distances) */
 #define MF_MAX_LEN 273 /* longest match the format codes */
 #define MF_MAX_MATCHES 288
+#define MF_BATCH 4 /* positions searched together by mf_find */
 #define MF_PAD 16 /* mf_new needs this many readable bytes after buf[n-1] */
 
 typedef struct { uint32_t len, dist; } mf_match; /* dist: 1 = previous byte */
@@ -29,10 +30,13 @@ void mf_free(mf *m);
 void mf_skip(mf *m, size_t to);
 
 /* Insert pos and list its matches: out[] holds strictly increasing lengths
- * (>= MF_MIN_LEN, <= maxlen), each with the smallest distance found for it.
- * Returns the number of entries. The search stops at the tree depth limit or
- * once a match reaches the nice length (then it is extended up to maxlen). */
-uint32_t mf_find(mf *m, size_t pos, uint32_t maxlen, mf_match *out);
+ * (>= MF_MIN_LEN, <= maxlen), each with the smallest distance found for it,
+ * where maxlen = min(MF_MAX_LEN, n - pos). Returns the number of entries.
+ * The search stops at the tree depth limit or once a match reaches the nice
+ * length (then it is extended up to maxlen). Positions must be asked for in
+ * increasing order; a few positions after pos may be searched ahead of time
+ * (their results are kept for their own call), so a later mf_skip over them is a no-op. */
+uint32_t mf_find(mf *m, size_t pos, mf_match *out);
 
 /* Length of common prefix of a and b, up to maxlen. */
 static inline uint32_t mf_match_len(const uint8_t *a, const uint8_t *b, uint32_t maxlen) {

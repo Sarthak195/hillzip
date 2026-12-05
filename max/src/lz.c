@@ -350,7 +350,7 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
             const uint32_t *reps = orep[cur];
             const uint32_t base = opt[cur].price;
 
-            uint32_t nm = mf_find(mf, ap, avail, mm);
+            uint32_t nm = mf_find(mf, ap, mm);
             uint32_t mainlen = nm ? mm[nm - 1].len : 0;
             uint32_t rl[LZ_NREP], rbest = 0;
             int rbi = 0, short_ok = 0;

@@ -18,6 +18,11 @@ struct mf {
     int hash_bits;
     int depth;
     uint32_t nice;
+    /* matches already found for the batch of positions [pbase, pbase + pn) (they are inserted in the trees too) */
+    size_t pbase;
+    unsigned pn;
+    uint32_t pcnt[MF_BATCH];
+    mf_match pres[MF_BATCH][MF_MAX_MATCHES];
 };
 
 /* Big tables are walked at random: ask for huge pages to cut TLB misses (a hint, ignored where unsupported). */
@@ -57,118 +62,168 @@ void mf_free(mf *m) {
     free(m->h3); free(m->h4); free(m->son); free(m);
 }
 
-/* Insert pos (needs pos + 4 <= n). If out is non-NULL, also list matches. */
-static inline uint32_t bt_step(mf *m, size_t pos, uint32_t maxlen, mf_match *out) {
-    const uint8_t *buf = m->buf, *cur = buf + pos;
-    uint32_t v;
-    memcpy(&v, cur, 4);
-    uint32_t i3 = ((v & 0xFFFFFFu) * 0x9E3779B1u) >> (32 - H3_BITS);
-    uint32_t i4 = (v * 0x85EBCA6Bu) >> (32 - m->hash_bits);
-    uint32_t c3 = m->h3[i3], c4 = m->h4[i4];
-    m->h3[i3] = (uint32_t)pos; m->h4[i4] = (uint32_t)pos;
-    {
-        /* hints only (no effect on the output): warm what the next positions will touch.
-         * h4 line three ahead, first candidate two ahead, children of the first candidate one ahead. */
-        const unsigned sh = 32 - m->hash_bits;
-        const size_t wm = m->wmask;
-        uint32_t v1, v2, v3;
-        memcpy(&v1, cur + 1, 4); memcpy(&v2, cur + 2, 4); memcpy(&v3, cur + 3, 4);
-        __builtin_prefetch(m->h4 + ((v3 * 0x85EBCA6Bu) >> sh));
-        uint32_t n2 = m->h4[(v2 * 0x85EBCA6Bu) >> sh];
-        if (n2 != NIL && pos - n2 < m->wsize) {
-            __builtin_prefetch(m->son + 2 * ((size_t)n2 & wm));
-            __builtin_prefetch(buf + n2);
-        }
-        uint32_t n1 = m->h4[(v1 * 0x85EBCA6Bu) >> sh];
-        if (n1 != NIL && pos - n1 < m->wsize) {
-            const uint32_t *pr = m->son + 2 * ((size_t)n1 & wm);
-            uint32_t k0 = pr[0], k1 = pr[1];
-            if (k0 != NIL) { __builtin_prefetch(m->son + 2 * ((size_t)k0 & wm)); __builtin_prefetch(buf + k0); }
-            if (k1 != NIL) { __builtin_prefetch(m->son + 2 * ((size_t)k1 & wm)); __builtin_prefetch(buf + k1); }
-        }
-    }
+/* One search-and-insert in progress. */
+typedef struct {
+    size_t pos;
+    const uint8_t *cur;
+    uint32_t *ptr0, *ptr1;
+    uint32_t len0, len1, cand, limit, best, count, maxlen;
+    int depth, active;
+    mf_match *out;
+} lane;
 
-    uint32_t limit = maxlen < m->nice ? maxlen : m->nice;
+static inline uint32_t hash3(uint32_t v) { return ((v & 0xFFFFFFu) * 0x9E3779B1u) >> (32 - H3_BITS); }
+static inline uint32_t hash4(const mf *m, uint32_t v) { return (v * 0x85EBCA6Bu) >> (32 - m->hash_bits); }
+
+/* Start inserting pos (needs pos + 4 <= n): take the hash heads, list the 3-byte candidate, set up the walk. */
+static inline void lane_init(mf *m, lane *L, size_t pos, uint32_t v, uint32_t i3, uint32_t i4, mf_match *out) {
+    const uint8_t *buf = m->buf, *cur = buf + pos;
+    const uint32_t c3 = m->h3[i3], c4 = m->h4[i4];
+    m->h3[i3] = (uint32_t)pos; m->h4[i4] = (uint32_t)pos;
+    const size_t rem = m->n - pos;
+    const uint32_t maxlen = rem < MF_MAX_LEN ? (uint32_t)rem : MF_MAX_LEN;
+    const uint32_t limit = maxlen < m->nice ? maxlen : m->nice;
     uint32_t count = 0, best = MF_MIN_LEN - 1;
-    const size_t wsize = m->wsize;
     if (out) {
-        if (c3 != NIL && pos - c3 < wsize) {
+        if (c3 != NIL && pos - c3 < m->wsize) {
             uint32_t w3;
             memcpy(&w3, buf + c3, 4);
             if (((w3 ^ v) & 0xFFFFFFu) == 0) {
                 out[0].len = 3; out[0].dist = (uint32_t)(pos - c3); count = 1; best = 3;
+                uint32_t l = mf_match_len(cur, cur - out[0].dist, limit);
+                if (l > best) { best = l; out[0].len = l; }
             }
         }
-        if (count) {
-            uint32_t l = mf_match_len(cur, cur - out[count - 1].dist, limit);
-            if (l > best) { best = l; out[count - 1].len = l; }
-        }
     }
+    const size_t cyc = pos & m->wmask;
+    L->pos = pos; L->cur = cur;
+    L->ptr1 = m->son + 2 * cyc; L->ptr0 = m->son + 2 * cyc + 1;
+    L->len0 = L->len1 = 0; L->cand = c4;
+    L->limit = limit; L->best = best; L->count = count; L->maxlen = maxlen;
+    L->depth = m->depth; L->active = 1; L->out = out;
+}
 
-    uint32_t *son = m->son, *ptr0, *ptr1;
-    size_t cyc = pos & m->wmask;
-    ptr1 = son + 2 * cyc;
-    ptr0 = son + 2 * cyc + 1;
-    uint32_t len0 = 0, len1 = 0, cand = c4;
-    int depth = m->depth;
-    for (;;) {
-        if (cand == NIL || pos - cand >= wsize || depth-- <= 0) { *ptr0 = NIL; *ptr1 = NIL; break; }
-        const uint32_t *pair = son + 2 * ((size_t)cand & m->wmask);
-        const uint8_t *pb = buf + cand;
-        /* both children are read up front, alongside the data, so the walk's critical path is
-         * one load plus a compare per level (the buffer has MF_PAD bytes of padding for the 8-byte loads) */
-        const uint32_t c0 = pair[0], c1 = pair[1];
-        uint32_t len = len0 < len1 ? len0 : len1;
-        uint64_t pw, cw;
-        memcpy(&pw, pb + len, 8);
-        memcpy(&cw, cur + len, 8);
-        const uint64_t x = pw ^ cw;
-        unsigned gt = 0;
-        if (x) {
-            len += (uint32_t)(__builtin_ctzll(x) >> 3);
-            gt = __builtin_bswap64(pw) < __builtin_bswap64(cw);
-        } else {
-            len += 8;
-            if (len < limit) len += mf_match_len(cur + len, pb + len, limit - len);
-        }
-        if (len > limit) len = limit;
-        if (out && len > best) {
-            best = len;
-            out[count].len = len; out[count].dist = (uint32_t)(pos - cand); count++;
-        }
-        if (len >= limit) { *ptr1 = c0; *ptr0 = c1; break; }
-        if (!x) gt = pb[len] < cur[len];
-        /* descend without a data-dependent branch: the compare outcome is a coin flip */
-        uint32_t *wr = gt ? ptr1 : ptr0;
-        uint32_t *nx = (uint32_t *)pair + gt;
-        *wr = cand;
-        ptr1 = gt ? nx : ptr1;
-        ptr0 = gt ? ptr0 : nx;
-        len1 = gt ? len : len1;
-        len0 = gt ? len0 : len;
-        cand = gt ? c1 : c0;
+/* One tree node of the walk. Clears L->active when the walk ends (and finishes the match list). */
+static inline void lane_step(const mf *m, lane *L) {
+    const size_t pos = L->pos, wsize = m->wsize;
+    const uint8_t *cur = L->cur, *buf = m->buf;
+    const uint32_t cand = L->cand, limit = L->limit;
+    if (cand == NIL || pos - cand >= wsize || L->depth-- <= 0) {
+        *L->ptr0 = NIL; *L->ptr1 = NIL;
+        goto done;
     }
-    if (count && best >= m->nice && maxlen > best) {
+    const uint32_t *pair = m->son + 2 * ((size_t)cand & m->wmask);
+    const uint8_t *pb = buf + cand;
+    /* both children are read up front, alongside the data, so the walk's critical path is
+     * one load plus a compare per level (the buffer has MF_PAD bytes of padding for the 8-byte loads) */
+    const uint32_t c0 = pair[0], c1 = pair[1];
+    uint32_t len = L->len0 < L->len1 ? L->len0 : L->len1;
+    uint64_t pw, cw;
+    memcpy(&pw, pb + len, 8);
+    memcpy(&cw, cur + len, 8);
+    const uint64_t x = pw ^ cw;
+    unsigned gt = 0;
+    if (x) {
+        len += (uint32_t)(__builtin_ctzll(x) >> 3);
+        gt = __builtin_bswap64(pw) < __builtin_bswap64(cw);
+    } else {
+        len += 8;
+        if (len < limit) len += mf_match_len(cur + len, pb + len, limit - len);
+    }
+    if (len > limit) len = limit;
+    if (L->out && len > L->best) {
+        L->best = len;
+        L->out[L->count].len = len; L->out[L->count].dist = (uint32_t)(pos - cand); L->count++;
+    }
+    if (len >= limit) { *L->ptr1 = c0; *L->ptr0 = c1; goto done; }
+    if (!x) gt = pb[len] < cur[len];
+    /* descend without a data-dependent branch: the compare outcome is a coin flip */
+    uint32_t *wr = gt ? L->ptr1 : L->ptr0;
+    uint32_t *nx = (uint32_t *)pair + gt;
+    *wr = cand;
+    L->ptr1 = gt ? nx : L->ptr1;
+    L->ptr0 = gt ? L->ptr0 : nx;
+    L->len1 = gt ? len : L->len1;
+    L->len0 = gt ? L->len0 : len;
+    L->cand = gt ? c1 : c0;
+    return;
+done:
+    L->active = 0;
+    if (L->count && L->best >= m->nice && L->maxlen > L->best) {
         /* the walk was capped at the nice length: extend the longest entry */
-        uint32_t l = best + mf_match_len(cur + best, cur + best - out[count - 1].dist, maxlen - best);
-        out[count - 1].len = l;
+        uint32_t l = L->best + mf_match_len(cur + L->best, cur + L->best - L->out[L->count - 1].dist, L->maxlen - L->best);
+        L->out[L->count - 1].len = l;
     }
-    return count;
+}
+
+/* Insert nb positions [pos, pos + nb) whose hash groups are pairwise distinct, walking their trees in
+ * lockstep: the walks are chains of cache misses, and independent chains overlap. out[j] (may be NULL)
+ * gets the matches of pos + j. Distinct groups make the walks independent, so the trees come out as
+ * if the positions had been inserted one after the other. */
+static inline void bt_batch(mf *m, size_t pos, unsigned nb, const uint32_t *vs, const uint32_t *i3s, const uint32_t *i4s,
+                            mf_match **outs, uint32_t *counts) {
+    lane L[MF_BATCH];
+    for (unsigned j = 0; j < nb; j++) lane_init(m, &L[j], pos + j, vs[j], i3s[j], i4s[j], outs ? outs[j] : NULL);
+    for (unsigned live = nb; live;) {
+        live = 0;
+        for (unsigned j = 0; j < nb; j++)
+            if (L[j].active) { lane_step(m, &L[j]); live += (unsigned)L[j].active; }
+    }
+    if (counts) for (unsigned j = 0; j < nb; j++) counts[j] = L[j].count;
+}
+
+/* How many positions starting at pos can be walked together (at most want, and only while pos + j + 4 <= n,
+ * with distinct hash groups). Fills the per-lane hashes. */
+static inline unsigned batch_prepare(const mf *m, size_t pos, unsigned want, uint32_t *vs, uint32_t *i3s, uint32_t *i4s) {
+    unsigned nb = 0;
+    if (pos + want > m->wsize) want = 1; /* a slot of the cyclic child array would be reused within the batch */
+    while (nb < want && pos + nb + 4 <= m->n) {
+        uint32_t v;
+        memcpy(&v, m->buf + pos + nb, 4);
+        uint32_t a = hash3(v), b = hash4(m, v);
+        unsigned j = 0;
+        while (j < nb && i3s[j] != a && i4s[j] != b) j++;
+        if (j < nb) break;
+        vs[nb] = v; i3s[nb] = a; i4s[nb] = b; nb++;
+    }
+    return nb;
 }
 
 void mf_skip(mf *m, size_t to) {
-    size_t n = m->n;
-    for (size_t i = m->next; i < to; i++) {
-        if (i + 4 > n) continue;
-        size_t rem = n - i;
-        bt_step(m, i, rem < MF_MAX_LEN ? (uint32_t)rem : MF_MAX_LEN, NULL);
+    uint32_t vs[MF_BATCH], i3s[MF_BATCH], i4s[MF_BATCH];
+    while (m->next < to) {
+        size_t i = m->next;
+        if (i + 4 > m->n) { m->next = to; break; }
+        size_t left = to - i;
+        unsigned nb = batch_prepare(m, i, left < MF_BATCH ? (unsigned)left : MF_BATCH, vs, i3s, i4s);
+        bt_batch(m, i, nb, vs, i3s, i4s, NULL, NULL);
+        m->next = i + nb;
     }
-    if (to > m->next) m->next = to;
 }
 
-uint32_t mf_find(mf *m, size_t pos, uint32_t maxlen, mf_match *out) {
+uint32_t mf_find(mf *m, size_t pos, mf_match *out) {
+    if (pos >= m->pbase && pos - m->pbase < m->pn) {
+        unsigned j = (unsigned)(pos - m->pbase);
+        memcpy(out, m->pres[j], m->pcnt[j] * sizeof(mf_match));
+        return m->pcnt[j];
+    }
     mf_skip(m, pos);
-    m->next = pos + 1;
-    if (maxlen < 4 || pos + 4 > m->n) return 0;
-    return bt_step(m, pos, maxlen, out);
+    if (pos + 4 > m->n) { m->next = pos + 1; return 0; }
+    uint32_t vs[MF_BATCH], i3s[MF_BATCH], i4s[MF_BATCH];
+    unsigned nb = batch_prepare(m, pos, MF_BATCH, vs, i3s, i4s);
+    mf_match *outs[MF_BATCH];
+    for (unsigned j = 0; j < nb; j++) outs[j] = m->pres[j];
+    {   /* hints only (no effect on the output): warm the hash heads of the next batch */
+        const unsigned sh = 32 - m->hash_bits;
+        for (unsigned j = 0; j < MF_BATCH; j++) {
+            uint32_t v;
+            memcpy(&v, m->buf + pos + MF_BATCH + j, 4);
+            __builtin_prefetch(m->h4 + ((v * 0x85EBCA6Bu) >> sh));
+        }
+    }
+    bt_batch(m, pos, nb, vs, i3s, i4s, outs, m->pcnt);
+    m->pbase = pos; m->pn = nb;
+    m->next = pos + nb;
+    memcpy(out, m->pres[0], m->pcnt[0] * sizeof(mf_match));
+    return m->pcnt[0];
 }
