@@ -24,7 +24,9 @@ static int fw_flush(fw_t *w) {
 
 typedef struct { int valid, tlog; uint16_t norm[FSE_MAXALPHA]; } tab_t;
 static tab_t g_prev[NTAB];
-void seqs_reset(void) { memset(g_prev, 0, sizeof g_prev); }
+static tab_t g_lcur[NTAB];
+static int g_lkind[NTAB], g_lslog[NS], g_lvalid;
+void seqs_reset(void) { memset(g_prev, 0, sizeof g_prev); g_lvalid = 0; }
 size_t seqs_state_size(void) { return sizeof g_prev; }
 void seqs_state_get(void *dst) { memcpy(dst, g_prev, sizeof g_prev); }
 void seqs_state_set(const void *src) { memcpy(g_prev, src, sizeof g_prev); }
@@ -177,6 +179,9 @@ int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode) {
         }
         if (slog[k] < 0) return -1;
     }
+    for (int t = 0; t < NTAB; t++) { g_lkind[t] = kind[t]; g_lcur[t] = cur[t]; }
+    for (int k = 0; k < NS; k++) g_lslog[k] = slog[k];
+    g_lvalid = 1;
     buf_t hdr = { 0, 0, 0 }, str = { 0, 0, 0 }, raw = { 0, 0, 0 };
     fct_t *ct = (fct_t *)malloc(NTAB * sizeof *ct);
     int rc = ct ? 0 : -1;
@@ -240,4 +245,44 @@ int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode) {
     }
     free(hdr.p); free(str.p); free(raw.p); free(ct);
     return rc ? -1 : 0;
+}
+
+/* Read-only cost export for the parser: bit cost (times unit, rounded) of every symbol of every table as chosen by
+ * the last seqs_encode call, out[t * FSE_MAXALPHA + s] = log2(2^tlog / norm). A symbol a table lacks is priced from
+ * the pooled distribution of its stream; a context without a table uses the pooled price. Returns -1 before any call. */
+#ifndef PR_NONE
+#define PR_NONE 4.0
+#endif
+#ifndef PR_UNA
+#define PR_UNA 4.0
+#endif
+#ifndef PR_UNB
+#define PR_UNB 2.0
+#endif
+int seqs_export_costs(uint16_t *out, int unit) {
+    if (!g_lvalid) return -1;
+    for (int k = 0; k < NS; k++) {
+        const int alpha = g_alpha[k], slog = g_lslog[k], t0 = fse_first(k), t1 = fse_end(k);
+        uint32_t pn[FSE_MAXALPHA] = { 0 };
+        int nt = 0;
+        for (int t = t0; t < t1; t++) {
+            if (g_lkind[t] == TK_NONE) continue;
+            nt++;
+            for (int s = 0; s < alpha; s++) pn[s] += g_lcur[t].norm[s];
+        }
+        double pool[FSE_MAXALPHA];
+        const double ptot = (double)nt * (double)(1u << slog);
+        for (int s = 0; s < alpha; s++) pool[s] = nt ? (pn[s] ? log2(ptot / pn[s]) : log2(ptot) + 3.0) : 4.0;
+        for (int t = t0; t < t1; t++) {
+            for (int s = 0; s < alpha; s++) {
+                double c;
+                if (g_lkind[t] == TK_NONE) c = pool[s] + PR_NONE;
+                else if (g_lcur[t].norm[s]) c = slog - log2((double)g_lcur[t].norm[s]);
+                else { c = pool[s] + PR_UNA; if (c > slog + PR_UNB) c = slog + PR_UNB; }
+                int v = (int)(c * unit + 0.5);
+                out[t * FSE_MAXALPHA + s] = (uint16_t)(v < 0 ? 0 : v > 30 * unit ? 30 * unit : v);
+            }
+        }
+    }
+    return 0;
 }

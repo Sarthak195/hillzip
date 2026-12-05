@@ -7,25 +7,31 @@ typedef struct {
     uint8_t *op, *oend;
     const uint8_t *obase, *lp, *lend;
     uint32_t rep[HF_NREP];
+    lctx_t *lc;        /* context-coded literals (cx mode) */
+    uint32_t lleft;    /* literals left in the block (cx mode) */
 } dec_t;
 
-/* Run one sequence; ml is length - HF_MINMATCH. Returns -1 on any violation. */
-static inline __attribute__((always_inline)) int exec_seq(dec_t *s, uint32_t ll, uint32_t ml, uint32_t ofv) {
+/* Run one sequence with its distance already resolved (rep_apply); ml is length - HF_MINMATCH. Returns -1 on any violation. */
+static inline __attribute__((always_inline)) int exec_d(dec_t *s, uint32_t ll, uint32_t ml, uint32_t d, const int cx) {
     uint8_t *op = s->op;
     const uint8_t *lp = s->lp;
     size_t mlen = (size_t)ml + HF_MINMATCH;
-    if (UNLIKELY(ll > (size_t)(s->lend - lp))) return -1;
+    if (UNLIKELY(ll > (cx ? (size_t)s->lleft : (size_t)(s->lend - lp)))) return -1;
     if (UNLIKELY(ll + mlen > (size_t)(s->oend - op))) return -1;
-    uint32_t d = rep_apply(s->rep, ofv);
     if (UNLIKELY(d > (size_t)(op + ll - s->obase))) return -1;
-    memcpy(op, lp, 16);
-    if (UNLIKELY(ll > 16)) {
-        uint8_t *t = op + 16, *te = op + ll;
-        const uint8_t *q = lp + 16;
-        do { memcpy(t, q, 16); t += 16; q += 16; } while (t < te);
+    if (cx) {
+        lc_run(s->lc, op, s->obase, ll);
+        s->lleft -= ll;
+    } else {
+        memcpy(op, lp, 16);
+        if (UNLIKELY(ll > 16)) {
+            uint8_t *t = op + 16, *te = op + ll;
+            const uint8_t *q = lp + 16;
+            do { memcpy(t, q, 16); t += 16; q += 16; } while (t < te);
+        }
+        s->lp = lp + ll;
     }
     op += ll;
-    s->lp = lp + ll;
     uint8_t *t = op, *te = op + mlen;
     const uint8_t *q = op - d;
     if (LIKELY(d >= 16)) {
@@ -40,6 +46,20 @@ static inline __attribute__((always_inline)) int exec_seq(dec_t *s, uint32_t ll,
     }
     s->op = op + mlen;
     return 0;
+}
+
+/* Same result as rep_apply (hf.h) but written as selects, so the unpredictable ofv class costs no mispredict. */
+static inline __attribute__((always_inline)) uint32_t rep_sel(uint32_t rep[HF_NREP], uint32_t ofv) {
+    uint32_t r0 = rep[0], r1 = rep[1], r2 = rep[2];
+    uint32_t d = ofv == 0 ? r0 : ofv == 1 ? r1 : ofv == 2 ? r2 : ofv - 2;
+    rep[0] = d;
+    rep[1] = ofv == 0 ? r1 : r0;
+    rep[2] = ofv <= 1 ? r2 : r1;
+    return d;
+}
+
+static inline __attribute__((always_inline)) int exec_seq(dec_t *s, uint32_t ll, uint32_t ml, uint32_t ofv, const int cx) {
+    return exec_d(s, ll, ml, rep_apply(s->rep, ofv), cx);
 }
 
 typedef struct { int valid[NTAB], tlog[NTAB]; fd_t dt[NTAB][1 << FSE_MAXLOG]; } dtab_t;
@@ -97,13 +117,13 @@ static int read_norm(br_t *b, uint16_t *norm, int alpha, int tlog) {
     return rem ? -1 : 0;
 }
 
-static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *end, unsigned mode, uint32_t nseq) {
+static inline __attribute__((always_inline)) int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *end, unsigned mode, uint32_t nseq, const int cx) {
     const uint8_t *p = *pp;
     if (mode == SM_RAW) {
         for (uint32_t i = 0; i < nseq; i++) {
             uint32_t ll, ml, ofv;
             if (get_varint(&p, end, &ll) || get_varint(&p, end, &ml) || get_varint(&p, end, &ofv)) return -1;
-            if (exec_seq(s, ll, ml, ofv)) return -1;
+            if (exec_seq(s, ll, ml, ofv, cx)) return -1;
         }
         *pp = p;
         return 0;
@@ -141,63 +161,106 @@ static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *e
     rb_t r;
     r.base = p; r.ptr = ssize;
     r.consumed = 8 * (int64_t)ssize - (8 * ((int64_t)ssize - 1) + (31 - __builtin_clz(p[ssize - 1])));
-    const fd_t *dl = tabs->dt[0], *dm = tabs->dt[T_ML], *dof = tabs->dt[T_OF], *dlo = tabs->dt[T_LO];
+    /* the context-selected tables are indexed as row [ctx][state] of tabs->dt, never past the end of one row */
+    fd_t (*dl)[1 << FSE_MAXLOG] = tabs->dt + 0, (*dm)[1 << FSE_MAXLOG] = tabs->dt + T_ML, (*dof)[1 << FSE_MAXLOG] = tabs->dt + T_OF;
+    const fd_t *dlo = tabs->dt[T_LO];
     rb_refill(&r);
     uint32_t sl = rb_get(&r, (unsigned)slog[0]), sm = rb_get(&r, (unsigned)slog[1]), so = rb_get(&r, (unsigned)slog[2]), sx = rb_get(&r, (unsigned)slog[3]);
     uint32_t plb = 0, pmb = 0;
-#define SEQ(LAST) do { \
+    /* Sequences are decoded in chunks into a small array (stage 1), their distances are resolved with a prefetch of each
+     * match source (stage 2), then they are executed (stage 3). This keeps the serial FSE chain free of the copy loops'
+     * mispredicted branches and gives the prefetches a chunk's worth of lead time. */
+    enum { CH = 128 };
+    uintptr_t ppos = (uintptr_t)s->op; /* predicted output position, only used to aim prefetches */
+    uint32_t rep[HF_NREP] = { s->rep[0], s->rep[1], s->rep[2] };
+    struct { uint32_t ll, ml, d; } q[CH];
+    uint32_t used = 0, unused = 0; /* bit t: table t was selected by a context / is marked unused (kind 3) by this block */
+    for (int t = 0; t < NTAB; t++) unused |= (uint32_t)(kind[t] == 3) << t;
+#define SEQ(LAST, J) do { \
         rb_refill(&r); \
-        fd_t el = dl[((size_t)ll_ctx(plb, pmb) << FSE_MAXLOG) + sl]; \
+        uint32_t cl = ll_ctx(plb, pmb); \
+        fd_t el = dl[cl][sl]; \
         if (!(LAST)) sl = (el.nstate + rb_get(&r, el.nb)) & FSE_MAXSTATE; \
-        fd_t em = dm[((size_t)ml_ctx(el.vbase) << FSE_MAXLOG) + sm]; \
+        uint32_t cm = ml_ctx(el.vbase); \
+        fd_t em = dm[cm][sm]; \
         if (!(LAST)) sm = (em.nstate + rb_get(&r, em.nb)) & FSE_MAXSTATE; \
-        fd_t eo = dof[((size_t)of_ctx(el.vbase, em.vbase) << FSE_MAXLOG) + so]; \
+        uint32_t co = of_ctx(el.vbase, em.vbase); \
+        fd_t eo = dof[co][so]; \
         if (!(LAST)) so = (eo.nstate + rb_get(&r, eo.nb)) & FSE_MAXSTATE; \
+        used |= (1u << cl) | (1u << (T_ML + cm)) | (1u << (T_OF + co)); \
         uint32_t low = 0; \
         if (eo.vbase >= 16) { \
+            used |= 1u << T_LO; \
             fd_t ex = dlo[sx]; \
             low = ex.vbase; \
             sx = (ex.nstate + rb_get(&r, ex.nb)) & FSE_MAXSTATE; \
         } \
         plb = el.vbase; pmb = em.vbase; \
-        rb_refill(&r); \
-        uint32_t ll = el.vbase + rb_get(&r, el.xbits); \
-        uint32_t ml = em.vbase + rb_get(&r, em.xbits); \
-        uint32_t ofv = of_join(eo.vbase + rb_get(&r, eo.xbits), low); \
-        if (exec_seq(s, ll, ml, ofv)) return -1; \
+        /* refill only if the window cannot hold the extra bits */ \
+        if (r.consumed + el.xbits + em.xbits + eo.xbits > 64) rb_refill(&r); \
+        q[J].ll = el.vbase + rb_get(&r, el.xbits); \
+        q[J].ml = em.vbase + rb_get(&r, em.xbits); \
+        uint32_t d_ = rep_sel(rep, of_join(eo.vbase + rb_get(&r, eo.xbits), low)); \
+        q[J].d = d_; \
+        ppos += q[J].ll; \
+        __builtin_prefetch((const void *)(ppos - d_)); \
+        ppos += (size_t)q[J].ml + HF_MINMATCH; \
     } while (0)
-    for (uint32_t i = 0; i + 1 < nseq; i++) SEQ(0);
-    SEQ(1);
+    for (uint32_t done = 0; done < nseq;) {
+        uint32_t n = nseq - done < CH ? nseq - done : CH, m = n;
+        int last = done + n == nseq;
+        if (last) m--;
+        for (uint32_t j = 0; j < m; j++) SEQ(0, j);
+        if (last) SEQ(1, m);
+        for (uint32_t j = 0; j < n; j++) if (exec_d(s, q[j].ll, q[j].ml, q[j].d, cx)) return -1;
+        done += n;
+    }
 #undef SEQ
-    if (8 * r.ptr != r.consumed) return -1;
+    memcpy(s->rep, rep, sizeof rep); /* repeat offsets carry over to the next block */
+    if (8 * r.ptr != r.consumed || (used & unused)) return -1; /* a context selected a table the block marks unused: corrupt */
     *pp = p + ssize;
     return 0;
 }
 
+static int seqs_run_lit(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *end, unsigned mode, uint32_t nseq) { return seqs_run(s, tabs, pp, end, mode, nseq, 0); }
+static int seqs_run_ctx(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *end, unsigned mode, uint32_t nseq) { return seqs_run(s, tabs, pp, end, mode, nseq, 1); }
+
 int hf_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n) {
     const uint8_t *ip = in, *iend = in + in_n;
-    dec_t s = { out, out + out_n, out, NULL, NULL, { 1, 4, 8 } };
+    dec_t s = { out, out + out_n, out, NULL, NULL, { 1, 4, 8 }, NULL, 0 };
     int rc = -1;
     uint8_t *litbuf = (uint8_t *)malloc(HF_BLOCK + HF_SLACK);
     dtab_t *tabs = (dtab_t *)calloc(1, sizeof *tabs);
-    if (!litbuf || !tabs) { free(litbuf); free(tabs); return -1; }
+    s.lc = (lctx_t *)malloc(sizeof(lctx_t));
+    if (!litbuf || !tabs || !s.lc) { free(litbuf); free(tabs); free(s.lc); return -1; }
+    s.lc->valid = 0;
     while (s.op < s.oend) {
         if (ip >= iend) goto done;
         unsigned hb = *ip++;
         uint32_t nlits, nseq;
-        if (hb & ~7u) goto done;
+        if (hb == HF_BLOCK_RAW) {
+            uint32_t rn;
+            if (get_varint(&ip, iend, &rn) || rn == 0 || rn > (size_t)(s.oend - s.op) || rn > (size_t)(iend - ip)) goto done;
+            memcpy(s.op, ip, rn);
+            s.op += rn; ip += rn;
+            continue;
+        }
+        if (hb & ~15u) goto done;
+        if ((hb & 8) && (hb & 3) != LM_CTX) goto done;
         if (get_varint(&ip, iend, &nlits) || nlits > HF_BLOCK) goto done;
-        if (lits_decode(&ip, iend, hb & 3, nlits, litbuf, &s.lp)) goto done;
-        s.lend = s.lp + nlits;
+        const int cx = (hb & 3) == LM_CTX;
+        if (cx) { if (lits_ctx_init(s.lc, &ip, iend, nlits, (hb >> 3) & 1)) goto done; s.lleft = nlits; }
+        else { if (lits_decode(&ip, iend, hb & 3, nlits, litbuf, &s.lp)) goto done; s.lend = s.lp + nlits; }
         if (get_varint(&ip, iend, &nseq) || nseq > HF_BLOCK) goto done;
-        if (nseq && seqs_run(&s, tabs, &ip, iend, (hb >> 2) & 1, nseq)) goto done;
-        size_t rem = (size_t)(s.lend - s.lp);
+        if (nseq && (cx ? seqs_run_ctx : seqs_run_lit)(&s, tabs, &ip, iend, (hb >> 2) & 1, nseq)) goto done;
+        size_t rem = cx ? (size_t)s.lleft : (size_t)(s.lend - s.lp);
         if (rem > (size_t)(s.oend - s.op)) goto done;
-        memcpy(s.op, s.lp, rem);
+        if (cx) { lc_run(s.lc, s.op, s.obase, (uint32_t)rem); if (br_overrun(&s.lc->b)) goto done; }
+        else memcpy(s.op, s.lp, rem);
         s.op += rem;
     }
     rc = ip == iend ? 0 : -1;
 done:
-    free(litbuf); free(tabs);
+    free(litbuf); free(tabs); free(s.lc);
     return rc;
 }
