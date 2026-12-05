@@ -120,6 +120,25 @@ The main agent also checked safety and portability itself (`results/r1/fuzz.txt`
 
 The held-out per-file numbers have now been seen. Round 2 is planned from Silesia only, and a fresh, never-seen set will be fetched once for the final claim.
 
+**After round 1, the agent asked me:**
+
+| Question (agent) | Options offered | My answer |
+|---|---|---|
+| The merging agent added an idea I had not approved: a one-byte short rep. Without it max is 48.68 MB, above xz. Keep it? | Keep it, logged as unapproved / Revert it | **Keep it, logged as unapproved** |
+| M3's decoder uses ARM inline assembly with a plain-C fallback; the agent fuzzed and round-tripped the fallback itself. Keep the asm? (131 vs 105 MB/s decode) | Keep asm + C fallback / Pure C only | **Keep asm + C fallback** |
+
+**Round 2** (2026-12-05), planned from Silesia gaps only. Max is still behind xz on nci (+2.1%), xml (+1.2%) and samba (+0.4%). Fast is 20% bigger than brotli overall and 48% bigger on nci, the same parser weakness max had before M1.
+
+| Job | Track | What it tries | My decision |
+|---|---|---|---|
+| M4 Faster compressor | max | Same output bytes, faster compression, to make room for deeper search | **Run** |
+| M5 Smarter adaptation | max | Two-rate or state-dependent probability adaptation across the model | **Run** |
+| M6 Format-aware filters | max | Detect x86 code and records/16-bit samples statistically; BCJ, delta, byte-plane transforms before LZ (xz with its own filters reported too) | **Run** |
+| X1 Checksum, both tracks | both | CRC32C of the original data so corruption is detected, like xz's CRC64 | **Run** |
+| F1 Optimal parsing | fast | Price-based parsing on a binary-tree match finder, priced by real Huffman costs | **Run** |
+| F2 Context-modelled literals | fast | Several literal Huffman tables chosen by the previous byte's class | **Run** |
+| F3 tANS for sequences | fast | Fractional-bit tANS instead of Huffman for length and offset codes | **Run** |
+
 ## 4. Decision log
 
 | # | Decision | Made by | Why |
@@ -140,6 +159,8 @@ The held-out per-file numbers have now been seen. Round 2 is planned from Silesi
 | 14 | Round 1, max track: the integrator sub-agent merged M1 (optimal parser) and M3 (fast decoder). It then **ported** M2 (matched literals, an approved job) onto M1's new parser, which counts as combining. M2 itself introduced the stream format change (HZ_VERSION 1, a 2-byte parameter prefix). The integrator also added one idea of its own that was **not in the plan I approved**: a one-byte "short rep" match (commit 9ba79ea). Result: 48,280,261 bytes (xz -9e: 48,456,004). Without the short rep the merge was 48,679,638 bytes, still bigger than xz. | Agent (round-1 integrator sub-agent, inside the workflow, no channel to me) | Each step was re-scored by `bench/score`. The main agent found the unapproved addition by listing the integrator's own commits, and asked me afterwards (section 3b) |
 | 15 | Round 1, fast track: the integrator sub-agent merged F0 (the seed), the only candidate. Re-scored at 59,567,107 bytes, 3.67 MB/s pack, 566 MB/s unpack: clears both speed gates and the 475 MB/s seed target, but is 20% bigger than brotli -11 (49,564,563) | Agent (round-1 integrator sub-agent) | Per the approved plan |
 | 16 | From round 2, sub-agents may not edit this log or `prompts/`. They return open questions in their result, and the main agent asks me and records the answers. Integrators may only combine approved jobs; their own ideas come back as suggestions for my next plan. | Agent | In round 1, sub-agents wrote rows here in my first-person voice and one integrator shipped an idea I had not approved. Both break this log's promise that my words are mine and my decisions are mine. |
+| 17 | Keep the integrator's unapproved short rep, recorded as unapproved; keep the ARM inline assembly with its tested C fallback | Me | See section 3b |
+| 18 | Round 2 runs all seven proposed jobs. X1 is a feature, not a size gain: integrators may merge it if it passes the gates and grows the output by at most 4 bytes per file | Me (jobs), agent (the X1 acceptance allowance) | A checksum always costs a few bytes, so the normal "smaller or faster" rule would reject it |
 
 ## 5. Agent-written briefs for sub-agents
 

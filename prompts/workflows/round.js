@@ -60,6 +60,17 @@ function proposerPrompt(job) {
   const wt = `${WT}/r${R}-${job.id}`
   const setup = `Setup: \`git -C ${REPO} worktree add -b climb/r${R}-${job.id} ${wt} main\` (if git reports a lock, wait 5 s and retry). Work only inside ${wt}.`
   const ret = `Return: id ("${job.id}"), track ("${job.track}"), branch, commit (full sha of your branch tip), ok, total_out, c_mbps, d_mbps (all from your last score of that tip), score_runs, summary (at most 3 sentences: what you changed, what moved, what you learned), per_file ("file:bytes" for all 12 files from that score, comma-separated).`
+  if (job.kind === 'feature') {
+    return `${COMMON}
+
+You are job ${job.id} in round ${R}. The project owner approved this job as: "${job.idea}"
+This is a feature, not a size improvement. It applies to ${job.track === 'both' ? 'both tracks (max/ and fast/)' : 'track ' + job.track}.
+What to do: ${job.detail}
+Current best on main: max: ${bestLine('max')} fast: ${bestLine('fast')}
+${setup}
+Score every track you changed with \`bench/score <track> ${wt}\`. The feature may grow total_out by at most 4 bytes per file (48 bytes on Silesia) and must keep both speed gates. Use at most ${job.maxRuns} score runs.
+${ret} Set track to "${job.track}". Report the max numbers in total_out/c_mbps/d_mbps, and put the fast numbers (total_out, c_mbps, d_mbps) in your summary.`
+  }
   if (job.kind === 'seed') {
     return `${COMMON}
 
@@ -98,6 +109,7 @@ If X.ok is false, or X is none, any ok V improves on it.
 Steps:
 1. For each candidate that claims to improve on the current best, re-score its branch tip yourself: \`bench/score ${track} <its worktree path>\`. The worktree path is ${WT}/r${R}-<id>. If it is missing, create a fresh worktree from the branch.
 2. Combine. Create a worktree ${WT}/r${R}-${track}-merge on a new branch climb/r${R}-${track}-merge, starting at the best verified improver's tip. Try adding each other verified improver with git merge or cherry-pick, resolving conflicts so that both ideas work. Re-score after each addition. Keep it only if the combined result improves on the running candidate by the rule; otherwise \`git reset --hard\` back. When it is cheap, also try a non-improving candidate that complements an accepted one, for example a decoder speed-up that lets a model gain fit under the decode gate. Use at most 6 score runs in this step.
+Candidates with kind "feature" are owner-approved features, not size improvements. Apply each one last, on top of the combined candidate, and keep it if the re-score is ok and total_out grew by at most 4 bytes per file (48 bytes on Silesia). A feature whose track is "both" changes max/ and fast/ on one branch: take only your track's directory (\`git checkout <branch> -- ${track}/\` on your merge branch, then commit), so the other track's integrator decides its own half.
 Scope: combine only the approved jobs above. Porting an approved job's idea onto the merged base counts as combining when a plain merge does not apply. Do not add ideas of your own, however small; list them in notes as suggestions for the owner's next plan.
 3. If the final candidate improves on the current best, merge it into main from ${REPO} (the main worktree): \`git merge --no-ff climb/r${R}-${track}-merge -m "climb(${track}): round ${R}: <short summary>"\`. Main may have moved because another track was integrated first. That is fine: the tracks touch different directories. Never force, and never rewrite history.
 4. Append one JSON line per candidate to ${REPO}/climb/${track}.jsonl: {"round":${R},"id":...,"branch":...,"commit":...,"idea":...,"claimed_total_out":...,"verified_total_out":<number or null>,"c_mbps":...,"d_mbps":...,"ok":...,"kept":<bool>,"note":"<one line>"}. Then add one line {"round":${R},"id":"merge","commit":"<sha of the merged code>","total_out":...,"c_mbps":...,"d_mbps":...,"ok":...,"merged":[ids]}. Create the file if it is missing. Commit it on main with \`git add climb/${track}.jsonl\`.
@@ -119,7 +131,8 @@ if (dropped.length) log(`No result from: ${dropped.join(', ')}`)
 phase('Integrate')
 const integration = {}
 for (const track of ['max', 'fast']) {
-  const cands = results.filter(r => r.track === track)
+  const cands = results.filter(r => r.track === track || r.track === 'both')
+    .map(r => ({ ...r, kind: (A.jobs.find(j => j.id === r.id) || {}).kind || 'propose' }))
   if (!cands.length) continue
   integration[track] = await agent(integratorPrompt(track, cands), { ...STANDARD, label: `r${R}:integrate-${track}`, phase: 'Integrate', schema: INTEG })
   const it = integration[track]
