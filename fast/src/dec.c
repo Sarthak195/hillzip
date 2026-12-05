@@ -9,14 +9,13 @@ typedef struct {
     uint32_t rep[HF_NREP];
 } dec_t;
 
-/* Run one sequence; ml is length - HF_MINMATCH. Returns -1 on any violation. */
-static inline __attribute__((always_inline)) int exec_seq(dec_t *s, uint32_t ll, uint32_t ml, uint32_t ofv) {
+/* Run one sequence with its distance already resolved (rep_apply); ml is length - HF_MINMATCH. Returns -1 on any violation. */
+static inline __attribute__((always_inline)) int exec_d(dec_t *s, uint32_t ll, uint32_t ml, uint32_t d) {
     uint8_t *op = s->op;
     const uint8_t *lp = s->lp;
     size_t mlen = (size_t)ml + HF_MINMATCH;
     if (UNLIKELY(ll > (size_t)(s->lend - lp))) return -1;
     if (UNLIKELY(ll + mlen > (size_t)(s->oend - op))) return -1;
-    uint32_t d = rep_apply(s->rep, ofv);
     if (UNLIKELY(d > (size_t)(op + ll - s->obase))) return -1;
     memcpy(op, lp, 16);
     if (UNLIKELY(ll > 16)) {
@@ -40,6 +39,10 @@ static inline __attribute__((always_inline)) int exec_seq(dec_t *s, uint32_t ll,
     }
     s->op = op + mlen;
     return 0;
+}
+
+static inline __attribute__((always_inline)) int exec_seq(dec_t *s, uint32_t ll, uint32_t ml, uint32_t ofv) {
+    return exec_d(s, ll, ml, rep_apply(s->rep, ofv));
 }
 
 typedef struct { int valid[NTAB], tlog[NTAB]; fd_t dt[NTAB][1 << FSE_MAXLOG]; } dtab_t;
@@ -145,7 +148,12 @@ static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *e
     rb_refill(&r);
     uint32_t sl = rb_get(&r, (unsigned)slog[0]), sm = rb_get(&r, (unsigned)slog[1]), so = rb_get(&r, (unsigned)slog[2]), sx = rb_get(&r, (unsigned)slog[3]);
     uint32_t plb = 0, pmb = 0;
-#define SEQ(LAST) do { \
+    /* Sequences are decoded in chunks into a small array (stage 1), their distances are resolved with a prefetch of each
+     * match source (stage 2), then they are executed (stage 3). This keeps the serial FSE chain free of the copy loops'
+     * mispredicted branches and gives the prefetches a chunk's worth of lead time. */
+    enum { CH = 128 };
+    struct { uint32_t ll, ml, d; } q[CH];
+#define SEQ(LAST, J) do { \
         rb_refill(&r); \
         fd_t el = dl[((size_t)ll_ctx(plb, pmb) << FSE_MAXLOG) + sl]; \
         if (!(LAST)) sl = (el.nstate + rb_get(&r, el.nb)) & FSE_MAXSTATE; \
@@ -161,13 +169,27 @@ static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *e
         } \
         plb = el.vbase; pmb = em.vbase; \
         rb_refill(&r); \
-        uint32_t ll = el.vbase + rb_get(&r, el.xbits); \
-        uint32_t ml = em.vbase + rb_get(&r, em.xbits); \
-        uint32_t ofv = of_join(eo.vbase + rb_get(&r, eo.xbits), low); \
-        if (exec_seq(s, ll, ml, ofv)) return -1; \
+        q[J].ll = el.vbase + rb_get(&r, el.xbits); \
+        q[J].ml = em.vbase + rb_get(&r, em.xbits); \
+        q[J].d = of_join(eo.vbase + rb_get(&r, eo.xbits), low); \
     } while (0)
-    for (uint32_t i = 0; i + 1 < nseq; i++) SEQ(0);
-    SEQ(1);
+    uintptr_t ppos = (uintptr_t)s->op; /* predicted output position, only used to aim prefetches */
+    for (uint32_t done = 0; done < nseq;) {
+        uint32_t n = nseq - done < CH ? nseq - done : CH, m = n;
+        int last = done + n == nseq;
+        if (last) m--;
+        for (uint32_t j = 0; j < m; j++) SEQ(0, j);
+        if (last) SEQ(1, m);
+        for (uint32_t j = 0; j < n; j++) {
+            uint32_t d = rep_apply(s->rep, q[j].d);
+            q[j].d = d;
+            ppos += q[j].ll;
+            __builtin_prefetch((const void *)(ppos - d));
+            ppos += (size_t)q[j].ml + HF_MINMATCH;
+        }
+        for (uint32_t j = 0; j < n; j++) if (exec_d(s, q[j].ll, q[j].ml, q[j].d)) return -1;
+        done += n;
+    }
 #undef SEQ
     if (8 * r.ptr != r.consumed) return -1;
     *pp = p + ssize;
