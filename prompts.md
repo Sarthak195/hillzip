@@ -156,6 +156,20 @@ With everything committed, the agent asked (my email address is elided here):
 |---|---|---|
 | Everything is committed (README with the final results, prompts.md, results). Publish now? This creates the public repo Sarthak195/hillzip and pushes main plus the 29 climb/* branches. Note: all 146 commits carry your git email [elided], which becomes publicly visible. Hiding it would mean rewriting every commit, which changes the commit IDs that the climb journals cite. | Publish now (Recommended): Create the public repo, push main + climb/*, set description and topics, then stop the 3 VMs (stop only, no deletes). / I'll review first: Nothing is pushed yet; you read README.md and prompts.md locally and tell me when to publish. | **I'll review first** |
 
+**Me (while reviewing):**
+> final verdict?
+
+> tables?
+
+> so, all in all explain the final result to make it easier to understand
+
+The agent answered each in the chat. Its verdict: max is a real result (about xz -9e's size while faster than xz both ways on Silesia and the blind set); fast beats brotli -11 only on the corpus it was tuned on; the process and the paca bug are the strongest parts. It then showed the result tables (the README's) and a plain-language summary.
+
+**Me:**
+> publish
+
+The plan the agent had stated: create the public repo, push main and the 29 climb/* branches, set the description and topics, then stop the three VMs (stop only, nothing deleted).
+
 ## 3b. Round plans I approved
 
 Before each round the agent proposes concrete jobs from the per-file gaps against the competitors. I keep, drop, add or reword jobs, and only then does it launch.
