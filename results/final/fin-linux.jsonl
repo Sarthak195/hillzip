@@ -1,0 +1,5 @@
+{"who":"hz-max","file":"linux-6.12-tar-at500M","in":50000000,"out":505979,"c_cpu":20.424180,"d_cpu":0.071034,"ok":true}
+{"who":"hz-fast","file":"linux-6.12-tar-at500M","in":50000000,"out":669655,"c_cpu":28.446729,"d_cpu":0.046524,"ok":true}
+{"who":"paca-9","file":"linux-6.12-tar-at500M","in":50000000,"out":1000699,"c_cpu":4.672084,"d_cpu":0.044766,"ok":true}
+{"who":"xz-9e","file":"linux-6.12-tar-at500M","in":50000000,"out":497548,"c_cpu":22.022669,"d_cpu":0.111299,"ok":true}
+{"who":"brotli-11","file":"linux-6.12-tar-at500M","in":50000000,"out":609163,"c_cpu":57.351495,"d_cpu":0.030657,"ok":true}

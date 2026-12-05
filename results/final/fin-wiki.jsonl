@@ -1,0 +1,5 @@
+{"who":"hz-max","file":"wiki-enwik9-at500M","in":50000000,"out":4966253,"c_cpu":18.736691,"d_cpu":0.244782,"ok":true}
+{"who":"hz-fast","file":"wiki-enwik9-at500M","in":50000000,"out":5227092,"c_cpu":42.831144,"d_cpu":0.088462,"ok":true}
+{"who":"paca-9","file":"wiki-enwik9-at500M","in":50000000,"out":5031880,"c_cpu":9.070748,"d_cpu":0.077780,"ok":true}
+{"who":"xz-9e","file":"wiki-enwik9-at500M","in":50000000,"out":5012216,"c_cpu":24.914427,"d_cpu":0.283883,"ok":true}
+{"who":"brotli-11","file":"wiki-enwik9-at500M","in":50000000,"out":5087458,"c_cpu":72.344715,"d_cpu":0.070881,"ok":true}

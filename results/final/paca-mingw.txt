@@ -1,0 +1,7 @@
+c_rc=0
+d_rc=0
+in 50000000
+in.pc 13300808
+out 50000000
+in out differ: byte 349380, line 1105
+differing bytes: 100
