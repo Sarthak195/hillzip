@@ -1,0 +1,153 @@
+/* rc.h: adaptive binary range coder (12-bit probs, shift-5 update, LZMA-style carry) and bit-tree helpers. */
+#ifndef HZ_RC_H
+#define HZ_RC_H
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+typedef uint16_t prob_t; /* P(bit==0) in 1/4096 units */
+#define RC_PROB_BITS 12
+#define RC_PROB_ONE (1u << RC_PROB_BITS)
+#define RC_PROB_INIT (RC_PROB_ONE / 2)
+#define RC_SHIFT 5
+#define RC_TOP (1u << 24)
+
+/* ---------------- encoder ---------------- */
+typedef struct {
+    uint64_t low;
+    uint32_t range;
+    uint8_t cache;
+    uint64_t cache_size;
+    uint8_t *buf;
+    size_t len, cap;
+    int err; /* set on allocation failure */
+} rc_enc;
+
+static inline void rc_enc_init(rc_enc *e) {
+    e->low = 0; e->range = 0xFFFFFFFFu; e->cache = 0; e->cache_size = 1;
+    e->buf = NULL; e->len = e->cap = 0; e->err = 0;
+}
+
+static inline void rc_enc_put(rc_enc *e, uint8_t b) {
+    if (e->len == e->cap) {
+        size_t nc = e->cap ? e->cap * 2 : (size_t)1 << 16;
+        uint8_t *nb = (uint8_t *)realloc(e->buf, nc);
+        if (!nb) { e->err = 1; return; }
+        e->buf = nb; e->cap = nc;
+    }
+    e->buf[e->len++] = b;
+}
+
+static inline void rc_enc_shift_low(rc_enc *e) {
+    if ((uint32_t)e->low < 0xFF000000u || (e->low >> 32) != 0) {
+        uint8_t carry = (uint8_t)(e->low >> 32);
+        uint8_t t = e->cache;
+        do { rc_enc_put(e, (uint8_t)(t + carry)); t = 0xFF; } while (--e->cache_size != 0);
+        e->cache = (uint8_t)(e->low >> 24);
+    }
+    e->cache_size++;
+    e->low = (e->low & 0x00FFFFFFu) << 8;
+}
+
+static inline void rc_enc_bit(rc_enc *e, prob_t *p, unsigned bit) {
+    uint32_t bound = (e->range >> RC_PROB_BITS) * *p;
+    if (!bit) { e->range = bound; *p = (prob_t)(*p + ((RC_PROB_ONE - *p) >> RC_SHIFT)); }
+    else { e->low += bound; e->range -= bound; *p = (prob_t)(*p - (*p >> RC_SHIFT)); }
+    while (e->range < RC_TOP) { e->range <<= 8; rc_enc_shift_low(e); }
+}
+
+/* nbits equiprobable bits, MSB first */
+static inline void rc_enc_direct(rc_enc *e, uint32_t v, int nbits) {
+    for (int i = nbits - 1; i >= 0; i--) {
+        e->range >>= 1;
+        if ((v >> i) & 1) e->low += e->range;
+        while (e->range < RC_TOP) { e->range <<= 8; rc_enc_shift_low(e); }
+    }
+}
+
+static inline void rc_enc_flush(rc_enc *e) {
+    for (int i = 0; i < 5; i++) rc_enc_shift_low(e);
+}
+
+/* probs must hold 1<<nbits entries */
+static inline void rc_enc_tree(rc_enc *e, prob_t *probs, int nbits, uint32_t sym) {
+    uint32_t m = 1;
+    for (int i = nbits - 1; i >= 0; i--) {
+        unsigned b = (sym >> i) & 1;
+        rc_enc_bit(e, &probs[m], b);
+        m = (m << 1) | b;
+    }
+}
+
+static inline void rc_enc_rtree(rc_enc *e, prob_t *probs, int nbits, uint32_t sym) {
+    uint32_t m = 1;
+    for (int i = 0; i < nbits; i++) {
+        unsigned b = sym & 1;
+        sym >>= 1;
+        rc_enc_bit(e, &probs[m], b);
+        m = (m << 1) | b;
+    }
+}
+
+/* ---------------- decoder ---------------- */
+typedef struct {
+    const uint8_t *p, *end;
+    uint32_t range, code;
+    int err; /* set when input is exhausted or malformed; outputs are then garbage */
+} rc_dec;
+
+static inline int rc_dec_init(rc_dec *d, const uint8_t *buf, size_t len) {
+    d->p = buf; d->end = buf + len; d->range = 0xFFFFFFFFu; d->code = 0; d->err = 0;
+    if (len < 5 || buf[0] != 0) { d->err = 1; return -1; }
+    for (int i = 1; i < 5; i++) d->code = (d->code << 8) | buf[i];
+    d->p = buf + 5;
+    return 0;
+}
+
+static inline void rc_dec_norm(rc_dec *d) {
+    if (d->range < RC_TOP) {
+        uint32_t b = 0;
+        if (d->p < d->end) b = *d->p++; else d->err = 1;
+        d->range <<= 8;
+        d->code = (d->code << 8) | b;
+    }
+}
+
+static inline unsigned rc_dec_bit(rc_dec *d, prob_t *p) {
+    uint32_t bound = (d->range >> RC_PROB_BITS) * *p;
+    unsigned bit;
+    if (d->code < bound) { d->range = bound; *p = (prob_t)(*p + ((RC_PROB_ONE - *p) >> RC_SHIFT)); bit = 0; }
+    else { d->code -= bound; d->range -= bound; *p = (prob_t)(*p - (*p >> RC_SHIFT)); bit = 1; }
+    rc_dec_norm(d);
+    return bit;
+}
+
+static inline uint32_t rc_dec_direct(rc_dec *d, int nbits) {
+    uint32_t v = 0;
+    for (int i = 0; i < nbits; i++) {
+        d->range >>= 1;
+        unsigned b = d->code >= d->range;
+        if (b) d->code -= d->range;
+        v = (v << 1) | b;
+        rc_dec_norm(d);
+    }
+    return v;
+}
+
+static inline uint32_t rc_dec_tree(rc_dec *d, prob_t *probs, int nbits) {
+    uint32_t m = 1;
+    for (int i = 0; i < nbits; i++) m = (m << 1) | rc_dec_bit(d, &probs[m]);
+    return m - (1u << nbits);
+}
+
+static inline uint32_t rc_dec_rtree(rc_dec *d, prob_t *probs, int nbits) {
+    uint32_t m = 1, sym = 0;
+    for (int i = 0; i < nbits; i++) {
+        unsigned b = rc_dec_bit(d, &probs[m]);
+        m = (m << 1) | b;
+        sym |= b << i;
+    }
+    return sym;
+}
+
+#endif
