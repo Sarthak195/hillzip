@@ -1,6 +1,7 @@
 /* lz.c: LZ77 symbol model (literal / match / rep0-3) over the range coder, optimal-parse encoder, bounds-checked decoder. */
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 #include <math.h>
 #include "hz.h"
 #include "mf.h"
@@ -31,6 +32,7 @@ hz_params hz_params_default(void) {
         .lc = 5, .lp = 2, .pb = 2, .lit_mode = LC_MODE_PLAIN,
         .chain_depth = 32, .nice_len = 273,
         .hash_bits = 22, .window_log = 26,
+        .sh = { 0, 0, 0, 0 }, .tune = 0,
     };
     return p;
 }
@@ -61,11 +63,13 @@ typedef struct {
     uint32_t rep[LZ_NREP];    /* 0-based distances, most recent first */
     litctx lt;
     unsigned pmask;
+    uint8_t sh[RC_NGROUP][1 << RC_CB]; /* adaptation ladder per model group */
 } lz_ctx;
 
 static int ctx_init(lz_ctx *c, const hz_params *p) {
     if (p->lc < 0 || p->lc > LZ_LC_MAX || p->lp < 0 || p->lp > LZ_LP_MAX || p->lit_mode < 0 ||
         p->pb < 0 || p->pb > LZ_PB_MAX || litctx_build(&c->lt, (unsigned)p->lit_mode, (unsigned)p->lc, (unsigned)p->lp) < 0) return -1;
+    for (int g = 0; g < RC_NGROUP; g++) if (p->sh[g] >= RC_NCAND) return -1;
     c->m = (lz_model *)malloc(sizeof(lz_model));
     if (!c->m) return -1;
     prob_t *a = (prob_t *)c->m;
@@ -73,6 +77,7 @@ static int ctx_init(lz_ctx *c, const hz_params *p) {
     c->st = 0;
     for (int i = 0; i < LZ_NREP; i++) c->rep[i] = 0;
     c->pmask = (1u << p->pb) - 1;
+    for (int g = 0; g < RC_NGROUP; g++) memcpy(c->sh[g], rc_shcand[p->sh[g]], sizeof c->sh[g]);
     return 0;
 }
 
@@ -98,28 +103,28 @@ static inline uint32_t dist_slot_of(uint32_t d) {
 /* ---- symbol encoding ---- */
 static void enc_len(rc_enc *e, len_model *lm, uint32_t l, unsigned pctx) {
     if (l < 8) {
-        rc_enc_bit(e, &lm->choice, 0);
-        rc_enc_tree(e, lm->low[pctx], 3, l);
+        rc_enc_bit(e, RG_LEN, &lm->choice, 0);
+        rc_enc_tree(e, RG_LEN, lm->low[pctx], 3, l);
     } else if (l < 16) {
-        rc_enc_bit(e, &lm->choice, 1); rc_enc_bit(e, &lm->choice2, 0);
-        rc_enc_tree(e, lm->mid[pctx], 3, l - 8);
+        rc_enc_bit(e, RG_LEN, &lm->choice, 1); rc_enc_bit(e, RG_LEN, &lm->choice2, 0);
+        rc_enc_tree(e, RG_LEN, lm->mid[pctx], 3, l - 8);
     } else {
-        rc_enc_bit(e, &lm->choice, 1); rc_enc_bit(e, &lm->choice2, 1);
-        rc_enc_tree(e, lm->high, 8, l - 16);
+        rc_enc_bit(e, RG_LEN, &lm->choice, 1); rc_enc_bit(e, RG_LEN, &lm->choice2, 1);
+        rc_enc_tree(e, RG_LEN, lm->high, 8, l - 16);
     }
 }
 
 static void enc_dist(rc_enc *e, lz_model *m, uint32_t d, uint32_t len) {
     uint32_t slot = dist_slot_of(d);
-    rc_enc_tree(e, m->dist_slot[len - LZ_MIN_LEN < 3 ? len - LZ_MIN_LEN : 3], 6, slot);
+    rc_enc_tree(e, RG_DIST, m->dist_slot[len - LZ_MIN_LEN < 3 ? len - LZ_MIN_LEN : 3], 6, slot);
     if (slot >= 4) {
         int nb = (int)(slot >> 1) - 1;
         uint32_t rem = d - ((2u | (slot & 1)) << nb);
         if (slot < LZ_SPEC_SLOTS) {
-            rc_enc_rtree(e, m->dist_spec[slot], nb, rem);
+            rc_enc_rtree(e, RG_DIST, m->dist_spec[slot], nb, rem);
         } else {
             rc_enc_direct(e, rem >> LZ_ALIGN_BITS, nb - LZ_ALIGN_BITS);
-            rc_enc_rtree(e, m->dist_align, LZ_ALIGN_BITS, rem & ((1u << LZ_ALIGN_BITS) - 1));
+            rc_enc_rtree(e, RG_DIST, m->dist_align, LZ_ALIGN_BITS, rem & ((1u << LZ_ALIGN_BITS) - 1));
         }
     }
 }
@@ -139,18 +144,18 @@ static void enc_matched_lit(rc_enc *e, prob_t *probs, unsigned sym, unsigned mb)
         unsigned bit = (sym >> i) & 1;
         mb <<= 1;
         unsigned mbit = mb & offs;
-        rc_enc_bit(e, &probs[offs + mbit + m], bit);
+        rc_enc_bit(e, RG_LIT, &probs[offs + mbit + m], bit);
         m = (m << 1) | bit;
         offs &= bit ? mbit : ~mbit;
     }
 }
 
-static inline uint32_t dec_matched_lit(rc_dec *d, prob_t *probs, unsigned mb) {
+static inline uint32_t dec_matched_lit(rc_dec *d, prob_t *probs, unsigned mb, const uint8_t *sh) {
     unsigned m = 1, offs = 0x100;
     do {
         mb <<= 1;
         unsigned mbit = mb & offs;
-        unsigned bit = rc_dec_bit(d, &probs[offs + mbit + m]);
+        unsigned bit = rc_dec_bit(d, &probs[offs + mbit + m], sh);
         m = (m << 1) | bit;
         offs &= bit ? mbit : ~mbit;
     } while (m < 0x100);
@@ -159,18 +164,18 @@ static inline uint32_t dec_matched_lit(rc_dec *d, prob_t *probs, unsigned mb) {
 
 static void put_lit(rc_enc *e, lz_ctx *c, const uint8_t *in, size_t pos) {
     lz_model *m = c->m;
-    rc_enc_bit(e, &m->is_match[c->st][pos & c->pmask], 0);
+    rc_enc_bit(e, RG_FLAG, &m->is_match[c->st][pos & c->pmask], 0);
     prob_t *probs = m->lit[lit_ctx(c, pos, in)];
     if (c->st % 3 != K_LIT) enc_matched_lit(e, probs, in[pos], in[pos - c->rep[0] - 1]);
-    else rc_enc_tree(e, probs, 8, in[pos]);
+    else rc_enc_tree(e, RG_LIT, probs, 8, in[pos]);
     hist_push(c, K_LIT);
 }
 
 static void put_match(rc_enc *e, lz_ctx *c, size_t pos, uint32_t d, uint32_t len) {
     lz_model *m = c->m;
     unsigned pctx = (unsigned)pos & c->pmask;
-    rc_enc_bit(e, &m->is_match[c->st][pctx], 1);
-    rc_enc_bit(e, &m->is_rep[c->st], 0);
+    rc_enc_bit(e, RG_FLAG, &m->is_match[c->st][pctx], 1);
+    rc_enc_bit(e, RG_FLAG, &m->is_rep[c->st], 0);
     enc_len(e, &m->len, len - LZ_MIN_LEN, pctx);
     enc_dist(e, m, d, len);
     rep_push(c, d);
@@ -180,14 +185,14 @@ static void put_match(rc_enc *e, lz_ctx *c, size_t pos, uint32_t d, uint32_t len
 static void put_rep(rc_enc *e, lz_ctx *c, size_t pos, int r, uint32_t len) {
     lz_model *m = c->m;
     unsigned pctx = (unsigned)pos & c->pmask;
-    rc_enc_bit(e, &m->is_match[c->st][pctx], 1);
-    rc_enc_bit(e, &m->is_rep[c->st], 1);
-    rc_enc_bit(e, &m->rep_sel[c->st][0], r > 0);
+    rc_enc_bit(e, RG_FLAG, &m->is_match[c->st][pctx], 1);
+    rc_enc_bit(e, RG_FLAG, &m->is_rep[c->st], 1);
+    rc_enc_bit(e, RG_FLAG, &m->rep_sel[c->st][0], r > 0);
     if (r > 0) {
-        rc_enc_bit(e, &m->rep_sel[c->st][1], r > 1);
-        if (r > 1) rc_enc_bit(e, &m->rep_sel[c->st][2], r > 2);
+        rc_enc_bit(e, RG_FLAG, &m->rep_sel[c->st][1], r > 1);
+        if (r > 1) rc_enc_bit(e, RG_FLAG, &m->rep_sel[c->st][2], r > 2);
     } else {
-        rc_enc_bit(e, &m->rep0_long[c->st][pctx], len > 1);
+        rc_enc_bit(e, RG_FLAG, &m->rep0_long[c->st][pctx], len > 1);
     }
     if (len > 1) enc_len(e, &m->rep_len, len - LZ_MIN_LEN, pctx);
     rep_touch(c, r);
@@ -204,6 +209,7 @@ static void put_rep(rc_enc *e, lz_ctx *c, size_t pos, int r, uint32_t len) {
 static uint16_t g_price[PRICE_ONE + 1]; /* cost of an event with probability p / 4096 */
 
 static void price_init(void) {
+    rc_cost_init();
     if (g_price[1]) return;
     for (unsigned p = 1; p <= PRICE_ONE; p++) g_price[p] = (uint16_t)(-log2((double)p / PRICE_ONE) * PRICE_UNIT + 0.5);
     g_price[0] = g_price[1];
@@ -334,7 +340,7 @@ static size_t lit_sample_positions(const uint8_t *in, size_t n, uint32_t *pos_ou
     return cnt;
 }
 
-static uint64_t lit_sample_cost(const lit_cand *k, const uint8_t *in, const uint32_t *lp, size_t nl, prob_t *probs) {
+static uint64_t lit_sample_cost(const lit_cand *k, const uint8_t *in, const uint32_t *lp, size_t nl, prob_t *probs, const uint8_t *sh) {
     litctx t;
     if (litctx_build(&t, k->mode, k->lc, k->lp) < 0) return UINT64_MAX;
     for (size_t i = 0; i < (size_t)1 << LZ_LIT_BITS << 8; i++) probs[i] = RC_PROB_INIT;
@@ -346,7 +352,7 @@ static uint64_t lit_sample_cost(const lit_cand *k, const uint8_t *in, const uint
         for (int i = 7; i >= 0; i--) {
             unsigned b = (sym >> i) & 1;
             cost += pbit(pr[m], b);
-            pr[m] = (prob_t)rc_upd(pr[m], b ? RC_T1 : RC_T0);
+            pr[m] = (prob_t)rc_upd(pr[m], b ? RC_T1 : RC_T0, sh);
             m = (m << 1) | b;
         }
     }
@@ -359,13 +365,16 @@ static void choose_litctx(hz_params *p, const uint8_t *in, size_t n) {
     size_t nl = lpos ? lit_sample_positions(in, n, lpos) : 0;
     if (!probs || !nl) { free(probs); free(lpos); return; }
     const size_t nc = sizeof lit_cands / sizeof lit_cands[0];
-    uint64_t base = lit_sample_cost(&lit_cands[0], in, lpos, nl, probs), best = base;
-    size_t bi = 0;
-    for (size_t i = 1; i < nc; i++) {
-        uint64_t c = lit_sample_cost(&lit_cands[i], in, lpos, nl, probs);
+    const uint8_t *sh = rc_shcand[p->sh[RG_LIT] < RC_NCAND ? p->sh[RG_LIT] : 0];
+    /* the incoming setting (default, or the per-file tuned lc/lp) is the baseline every menu entry must beat */
+    const lit_cand cur = { (uint8_t)p->lit_mode, (uint8_t)p->lc, (uint8_t)p->lp };
+    uint64_t base = lit_sample_cost(&cur, in, lpos, nl, probs, sh), best = base;
+    size_t bi = nc;
+    for (size_t i = 0; i < nc; i++) {
+        uint64_t c = lit_sample_cost(&lit_cands[i], in, lpos, nl, probs, sh);
         if (c < best) { best = c; bi = i; }
     }
-    if (bi && (double)best < (double)base * LIT_MARGIN) {
+    if (bi < nc && (double)best < (double)base * LIT_MARGIN) {
         p->lit_mode = lit_cands[bi].mode; p->lc = lit_cands[bi].lc; p->lp = lit_cands[bi].lp;
     }
     free(probs); free(lpos);
@@ -400,14 +409,14 @@ static inline void relax_run(uint32_t *price, int32_t *prev, int32_t *back, cons
     }
 }
 
-int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, size_t *out_n) {
+typedef struct { uint32_t pos, len; int32_t bk; } lz_tok; /* bk as in the parser: -1 literal, 0..3 rep slot, 4 + distance */
+typedef struct { lz_tok *t; size_t n, cap; int err; } lz_toks;
+
+static int lz_encode(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, size_t *out_n, lz_toks *rec) {
     *out = NULL; *out_n = 0;
     if (n == 0) return 0;
     if (n >= 0xFFFFFFF0u) return -1; /* match finder positions are 32-bit */
     price_init();
-    hz_params chosen = *p;
-    choose_litctx(&chosen, in, n);
-    p = &chosen;
     lz_ctx c;
     if (ctx_init(&c, p) < 0) return -1;
     /* parse from a huge-page copy of the input: the match finder reads it at random */
@@ -429,6 +438,7 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
     rc_enc_put(&e, (uint8_t)(p->lc | (p->lp << 4))); /* model parameters travel in the stream */
     rc_enc_put(&e, (uint8_t)p->pb);
     rc_enc_put(&e, (uint8_t)p->lit_mode);
+    for (int g = 0; g < RC_NGROUP; g++) { rc_enc_put(&e, p->sh[g]); memcpy(e.sh[g], c.sh[g], sizeof e.sh[g]); }
     if (!mf || !pr || !oprice || !oprev || !oback || !ost || !orep || !stk_len || !stk_back) goto fail;
 
     const lz_model *model = c.m;
@@ -552,6 +562,14 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
         while (k-- > 0) {
             int32_t bk = stk_back[k];
             uint32_t len = stk_len[k];
+            if (rec) {
+                if (rec->n == rec->cap) {
+                    size_t nc = rec->cap ? rec->cap * 2 : 4096;
+                    lz_tok *nt = (lz_tok *)realloc(rec->t, nc * sizeof *nt);
+                    if (nt) { rec->t = nt; rec->cap = nc; } else rec->err = 1;
+                }
+                if (!rec->err) { rec->t[rec->n].pos = (uint32_t)q; rec->t[rec->n].len = len; rec->t[rec->n].bk = bk; rec->n++; }
+            }
             if (bk < 0) put_lit(&e, &c, in, q);
             else if (bk < LZ_NREP) put_rep(&e, &c, q, bk, len);
             else put_match(&e, &c, q, (uint32_t)(bk - LZ_NREP), len);
@@ -571,50 +589,147 @@ fail:
     return -1;
 }
 
-/* ---- decoder ---- */
-static inline uint32_t dec_len(rc_dec *d, len_model *lm, unsigned pctx) {
-    if (!rc_dec_bit(d, &lm->choice)) return rc_dec_tree(d, lm->low[pctx], 3);
-    if (!rc_dec_bit(d, &lm->choice2)) return 8 + rc_dec_tree(d, lm->mid[pctx], 3);
-    return 16 + rc_dec_tree(d, lm->high, 8);
+
+/* ---- per-file model tuning (encoder only) ----
+ * A sample of the input is parsed once into a token list; the list is then entropy-coded in cost-only
+ * mode under each candidate setting. The four model groups use disjoint probabilities, so one pass per
+ * ladder candidate prices every group at once and each group takes its own best candidate. The default
+ * is kept unless a candidate wins by a margin. */
+#define TUNE_CHUNK ((size_t)512 << 10)
+#define TUNE_NCHUNK 2
+typedef struct { int lc, lp, pb; } lpb_cand;
+static const lpb_cand tune_lpb[] = { { 5, 2, 2 }, { 3, 0, 2 }, { 4, 0, 2 }, { 4, 1, 2 }, { 8, 0, 2 }, { 0, 0, 2 }, { 5, 2, 0 }, { 5, 0, 2 }, { 3, 0, 0 } };
+#define TUNE_NLPB ((int)(sizeof tune_lpb / sizeof tune_lpb[0]))
+
+static int replay_cost(const uint8_t *in, const lz_toks *tk, const hz_params *p, uint64_t cost[RC_NGROUP]) {
+    lz_ctx c;
+    if (ctx_init(&c, p) < 0) return -1;
+    rc_enc e;
+    rc_enc_init(&e);
+    e.dry = 1;
+    for (int g = 0; g < RC_NGROUP; g++) memcpy(e.sh[g], c.sh[g], sizeof e.sh[g]);
+    for (size_t i = 0; i < tk->n; i++) {
+        const lz_tok *t = &tk->t[i];
+        if (i == tk->n / 2) for (int g = 0; g < RC_NGROUP; g++) e.cost[g] = 0; /* price only the warmed-up second half: a short sample otherwise favours fast adaptation */
+        if (t->bk < 0) put_lit(&e, &c, in, t->pos);
+        else if (t->bk < LZ_NREP) put_rep(&e, &c, t->pos, t->bk, t->len);
+        else put_match(&e, &c, t->pos, (uint32_t)(t->bk - LZ_NREP), t->len);
+    }
+    for (int g = 0; g < RC_NGROUP; g++) cost[g] = e.cost[g];
+    free(c.m);
+    return 0;
 }
 
-static inline uint32_t dec_dist(rc_dec *d, lz_model *m, uint32_t len) {
-    uint32_t slot = rc_dec_tree(d, m->dist_slot[len - LZ_MIN_LEN < 3 ? len - LZ_MIN_LEN : 3], 6);
+static uint64_t sum4(const uint64_t *c) { return c[0] + c[1] + c[2] + c[3]; }
+
+static void tune_params(const uint8_t *in, size_t n, hz_params *p) {
+    if (n < ((size_t)64 << 10)) return;
+    size_t sn = n <= TUNE_CHUNK * TUNE_NCHUNK ? n : TUNE_CHUNK * TUNE_NCHUNK;
+    uint8_t *smp = (uint8_t *)malloc(sn);
+    if (!smp) return;
+    if (sn == n) memcpy(smp, in, n);
+    else for (int k = 0; k < TUNE_NCHUNK; k++) {
+        size_t off = (size_t)((double)(n - TUNE_CHUNK) * (k + 0.5) / TUNE_NCHUNK);
+        memcpy(smp + (size_t)k * TUNE_CHUNK, in + off, TUNE_CHUNK);
+    }
+    hz_params q = *p;
+    q.tune = 0; q.chain_depth = 12; q.nice_len = 64;
+    lz_toks tk = { NULL, 0, 0, 0 };
+    uint8_t *o = NULL; size_t on = 0;
+    int ok = lz_encode(smp, sn, &q, &o, &on, &tk) == 0 && !tk.err;
+    free(o);
+    const int dbg = getenv("HZ_TUNE_DEBUG") != NULL;
+    if (ok) {
+        const double mslow = sn == n ? 0.002 : 0.003, mfast = sn == n ? 0.004 : 0.010, mlpb = sn == n ? 0.003 : 0.008;
+        uint64_t cs[RC_NCAND][RC_NGROUP];
+        for (int k = 0; k < RC_NCAND && ok; k++) {
+            hz_params r = q;
+            for (int g = 0; g < RC_NGROUP; g++) r.sh[g] = (uint8_t)k;
+            ok = replay_cost(smp, &tk, &r, cs[k]) == 0;
+        }
+        if (ok) {
+            for (int g = 0; g < RC_NGROUP; g++) {
+                int best = 0;
+                for (int k = 1; k < RC_NCAND; k++) if (cs[k][g] < cs[best][g]) best = k;
+                /* a short sample favours fast adaptation, so a faster floor than the default must win by more */
+                const double mg = rc_shcand[best][(1 << RC_CB) - 1] <= rc_shcand[0][(1 << RC_CB) - 1] ? mfast : mslow;
+                if (best && (double)cs[best][g] < (double)cs[0][g] * (1.0 - mg)) p->sh[g] = (uint8_t)best;
+                if (dbg) fprintf(stderr, "tune: group %d best %d (%.3f%%) chosen %d\n", g, best, 100.0 * ((double)cs[best][g] / (double)cs[0][g] - 1.0), p->sh[g]);
+            }
+            hz_params r = q;
+            for (int g = 0; g < RC_NGROUP; g++) r.sh[g] = p->sh[g];
+            uint64_t cl[TUNE_NLPB][RC_NGROUP];
+            int best = 0;
+            for (int k = 0; k < TUNE_NLPB && ok; k++) {
+                r.lc = tune_lpb[k].lc; r.lp = tune_lpb[k].lp; r.pb = tune_lpb[k].pb;
+                ok = replay_cost(smp, &tk, &r, cl[k]) == 0;
+                if (ok && sum4(cl[k]) < sum4(cl[best])) best = k;
+            }
+            if (ok) {
+                if (best && (double)sum4(cl[best]) < (double)sum4(cl[0]) * (1.0 - mlpb)) {
+                    p->lc = tune_lpb[best].lc; p->lp = tune_lpb[best].lp; p->pb = tune_lpb[best].pb;
+                }
+                if (dbg) fprintf(stderr, "tune: lpb best %d (%.3f%%) chosen lc%d lp%d pb%d\n", best, 100.0 * ((double)sum4(cl[best]) / (double)sum4(cl[0]) - 1.0), p->lc, p->lp, p->pb);
+            }
+        }
+    }
+    free(tk.t); free(smp);
+}
+
+int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, size_t *out_n) {
+    hz_params q = *p;
+    if (n > 0 && n < 0xFFFFFFF0u) {
+        price_init();
+        if (q.tune) tune_params(in, n, &q);
+        choose_litctx(&q, in, n); /* literal context menu, against the tuned lc/lp as baseline */
+    }
+    return lz_encode(in, n, &q, out, out_n, NULL);
+}
+
+/* ---- decoder ---- */
+static inline uint32_t dec_len(rc_dec *d, len_model *lm, unsigned pctx, const uint8_t *sh) {
+    if (!rc_dec_bit(d, &lm->choice, sh)) return rc_dec_tree(d, lm->low[pctx], 3, sh);
+    if (!rc_dec_bit(d, &lm->choice2, sh)) return 8 + rc_dec_tree(d, lm->mid[pctx], 3, sh);
+    return 16 + rc_dec_tree(d, lm->high, 8, sh);
+}
+
+static inline uint32_t dec_dist(rc_dec *d, lz_model *m, uint32_t len, const uint8_t *sh) {
+    uint32_t slot = rc_dec_tree(d, m->dist_slot[len - LZ_MIN_LEN < 3 ? len - LZ_MIN_LEN : 3], 6, sh);
     if (slot < 4) return slot;
     int nb = (int)(slot >> 1) - 1;
     uint32_t base = (2u | (slot & 1)) << nb, rem;
     if (slot < LZ_SPEC_SLOTS) {
-        rem = rc_dec_rtree(d, m->dist_spec[slot], nb);
+        rem = rc_dec_rtree(d, m->dist_spec[slot], nb, sh);
     } else {
         rem = rc_dec_direct(d, nb - LZ_ALIGN_BITS) << LZ_ALIGN_BITS;
-        rem |= rc_dec_rtree(d, m->dist_align, LZ_ALIGN_BITS);
+        rem |= rc_dec_rtree(d, m->dist_align, LZ_ALIGN_BITS, sh);
     }
     return base + rem;
 }
 
-HZ_AI uint32_t dec_len_fast(rc_dec *d, len_model *lm, unsigned pctx) {
-    if (!rcf_flag(d, &lm->choice)) return rcf_tree(d, lm->low[pctx], 3);
-    if (!rcf_flag(d, &lm->choice2)) return 8 + rcf_tree(d, lm->mid[pctx], 3);
-    return 16 + rcf_tree(d, lm->high, 8);
+HZ_AI uint32_t dec_len_fast(rc_dec *d, len_model *lm, unsigned pctx, const uint8_t *sh) {
+    if (!rcf_flag(d, &lm->choice, sh)) return rcf_tree(d, lm->low[pctx], 3, sh);
+    if (!rcf_flag(d, &lm->choice2, sh)) return 8 + rcf_tree(d, lm->mid[pctx], 3, sh);
+    return 16 + rcf_tree(d, lm->high, 8, sh);
 }
 
-HZ_AI uint32_t dec_dist_fast(rc_dec *d, lz_model *m, uint32_t len) {
-    uint32_t slot = rcf_tree_bl(d, m->dist_slot[len - LZ_MIN_LEN < 3 ? len - LZ_MIN_LEN : 3], 6);
+HZ_AI uint32_t dec_dist_fast(rc_dec *d, lz_model *m, uint32_t len, const uint8_t *sh) {
+    uint32_t slot = rcf_tree_bl(d, m->dist_slot[len - LZ_MIN_LEN < 3 ? len - LZ_MIN_LEN : 3], 6, sh);
     if (slot < 4) return slot;
     int nb = (int)(slot >> 1) - 1;
     uint32_t base = (2u | (slot & 1)) << nb, rem;
     if (slot < LZ_SPEC_SLOTS) {
-        rem = rcf_rtree_bl(d, m->dist_spec[slot], nb);
+        rem = rcf_rtree_bl(d, m->dist_spec[slot], nb, sh);
     } else {
         rem = rcf_direct(d, nb - LZ_ALIGN_BITS) << LZ_ALIGN_BITS;
-        rem |= rcf_rtree_bl(d, m->dist_align, LZ_ALIGN_BITS);
+        rem |= rcf_rtree_bl(d, m->dist_align, LZ_ALIGN_BITS, sh);
     }
     return base + rem;
 }
 
 /* Fast matched literal: same coding as dec_matched_lit, branch-free (the bit
  * is nearly random once the match byte stops agreeing). */
-HZ_AI uint32_t rcf_matched_lit(rc_dec *d, prob_t *probs, unsigned mb) {
+HZ_AI uint32_t rcf_matched_lit(rc_dec *d, prob_t *probs, unsigned mb, const uint8_t *sh) {
     uint32_t m = 1, offs = 0x100, range = d->range, code = d->code;
 #pragma GCC unroll 8
     for (int i = 0; i < 8; i++) {
@@ -625,7 +740,7 @@ HZ_AI uint32_t rcf_matched_lit(rc_dec *d, prob_t *probs, unsigned mb) {
         uint32_t bit = code >= bound, mask = 0u - bit;
         range = bound ^ ((bound ^ (range - bound)) & mask);
         code -= bound & mask;
-        *pp = (prob_t)rc_upd(*pp, RC_T0 ^ ((RC_T0 ^ RC_T1) & mask));
+        *pp = (prob_t)rc_upd(*pp, RC_T0 ^ ((RC_T0 ^ RC_T1) & mask), sh);
         m = (m << 1) | bit;
         offs &= mbit ^ ~mask;
         if (range < RC_TOP) { range <<= 8; code = (code << 8) | *d->p++; }
@@ -670,44 +785,45 @@ HZ_AI int dec_fast_impl(lz_ctx *c, rc_dec *dp, uint8_t *out, size_t *ppos, size_
     uint32_t la[256], lb[256];
     for (unsigned i = 0; i < 256; i++) { la[i] = lt->a[i] * LZ_LIT_SIZE; lb[i] = lt->b[i] * LZ_LIT_SIZE; }
     const unsigned lmask = lt->lmask, lstep = LZ_LIT_SIZE << lt->lshift, lcshift = 8 - lt->lshift;
+    const uint8_t *shl = c->sh[RG_LIT], *shf = c->sh[RG_FLAG], *shn = c->sh[RG_LEN], *shd = c->sh[RG_DIST];
     size_t pos = *ppos;
     int rc = 0;
     unsigned p1 = pos ? out[pos - 1] : 0, p2 = pos > 1 ? out[pos - 2] : 0;
     while (pos < out_n && (size_t)(d.end - d.p) >= HZ_FAST_MARGIN) {
         unsigned pctx = (unsigned)pos & pmask;
-        if (!rcf_flag(&d, &m->is_match[st][pctx])) {
+        if (!rcf_flag(&d, &m->is_match[st][pctx], shf)) {
             prob_t *lp = m->lit[0] + ((unsigned)pos & lmask) * lstep + (plain ? (p1 >> lcshift) * LZ_LIT_SIZE : la[p1] + lb[p2]);
             unsigned sym;
-            if (st % 3 != K_LIT) sym = rcf_matched_lit(&d, lp, out[pos - rep0 - 1]);
-            else sym = rcf_tree_bl(&d, lp, 8);
+            if (st % 3 != K_LIT) sym = rcf_matched_lit(&d, lp, out[pos - rep0 - 1], shl);
+            else sym = rcf_tree_bl(&d, lp, 8, shl);
             out[pos++] = (uint8_t)sym;
             p2 = p1; p1 = sym & 0xFF;
             st = st_next[st][K_LIT];
             continue;
         }
         uint32_t len, dist;
-        if (rcf_flag(&d, &m->is_rep[st])) {
-            if (!rcf_flag(&d, &m->rep_sel[st][0])) {
+        if (rcf_flag(&d, &m->is_rep[st], shf)) {
+            if (!rcf_flag(&d, &m->rep_sel[st][0], shf)) {
                 dist = rep0;
-                if (!rcf_flag(&d, &m->rep0_long[st][pctx])) { /* short rep: one byte */
+                if (!rcf_flag(&d, &m->rep0_long[st][pctx], shf)) { /* short rep: one byte */
                     if (dist >= pos) { rc = -1; break; }
                     p2 = p1; p1 = out[pos - dist - 1];
                     out[pos++] = (uint8_t)p1;
                     st = st_next[st][K_REP];
                     continue;
                 }
-            } else if (!rcf_flag(&d, &m->rep_sel[st][1])) {
+            } else if (!rcf_flag(&d, &m->rep_sel[st][1], shf)) {
                 dist = rep1; rep1 = rep0; rep0 = dist;
-            } else if (!rcf_flag(&d, &m->rep_sel[st][2])) {
+            } else if (!rcf_flag(&d, &m->rep_sel[st][2], shf)) {
                 dist = rep2; rep2 = rep1; rep1 = rep0; rep0 = dist;
             } else {
                 dist = rep3; rep3 = rep2; rep2 = rep1; rep1 = rep0; rep0 = dist;
             }
-            len = LZ_MIN_LEN + dec_len_fast(&d, &m->rep_len, pctx);
+            len = LZ_MIN_LEN + dec_len_fast(&d, &m->rep_len, pctx, shn);
             st = st_next[st][K_REP];
         } else {
-            len = LZ_MIN_LEN + dec_len_fast(&d, &m->len, pctx);
-            dist = dec_dist_fast(&d, m, len);
+            len = LZ_MIN_LEN + dec_len_fast(&d, &m->len, pctx, shn);
+            dist = dec_dist_fast(&d, m, len, shd);
             rep3 = rep2; rep2 = rep1; rep1 = rep0; rep0 = dist;
             st = st_next[st][K_MATCH];
         }
@@ -731,43 +847,44 @@ static int dec_fast(lz_ctx *c, rc_dec *dp, uint8_t *out, size_t *ppos, size_t ou
 int lz_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n, const hz_params *p) {
     if (out_n == 0) return 0;
     (void)p;
-    if (in_n < 3) return -1;
+    if (in_n < 3 + RC_NGROUP) return -1;
     hz_params sp = hz_params_default();
     sp.lc = in[0] & 15; sp.lp = in[0] >> 4; sp.pb = in[1]; sp.lit_mode = in[2];
+    for (int g = 0; g < RC_NGROUP; g++) sp.sh[g] = in[3 + g];
     lz_ctx c;
     if (ctx_init(&c, &sp) < 0) return -1;
     lz_model *m = c.m;
     rc_dec d;
     int rc = -1;
-    if (rc_dec_init(&d, in + 3, in_n - 3) < 0) goto done;
+    if (rc_dec_init(&d, in + 3 + RC_NGROUP, in_n - 3 - RC_NGROUP) < 0) goto done;
 
     size_t pos = 0;
     if (dec_fast(&c, &d, out, &pos, out_n) < 0) goto done;
     while (pos < out_n) {
         unsigned pctx = (unsigned)pos & c.pmask;
-        if (!rc_dec_bit(&d, &m->is_match[c.st][pctx])) {
+        if (!rc_dec_bit(&d, &m->is_match[c.st][pctx], c.sh[RG_FLAG])) {
             prob_t *probs = m->lit[lit_ctx(&c, pos, out)];
-            if (c.st % 3 != K_LIT) out[pos] = (uint8_t)dec_matched_lit(&d, probs, out[pos - c.rep[0] - 1]);
-            else out[pos] = (uint8_t)rc_dec_tree(&d, probs, 8);
+            if (c.st % 3 != K_LIT) out[pos] = (uint8_t)dec_matched_lit(&d, probs, out[pos - c.rep[0] - 1], c.sh[RG_LIT]);
+            else out[pos] = (uint8_t)rc_dec_tree(&d, probs, 8, c.sh[RG_LIT]);
             pos++;
             hist_push(&c, K_LIT);
         } else {
             uint32_t len, dist;
-            if (rc_dec_bit(&d, &m->is_rep[c.st])) {
+            if (rc_dec_bit(&d, &m->is_rep[c.st], c.sh[RG_FLAG])) {
                 int r = 0, one = 0;
-                if (rc_dec_bit(&d, &m->rep_sel[c.st][0])) {
+                if (rc_dec_bit(&d, &m->rep_sel[c.st][0], c.sh[RG_FLAG])) {
                     r = 1;
-                    if (rc_dec_bit(&d, &m->rep_sel[c.st][1])) r = 2 + (int)rc_dec_bit(&d, &m->rep_sel[c.st][2]);
+                    if (rc_dec_bit(&d, &m->rep_sel[c.st][1], c.sh[RG_FLAG])) r = 2 + (int)rc_dec_bit(&d, &m->rep_sel[c.st][2], c.sh[RG_FLAG]);
                 } else {
-                    one = !rc_dec_bit(&d, &m->rep0_long[c.st][pctx]);
+                    one = !rc_dec_bit(&d, &m->rep0_long[c.st][pctx], c.sh[RG_FLAG]);
                 }
-                len = one ? 1 : LZ_MIN_LEN + dec_len(&d, &m->rep_len, pctx);
+                len = one ? 1 : LZ_MIN_LEN + dec_len(&d, &m->rep_len, pctx, c.sh[RG_LEN]);
                 dist = c.rep[r];
                 rep_touch(&c, r);
                 hist_push(&c, K_REP);
             } else {
-                len = LZ_MIN_LEN + dec_len(&d, &m->len, pctx);
-                dist = dec_dist(&d, m, len);
+                len = LZ_MIN_LEN + dec_len(&d, &m->len, pctx, c.sh[RG_LEN]);
+                dist = dec_dist(&d, m, len, c.sh[RG_DIST]);
                 rep_push(&c, dist);
                 hist_push(&c, K_MATCH);
             }

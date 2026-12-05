@@ -17,6 +17,8 @@ typedef struct {
     int lp;          /* FORMAT: low position bits in the literal context (0..4, lc + lp <= 8) */
     int lit_mode;    /* FORMAT: literal context function, LC_MODE_* in litctx.h (lc/lp apply to its tables) */
     int pb;          /* FORMAT: low position bits in is-match / short-len context (0..4) */
+    uint8_t sh[4];   /* FORMAT: adaptation ladder (rc_shcand index) for literals, flags, lengths, distances */
+    int tune;        /* encoder: choose lc/lp/pb and the ladders per file from a sample */
     int chain_depth; /* max binary-tree nodes visited per position */
     int nice_len;    /* stop searching, and stop optimising, at a match this long */
     int hash_bits;   /* log2 of hash head table size (upper bound; shrunk for small inputs) */

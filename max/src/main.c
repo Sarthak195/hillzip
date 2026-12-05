@@ -36,6 +36,7 @@ static int do_compress(void) {
     uint8_t *in; size_t n;
     if (read_all(stdin, &in, &n) < 0) { fprintf(stderr, "hz: failed to read input\n"); return 1; }
     hz_params p = hz_params_default();
+    p.tune = 1; /* per-file model tuning (lc/lp/pb and adaptation ladders) */
     uint8_t *side, *body; size_t sn, bn;
     uint32_t crc = hz_crc32c(in, n); /* of the original data: filter_encode rewrites the buffer in place */
     if (filter_encode(in, n, &side, &sn) < 0) { fprintf(stderr, "hz: out of memory\n"); return 1; }
