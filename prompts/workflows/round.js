@@ -46,8 +46,8 @@ Rules:
 - Output stays self-contained. The decoder stays bounds-checked on malformed input: it never crashes and never reads or writes out of bounds. Single-threaded C (gnu11), libc and libm only. ARM NEON intrinsics are allowed only with a portable #else path.
 - Do not modify bench/. Makefile changes are limited to the CFLAGS of your own track.
 - Keep speeds a few % above the gates: other agents share the VM, so timings jitter.
-- Never touch main, other worktrees, /srv on the VM, or sudo.
-- Never edit prompts.md, anything under prompts/, README.md, results/ or bench/. Those belong to the owner and the main agent. If you have questions for the owner, or suggestions, put them in your returned summary or notes; the main agent asks the owner.
+- Never touch main, other worktrees, or sudo. /srv on the VM holds the held-out corpus and is readable by root only: do not list or read it.
+- Never open or edit prompts.md, anything under prompts/, or results/: they hold the owner's notes and held-out data, which must stay unseen. Never edit README.md or bench/. If you have questions for the owner, or suggestions, put them in your returned summary or notes; the main agent asks the owner.
 - Git: stage explicit paths (never -A or .), use conventional commit messages, and commit after each working step. Do not use em-dashes in anything you write (code comments, commits).`
 
 function bestLine(track) {
@@ -68,7 +68,7 @@ This is a feature, not a size improvement. It applies to ${job.track === 'both' 
 What to do: ${job.detail}
 Current best on main: max: ${bestLine('max')} fast: ${bestLine('fast')}
 ${setup}
-Score every track you changed with \`bench/score <track> ${wt}\`. The feature may grow total_out by at most 4 bytes per file (48 bytes on Silesia) and must keep both speed gates. Use at most ${job.maxRuns} score runs.
+Score every track you changed with \`bench/score <track> ${wt}\`. The feature may grow total_out by at most ${job.maxGrowth || 48} bytes on Silesia per track and must keep both speed gates. Use at most ${job.maxRuns} score runs.
 ${ret} Set track to "${job.track}". Report the max numbers in total_out/c_mbps/d_mbps, and put the fast numbers (total_out, c_mbps, d_mbps) in your summary.`
   }
   if (job.kind === 'seed') {
@@ -102,14 +102,16 @@ function integratorPrompt(track, cands) {
 You integrate round ${R} for track "${track}". ${cur}
 Candidate results from this round's jobs follow. They are claims: only scores you run yourself count.
 ${JSON.stringify(cands, null, 1)}
-Acceptance rule (apply it exactly). A verified result V improves on X when V.ok is true and either:
-- V.total_out < X.total_out, or
-- V.total_out <= X.total_out and (V.d_mbps >= 1.05 * X.d_mbps or V.c_mbps >= 1.05 * X.c_mbps).
+Acceptance rule (apply it exactly). A verified result V improves on X when V.ok is true and one of these holds:
+- V.total_out < X.total_out;
+- V.total_out <= X.total_out and (V.d_mbps >= 1.05 * X.d_mbps or V.c_mbps >= 1.05 * X.c_mbps);
+- V.total_out <= 1.0001 * X.total_out and V.d_mbps >= 1.10 * X.d_mbps (a decode-speed enabler: at most 0.01% bigger, at least 10% faster to decompress).
 If X.ok is false, or X is none, any ok V improves on it.
 Steps:
 1. For each candidate that claims to improve on the current best, re-score its branch tip yourself: \`bench/score ${track} <its worktree path>\`. The worktree path is ${WT}/r${R}-<id>. If it is missing, create a fresh worktree from the branch.
-2. Combine. Create a worktree ${WT}/r${R}-${track}-merge on a new branch climb/r${R}-${track}-merge, starting at the best verified improver's tip. Try adding each other verified improver with git merge or cherry-pick, resolving conflicts so that both ideas work. Re-score after each addition. Keep it only if the combined result improves on the running candidate by the rule; otherwise \`git reset --hard\` back. When it is cheap, also try a non-improving candidate that complements an accepted one, for example a decoder speed-up that lets a model gain fit under the decode gate. Use at most 6 score runs in this step.
-Candidates with kind "feature" are owner-approved features, not size improvements. Apply each one last, on top of the combined candidate; if no candidate improved, start the merge branch at main and apply the feature alone. Keep it if the re-score is ok and total_out grew by at most 4 bytes per file (48 bytes on Silesia) over the candidate it was applied to. A kept feature counts as an improvement for step 3, so it is merged even when it is the only change. A feature whose track is "both" changed max/ and fast/ on one branch: take only your track's half, as a patch: \`git diff $(git merge-base HEAD <branch>) <branch> -- ${track}/ | git apply --3way\`, resolve any conflicts so that the feature and the merged jobs both work, then commit. Never use \`git checkout <branch> -- <dir>\`: it replaces the whole directory with the branch's older files and silently drops the merged jobs.
+2. Combine. Create a worktree ${WT}/r${R}-${track}-merge on a new branch climb/r${R}-${track}-merge, starting at the best verified improver's tip. Try adding each other verified improver with git merge or cherry-pick, resolving conflicts so that both ideas work. Re-score after each addition. Keep it only if the combined result improves on the running candidate by the rule; otherwise \`git reset --hard\` back. When it is cheap, also try a non-improving candidate that complements an accepted one, for example a decoder speed-up that lets a model gain fit under the decode gate. Use at most ${A.integratorRuns || 6} score runs in this step.
+Candidates with kind "feature" are owner-approved features, not size improvements. Apply each one last, on top of the combined candidate; if no candidate improved, start the merge branch at main and apply the feature alone. Keep it if the re-score is ok and total_out grew by at most the feature's maxGrowth (in its candidate entry; 48 bytes if absent) over the candidate it was applied to. A feature that fixes code another job also changed or ported (for example a fix in max/src/filter.c when fast gained a port of that file) should be applied to that port too: that counts as porting an approved job. A kept feature counts as an improvement for step 3, so it is merged even when it is the only change. A feature whose track is "both" changed max/ and fast/ on one branch: take only your track's half, as a patch: \`git diff $(git merge-base HEAD <branch>) <branch> -- ${track}/ | git apply --3way\`, resolve any conflicts so that the feature and the merged jobs both work, then commit. Never use \`git checkout <branch> -- <dir>\`: it replaces the whole directory with the branch's older files and silently drops the merged jobs.
+${(A.integratorNotes || {})[track] ? 'Merge order and speed budget for this round, from the main agent: ' + A.integratorNotes[track] : ''}
 Scope: combine only the approved jobs above. Porting an approved job's idea onto the merged base counts as combining when a plain merge does not apply. Do not add ideas of your own, however small; list them in notes as suggestions for the owner's next plan.
 3. If the final candidate improves on the current best, merge it into main from ${REPO} (the main worktree): \`git merge --no-ff climb/r${R}-${track}-merge -m "climb(${track}): round ${R}: <short summary>"\`. Main may have moved because another track was integrated first. That is fine: the tracks touch different directories. Never force, and never rewrite history.
 4. Append one JSON line per candidate to ${REPO}/climb/${track}.jsonl: {"round":${R},"id":...,"branch":...,"commit":...,"idea":...,"claimed_total_out":...,"verified_total_out":<number or null>,"c_mbps":...,"d_mbps":...,"ok":...,"kept":<bool>,"note":"<one line>"}. Then add one line {"round":${R},"id":"merge","commit":"<sha of the merged code>","total_out":...,"c_mbps":...,"d_mbps":...,"ok":...,"merged":[ids]}. Create the file if it is missing. Commit it on main with \`git add climb/${track}.jsonl\`.
@@ -132,9 +134,9 @@ phase('Integrate')
 const integration = {}
 for (const track of ['max', 'fast']) {
   const cands = results.filter(r => r.track === track || r.track === 'both')
-    .map(r => ({ ...r, kind: (A.jobs.find(j => j.id === r.id) || {}).kind || 'propose' }))
+    .map(r => { const j = A.jobs.find(x => x.id === r.id) || {}; return { ...r, kind: j.kind || 'propose', maxGrowth: j.maxGrowth || 48 } })
   if (!cands.length) continue
-  integration[track] = await agent(integratorPrompt(track, cands), { ...STANDARD, label: `r${R}:integrate-${track}`, phase: 'Integrate', schema: INTEG })
+  integration[track] = await agent(integratorPrompt(track, cands), { ...((A.integratorTier || {})[track] === 'hard' ? HARD : STANDARD), label: `r${R}:integrate-${track}`, phase: 'Integrate', schema: INTEG })
   const it = integration[track]
   if (it) log(`${track}: improved=${it.improved} total_out=${it.total_out} c=${it.c_mbps} d=${it.d_mbps} accepted=[${it.accepted.join(',')}]`)
 }
