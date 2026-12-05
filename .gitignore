@@ -1,0 +1,7 @@
+build/
+*.o
+*.hz
+/corpus/
+/heldout/
+*.log
+.DS_Store
