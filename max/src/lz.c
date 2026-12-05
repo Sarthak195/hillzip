@@ -231,6 +231,97 @@ static inline uint32_t dec_dist(rc_dec *d, lz_model *m, uint32_t len) {
     return base + rem;
 }
 
+HZ_AI uint32_t dec_len_fast(rc_dec *d, len_model *lm, unsigned pctx) {
+    if (!rcf_flag(d, &lm->choice)) return rcf_tree(d, lm->low[pctx], 3);
+    if (!rcf_flag(d, &lm->choice2)) return 8 + rcf_tree(d, lm->mid[pctx], 3);
+    return 16 + rcf_tree(d, lm->high, 8);
+}
+
+HZ_AI uint32_t dec_dist_fast(rc_dec *d, lz_model *m, uint32_t len) {
+    uint32_t slot = rcf_tree(d, m->dist_slot[len - LZ_MIN_LEN < 3 ? len - LZ_MIN_LEN : 3], 6);
+    if (slot < 4) return slot;
+    int nb = (int)(slot >> 1) - 1;
+    uint32_t base = (2u | (slot & 1)) << nb, rem;
+    if (slot < LZ_SPEC_SLOTS) {
+        rem = rcf_rtree_bl(d, m->dist_spec[slot], nb);
+    } else {
+        rem = rcf_direct(d, nb - LZ_ALIGN_BITS) << LZ_ALIGN_BITS;
+        rem |= rcf_rtree_bl(d, m->dist_align, LZ_ALIGN_BITS);
+    }
+    return base + rem;
+}
+
+/* ---- fast decoder: runs while >= HZ_FAST_MARGIN input bytes remain ---- */
+static const uint8_t st_next[LZ_NSTATE][3] = {
+#define R(s) { ((s) % 9) * 3, ((s) % 9) * 3 + 1, ((s) % 9) * 3 + 2 }
+    R(0), R(1), R(2), R(3), R(4), R(5), R(6), R(7), R(8), R(9), R(10), R(11), R(12), R(13),
+    R(14), R(15), R(16), R(17), R(18), R(19), R(20), R(21), R(22), R(23), R(24), R(25), R(26),
+#undef R
+};
+
+/* Copy a match in 16-byte steps (8 or bytewise when the source overlaps the
+ * destination more tightly). May write up to 15 bytes past dst+len, so the
+ * caller guarantees that much room. */
+HZ_AI void copy_match_wild(uint8_t *dst, uint32_t dist1, uint32_t len) {
+    const uint8_t *src = dst - dist1;
+    uint8_t *end = dst + len;
+    if (dist1 >= 16) {
+        do { memcpy(dst, src, 16); dst += 16; src += 16; } while (dst < end);
+    } else if (dist1 >= 8) {
+        do { memcpy(dst, src, 8); dst += 8; src += 8; } while (dst < end);
+    } else {
+        for (; dst < end; dst++, src++) *dst = *src;
+    }
+}
+
+/* Decodes symbols from *ppos while input margin and output room allow.
+ * Returns -1 on a malformed stream, 0 otherwise (caller finishes with the checked loop). */
+static int dec_fast(lz_ctx *c, rc_dec *dp, uint8_t *out, size_t *ppos, size_t out_n) {
+    lz_model *m = c->m;
+    rc_dec d = *dp;
+    unsigned st = c->st;
+    uint32_t rep0 = c->rep[0], rep1 = c->rep[1], rep2 = c->rep[2], rep3 = c->rep[3];
+    const unsigned lcshift = 8 - c->lc, pmask = c->pmask;
+    size_t pos = *ppos;
+    int rc = 0;
+    while (pos < out_n && (size_t)(d.end - d.p) >= HZ_FAST_MARGIN) {
+        unsigned pctx = (unsigned)pos & pmask;
+        if (!rcf_flag(&d, &m->is_match[st][pctx])) {
+            unsigned prev = pos ? out[pos - 1] : 0;
+            out[pos++] = (uint8_t)rcf_tree_bl(&d, m->lit[prev >> lcshift], 8);
+            st = st_next[st][K_LIT];
+            continue;
+        }
+        uint32_t len, dist;
+        if (rcf_flag(&d, &m->is_rep[st])) {
+            if (!rcf_flag(&d, &m->rep_sel[st][0])) {
+                dist = rep0;
+            } else if (!rcf_flag(&d, &m->rep_sel[st][1])) {
+                dist = rep1; rep1 = rep0; rep0 = dist;
+            } else if (!rcf_flag(&d, &m->rep_sel[st][2])) {
+                dist = rep2; rep2 = rep1; rep1 = rep0; rep0 = dist;
+            } else {
+                dist = rep3; rep3 = rep2; rep2 = rep1; rep1 = rep0; rep0 = dist;
+            }
+            len = LZ_MIN_LEN + dec_len_fast(&d, &m->rep_len, pctx);
+            st = st_next[st][K_REP];
+        } else {
+            len = LZ_MIN_LEN + dec_len_fast(&d, &m->len, pctx);
+            dist = dec_dist_fast(&d, m, len);
+            rep3 = rep2; rep2 = rep1; rep1 = rep0; rep0 = dist;
+            st = st_next[st][K_MATCH];
+        }
+        if (dist >= pos || len > out_n - pos) { rc = -1; break; }
+        uint8_t *dst = out + pos;
+        if (out_n - pos - len >= 16) copy_match_wild(dst, dist + 1, len);
+        else { const uint8_t *s = dst - dist - 1; for (uint32_t i = 0; i < len; i++) dst[i] = s[i]; }
+        pos += len;
+    }
+    c->st = st; c->rep[0] = rep0; c->rep[1] = rep1; c->rep[2] = rep2; c->rep[3] = rep3;
+    *dp = d; *ppos = pos;
+    return rc;
+}
+
 int lz_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n, const hz_params *p) {
     if (out_n == 0) return 0;
     lz_ctx c;
@@ -241,6 +332,7 @@ int lz_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n, co
     if (rc_dec_init(&d, in, in_n) < 0) goto done;
 
     size_t pos = 0;
+    if (dec_fast(&c, &d, out, &pos, out_n) < 0) goto done;
     while (pos < out_n) {
         unsigned pctx = (unsigned)pos & c.pmask;
         if (!rc_dec_bit(&d, &m->is_match[c.st][pctx])) {
