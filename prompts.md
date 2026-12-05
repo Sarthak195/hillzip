@@ -184,6 +184,12 @@ The agent answered that beating paca -9 on size and both speeds was out of reach
 |---|---|---|
 | Beating paca -9 on size AND both speeds isn't reachable before 20:00 (max decodes 4.4x slower by design; fast would need 2.3x faster packing and 24% faster unpacking without growing). What should I do with the remaining time? | Add a 'vs paca' section (Recommended): About 10 minutes: an honest README paragraph: max beats paca on size on every data set and never corrupted data; paca wins on speed. Push it. / Try one round aimed at paca: Restart the 3 VMs, run a 60-minute round on fast (faster packing and unpacking at paca's size), merge by about 19:15. Silesia-only result (the blind set is used up); it may not land. / Leave it as is: No changes; the repo stays as published. | **Try one round aimed at paca** |
 
+After round 4 and its checks (section 3b), the agent asked before pushing again:
+
+| Question | Options | My answer |
+|---|---|---|
+| Round 4 is committed locally: fast is now smaller than paca -9 and decompresses faster, on Silesia and on the blind set (paca still compresses 1.4-1.8x faster). The secret scan of the new commits is clean. Push the update to github.com/Sarthak195/hillzip (12 new commits on main plus the 5 climb/r4-* branches), then stop the 3 VMs? | Push and stop VMs (Recommended): Update the public repo with round 4, then turn the VMs' update timers back on and stop them (stop only, nothing deleted). / Push, keep VMs running: Update the public repo; the 3 VMs stay up for more work. / Don't push: Keep round 4 local only; the public repo stays at the earlier version. | **Push and stop VMs (Recommended)** |
+
 
 ## 3b. Round plans I approved
 
