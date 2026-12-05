@@ -117,7 +117,10 @@ static int read_norm(br_t *b, uint16_t *norm, int alpha, int tlog) {
     return rem ? -1 : 0;
 }
 
-static inline __attribute__((always_inline)) int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *end, unsigned mode, uint32_t nseq, const int cx) {
+static inline __attribute__((always_inline)) int seqs_run(dec_t *sp, dtab_t *tabs, const uint8_t **pp, const uint8_t *end, unsigned mode, uint32_t nseq, const int cx) {
+    /* The decoder state lives in a local copy: byte stores into the output cannot alias it, so it stays in registers. */
+    dec_t st = *sp;
+    dec_t *s = &st;
     const uint8_t *p = *pp;
     br_t lb = s->lc->b; /* the literal bit reader lives in registers while sequences run */
     if (mode == SM_RAW) {
@@ -127,6 +130,7 @@ static inline __attribute__((always_inline)) int seqs_run(dec_t *s, dtab_t *tabs
             if (exec_seq(s, &lb, ll, ml, ofv, cx)) return -1;
         }
         s->lc->b = lb;
+        *sp = st;
         *pp = p;
         return 0;
     }
@@ -220,6 +224,7 @@ static inline __attribute__((always_inline)) int seqs_run(dec_t *s, dtab_t *tabs
 #undef SEQ
     s->lc->b = lb;
     memcpy(s->rep, rep, sizeof rep); /* repeat offsets carry over to the next block */
+    *sp = st;
     if (8 * r.ptr != r.consumed || (used & unused)) return -1; /* a context selected a table the block marks unused: corrupt */
     *pp = p + ssize;
     return 0;
