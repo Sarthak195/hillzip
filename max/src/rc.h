@@ -206,14 +206,32 @@ HZ_AI uint32_t rcf_tree_bl_gen(rc_dec *d, prob_t *probs, const int nbits, const 
         uint32_t lo = 0, hi = 0;
         if (i + 1 < nbits) { lo = probs[2 * m]; hi = probs[2 * m + 1]; }
         uint32_t bound = (range >> RC_PROB_BITS) * p;
+#if defined(__aarch64__)
+        /* one compare feeds five conditional selects: the chain is mul, cmp, csel */
+        uint32_t bit, nr, nc, pu, pn, mn;
+        __asm__("cmp %w[code], %w[bound]\n\t"
+                "csel %w[nr], %w[r1], %w[bound], hs\n\t"
+                "csel %w[nc], %w[c1], %w[code], hs\n\t"
+                "csel %w[pu], %w[pu1], %w[pu0], hs\n\t"
+                "csel %w[pn], %w[hi], %w[lo], hs\n\t"
+                "cinc %w[mn], %w[m2], hs\n\t"
+                "cset %w[bit], hs"
+                : [nr] "=&r"(nr), [nc] "=&r"(nc), [pu] "=&r"(pu), [pn] "=&r"(pn), [mn] "=&r"(mn), [bit] "=&r"(bit)
+                : [code] "r"(code), [bound] "r"(bound), [r1] "r"(range - bound), [c1] "r"(code - bound),
+                  [pu1] "r"(p - (p >> RC_SHIFT)), [pu0] "r"(p + ((RC_PROB_ONE - p) >> RC_SHIFT)),
+                  [hi] "r"(hi), [lo] "r"(lo), [m2] "r"(m << 1)
+                : "cc");
+        range = nr; code = nc; probs[m] = (prob_t)pu; p = pn; m = mn;
+#else
         uint32_t bit = code >= bound;
         uint32_t mask = 0u - bit;
         range = bound ^ ((bound ^ (range - bound)) & mask);
         code -= bound & mask;
         probs[m] = (prob_t)(p + (((RC_PROB_ONE - p) >> RC_SHIFT) & ~mask) - ((p >> RC_SHIFT) & mask));
-        if (range < RC_TOP) { range <<= 8; code = (code << 8) | *d->p++; }
         p = lo ^ ((lo ^ hi) & mask);
         m = (m << 1) | bit;
+#endif
+        if (range < RC_TOP) { range <<= 8; code = (code << 8) | *d->p++; }
         sym |= bit << i;
     }
     d->range = range; d->code = code;
