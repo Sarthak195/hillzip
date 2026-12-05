@@ -7,7 +7,9 @@
 #define FSE_MAXLOG 11
 
 /* Offset value code: v < 16 is its own code; larger v keeps OF_MB mantissa bits in the symbol. */
+#ifndef OF_MB
 #define OF_MB 1
+#endif
 #define OF_ALPHA (16 + (23 << OF_MB))
 #define FSE_MAXALPHA OF_ALPHA
 static inline uint32_t of_code(uint32_t v) {
@@ -23,9 +25,32 @@ static inline uint32_t of_base(uint32_t c) {
 }
 
 /* Tables: 0 literal length, 1 match length, 2.. offsets, one per context of the match length code base. */
+#ifndef CTXMODE
+#define CTXMODE 2
+#endif
+#if CTXMODE == 0
+#define NOC 1
+static inline uint32_t of_ctx(uint32_t llb, uint32_t mlb, uint32_t pob) { (void)llb; (void)mlb; (void)pob; return 0; }
+#elif CTXMODE == 1
 #define NOC 4
+static inline uint32_t of_ctx(uint32_t llb, uint32_t mlb, uint32_t pob) { (void)llb; (void)pob; return mlb < 2 ? mlb : mlb < 4 ? 2u : 3u; }
+#elif CTXMODE == 2
+#define NOC 8
+static inline uint32_t of_ctx(uint32_t llb, uint32_t mlb, uint32_t pob) { (void)pob; return (mlb < 2 ? mlb : mlb < 4 ? 2u : 3u) + (llb ? 4u : 0u); }
+#elif CTXMODE == 3
+#define NOC 6
+static inline uint32_t of_ctx(uint32_t llb, uint32_t mlb, uint32_t pob) { (void)llb; (void)pob; return mlb < 4 ? mlb : mlb < 8 ? 4u : 5u; }
+#elif CTXMODE == 4
+#define NOC 3
+static inline uint32_t of_ctx(uint32_t llb, uint32_t mlb, uint32_t pob) { (void)llb; (void)pob; return mlb < 1 ? 0u : mlb < 4 ? 1u : 2u; }
+#elif CTXMODE == 5
+#define NOC 12
+static inline uint32_t of_ctx(uint32_t llb, uint32_t mlb, uint32_t pob) { (void)llb; return (mlb < 2 ? mlb : mlb < 4 ? 2u : 3u) + 4u * (pob < 3 ? 0u : pob < 1024 ? 1u : 2u); }
+#elif CTXMODE == 6
+#define NOC 24
+static inline uint32_t of_ctx(uint32_t llb, uint32_t mlb, uint32_t pob) { return (mlb < 2 ? mlb : mlb < 4 ? 2u : 3u) + (llb ? 4u : 0u) + 8u * (pob < 3 ? 0u : pob < 1024 ? 1u : 2u); }
+#endif
 #define NTAB (2 + NOC)
-static inline uint32_t of_ctx(uint32_t mlbase) { return mlbase < 2 ? mlbase : mlbase < 4 ? 2u : 3u; }
 
 /* Decode entry: the symbol's value base and extra bit count are folded in, so a lookup yields the field directly. */
 typedef struct { uint32_t vbase; uint8_t xbits, nb; uint16_t nstate; } fd_t;

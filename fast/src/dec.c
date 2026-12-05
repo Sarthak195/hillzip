@@ -133,10 +133,10 @@ static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *e
     const fd_t *dl = tabs->dt[0], *dm = tabs->dt[1], *dof = tabs->dt[2];
     rb_refill(&r);
     uint32_t sl = rb_get(&r, (unsigned)slog[0]), sm = rb_get(&r, (unsigned)slog[1]), so = rb_get(&r, (unsigned)slog[2]);
-    uint32_t i = 0;
+    uint32_t i = 0, pob = 0;
     for (; i + 1 < nseq; i++) {
         rb_refill(&r);
-        fd_t el = dl[sl], em = dm[sm], eo = dof[((size_t)of_ctx(em.vbase) << FSE_MAXLOG) + so];
+        fd_t el = dl[sl], em = dm[sm], eo = dof[((size_t)of_ctx(el.vbase, em.vbase, pob) << FSE_MAXLOG) + so];
         uint32_t ofv = eo.vbase + rb_get(&r, eo.xbits);
         uint32_t ml = em.vbase + rb_get(&r, em.xbits);
         rb_refill(&r);
@@ -144,11 +144,12 @@ static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *e
         sl = el.nstate + rb_get(&r, el.nb);
         sm = em.nstate + rb_get(&r, em.nb);
         so = eo.nstate + rb_get(&r, eo.nb);
+        pob = eo.vbase;
         if (exec_seq(s, ll, ml, ofv)) return -1;
     }
     {
         rb_refill(&r);
-        fd_t el = dl[sl], em = dm[sm], eo = dof[((size_t)of_ctx(em.vbase) << FSE_MAXLOG) + so];
+        fd_t el = dl[sl], em = dm[sm], eo = dof[((size_t)of_ctx(el.vbase, em.vbase, pob) << FSE_MAXLOG) + so];
         uint32_t ofv = eo.vbase + rb_get(&r, eo.xbits);
         uint32_t ml = em.vbase + rb_get(&r, em.xbits);
         rb_refill(&r);

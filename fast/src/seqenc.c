@@ -133,8 +133,10 @@ int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode) {
     static uint32_t freq[NTAB][FSE_MAXALPHA];
     memset(freq, 0, sizeof freq);
     uint32_t ntot[NTAB] = { 0 };
+    uint32_t po = 0;
     for (uint32_t i = 0; i < n; i++) {
-        uint32_t mc = vcode(s[i].ml), oc = 2u + of_ctx(vcode_base(mc));
+        uint32_t mc = vcode(s[i].ml), oc = 2u + of_ctx(vcode_base(vcode(s[i].ll)), vcode_base(mc), po);
+        po = of_base(of_code(s[i].ofv));
         freq[0][vcode(s[i].ll)]++; freq[1][mc]++; freq[oc][of_code(s[i].ofv)]++;
         ntot[0]++; ntot[1]++; ntot[oc]++;
     }
@@ -182,7 +184,7 @@ int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode) {
     for (uint32_t i = n; i-- > 0 && !rc;) {
         uint32_t cl = vcode(s[i].ll), cm = vcode(s[i].ml), co = of_code(s[i].ofv);
         const uint32_t c[3] = { cl, cm, co };
-        const int tix[3] = { 0, 1, 2 + (int)of_ctx(vcode_base(cm)) };
+        const int tix[3] = { 0, 1, 2 + (int)of_ctx(vcode_base(cl), vcode_base(cm), i ? of_base(of_code(s[i - 1].ofv)) : 0) };
         for (int k = 2; k >= 0 && !rc; k--) {
             if (!slog[k]) continue;
             const fct_t *tc = &ct[tix[k]];
