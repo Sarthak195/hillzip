@@ -10,6 +10,12 @@
 #define LC_NMODES 32 /* bits 0-1: context function; bit 2: separate contexts for the first literal of a run; bit 3: those
                         also see the top 2 bits of the byte before the previous; bit 4: those are (p1 >> 4, p2 >> 4) instead */
 #define LC_BASE 64
+#ifndef LC_TLEN
+#define LC_TLEN 11 /* longest code of a context table: smaller tables stay in L1 and decode faster */
+#endif
+#ifndef LC_KCAP
+#define LC_KCAP 8 /* most tables a plan may use */
+#endif
 #ifndef LC_MINGAIN
 #define LC_MINGAIN 15 /* per mille */
 #endif
@@ -112,7 +118,8 @@ int lits_ctx_init(lctx_t *lc, const uint8_t **pp, const uint8_t *end, uint32_t n
     for (int s = 0; s < 256; s++) nexto[s] = cmap[cm[s]];
     int T;
     if (read_tables(&p, end, K, lc->tab, &T, nexto)) return -1;
-    for (int q = 0; q < 16; q++) for (int s = 0; s < 256; s++) lc->first[q][s] = (uint16_t)((unsigned)cmap[lc_ctx(cmode, cm, (unsigned)s | (unsigned)q << 8 | 1u << 16)] << T);
+    for (int q = 0; q < ((cmode & 24) ? 16 : 1); q++) for (int s = 0; s < 256; s++) lc->first[q][s] = (uint16_t)((unsigned)cmap[lc_ctx(cmode, cm, (unsigned)s | (unsigned)q << 8 | 1u << 16)] << T);
+    if (!(cmode & 24)) for (int q = 1; q < 16; q++) memcpy(lc->first[q], lc->first[0], sizeof lc->first[0]);
     lc->mask = (1u << T) - 1;
     lc->valid = 1;
 stream:;
@@ -212,7 +219,7 @@ static int plan_eval(lplan *pl, const uint32_t (*hist)[HF_LIT_ALPHA], const int 
     lplan t;
     t.mode = mode; t.K = K;
     for (int k = 0; k < K; k++) {
-        huff_build(hist[ids[k]], HF_LIT_ALPHA, HF_LIT_MAXLEN, t.lens[k]);
+        huff_build(hist[ids[k]], HF_LIT_ALPHA, LC_TLEN, t.lens[k]);
         int used = 0;
         for (int s = 0; s < HF_LIT_ALPHA; s++) { bits += (uint64_t)hist[ids[k]][s] * t.lens[k][s]; used += t.lens[k][s] != 0; }
         if (used == 1) bits -= lc_single_bits(hist[ids[k]]);
@@ -266,7 +273,7 @@ static int plan_search(const uint8_t *lit, const uint32_t *px, uint32_t n, lplan
             delta[i][j] = hcost(m, cnt[i] + cnt[j]) - cost[i] - cost[j];
         }
         while (nact >= 2) {
-            if (nact <= LC_MAXK) {
+            if (nact <= LC_KCAP) {
                 int r = plan_eval(best, (const uint32_t (*)[HF_LIT_ALPHA])hist, act, asg, nact, mode, best->cost, &seen[mode]);
                 if (r < 0) { rc = -1; break; }
             }
