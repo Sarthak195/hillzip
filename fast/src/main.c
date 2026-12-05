@@ -74,8 +74,8 @@ static int do_decompress(void) {
     for (int i = 0; i < 8; i++) size |= (uint64_t)in[3 + i] << (8 * i);
     size_t body = n - HF_HEADER_SIZE;
     if (size > ((uint64_t)body << 17) || size > (uint64_t)SIZE_MAX / 2) { fprintf(stderr, "hz: declared size is impossible for this input\n"); return 1; }
-    if (size == 0) {
-        if (body) { fprintf(stderr, "hz: trailing data after empty stream\n"); return 1; }
+    if (size == 0) { /* the encoder writes just the header and a zero filter side length */
+        if (body != 1 || in[HF_HEADER_SIZE]) { fprintf(stderr, "hz: trailing data after empty stream\n"); return 1; }
         if (want != hz_crc32c(NULL, 0)) { fprintf(stderr, "hz: checksum mismatch\n"); return 1; }
         free(in);
         return 0;
