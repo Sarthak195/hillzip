@@ -34,7 +34,7 @@ const INTEG = {
   required: ['track', 'main_commit', 'improved', 'accepted', 'rejected', 'ok', 'total_out', 'c_mbps', 'd_mbps', 'notes'],
 }
 
-const COMMON = `Project: hillzip, a lossless compressor improved by an agent hill-climb. It is a startup take-home whose point is showing how a human steers AI agents, so your work and commit messages will be read. Repo: ${REPO} (git; branch main holds the current best of both tracks; never push).
+const COMMON = `Project: hillzip, a lossless compressor improved by an agent hill-climb. The project owner approves every job before it runs. Repo: ${REPO} (git; branch main holds the current best of both tracks; never push).
 Two tracks live side by side, each in its own directory with src/ and a Makefile that builds build/hz:
 - max/: LZ77 + adaptive binary range coder. Goal: beat xz -9e, i.e. smaller than 48,456,004 bytes on Silesia while compressing at >= 2.28 MB/s and decompressing at >= 100 MB/s.
 - fast/: brotli/zstd-class design. Goal: beat brotli -11, i.e. smaller than 49,564,563 bytes while compressing at >= 0.67 MB/s and decompressing at >= 376 MB/s.
@@ -47,6 +47,7 @@ Rules:
 - Do not modify bench/. Makefile changes are limited to the CFLAGS of your own track.
 - Keep speeds a few % above the gates: other agents share the VM, so timings jitter.
 - Never touch main, other worktrees, /srv on the VM, or sudo.
+- Never edit prompts.md, anything under prompts/, README.md, results/ or bench/. Those belong to the owner and the main agent. If you have questions for the owner, or suggestions, put them in your returned summary or notes; the main agent asks the owner.
 - Git: stage explicit paths (never -A or .), use conventional commit messages, and commit after each working step. Do not use em-dashes in anything you write (code comments, commits).`
 
 function bestLine(track) {
@@ -97,6 +98,7 @@ If X.ok is false, or X is none, any ok V improves on it.
 Steps:
 1. For each candidate that claims to improve on the current best, re-score its branch tip yourself: \`bench/score ${track} <its worktree path>\`. The worktree path is ${WT}/r${R}-<id>. If it is missing, create a fresh worktree from the branch.
 2. Combine. Create a worktree ${WT}/r${R}-${track}-merge on a new branch climb/r${R}-${track}-merge, starting at the best verified improver's tip. Try adding each other verified improver with git merge or cherry-pick, resolving conflicts so that both ideas work. Re-score after each addition. Keep it only if the combined result improves on the running candidate by the rule; otherwise \`git reset --hard\` back. When it is cheap, also try a non-improving candidate that complements an accepted one, for example a decoder speed-up that lets a model gain fit under the decode gate. Use at most 6 score runs in this step.
+Scope: combine only the approved jobs above. Porting an approved job's idea onto the merged base counts as combining when a plain merge does not apply. Do not add ideas of your own, however small; list them in notes as suggestions for the owner's next plan.
 3. If the final candidate improves on the current best, merge it into main from ${REPO} (the main worktree): \`git merge --no-ff climb/r${R}-${track}-merge -m "climb(${track}): round ${R}: <short summary>"\`. Main may have moved because another track was integrated first. That is fine: the tracks touch different directories. Never force, and never rewrite history.
 4. Append one JSON line per candidate to ${REPO}/climb/${track}.jsonl: {"round":${R},"id":...,"branch":...,"commit":...,"idea":...,"claimed_total_out":...,"verified_total_out":<number or null>,"c_mbps":...,"d_mbps":...,"ok":...,"kept":<bool>,"note":"<one line>"}. Then add one line {"round":${R},"id":"merge","commit":"<sha of the merged code>","total_out":...,"c_mbps":...,"d_mbps":...,"ok":...,"merged":[ids]}. Create the file if it is missing. Commit it on main with \`git add climb/${track}.jsonl\`.
 5. Remove this round's worktrees for your track: \`git -C ${REPO} worktree remove --force <path>\`. The branches stay.

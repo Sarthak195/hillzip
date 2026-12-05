@@ -95,7 +95,7 @@ Before each round the agent proposes concrete jobs from the per-file gaps agains
 | Track | Corpus | Before | After round 1 | Competitor | Verdict |
 |---|---|---|---|---|---|
 | max | Silesia (climbed on) | 55,508,642 B, 3.36 / 101.4 | **48,280,261 B, 2.44 / 115.2** | xz -9e: 48,456,004 B, 2.21 / 97.1 | Beats xz on all three (size by 0.36%) |
-| max | Held-out (never seen) | 47,388,811 B, 1.97 / 94.7 | **39,920,384 B, 1.65 / 106.6** | xz -9e: 39,952,992 B, 1.59 / 90.9 | Beats xz on all three (size by 0.08%) |
+| max | Held-out (never seen) | 47,388,811 B, 1.97 / 94.7 | **39,920,384 B, 1.65 / 106.6** | xz -9e: 39,952,992 B, 1.59 / 90.9 | **Parity on size**: 0.08% smaller in total, but smaller on only 2 of 15 files (the ARM64 binary carries the whole margin). Faster on both speeds. |
 | fast | Silesia | none | 59,567,107 B, 3.66 / 561.7 | brotli -11: 49,564,563 B, 0.65 / 365.1 | Faster on both, 20.2% bigger |
 | fast | Held-out | none | 50,055,821 B, 2.02 / 424.2 | brotli -11: 41,220,541 B, 0.59 / 349.0 | Faster on both, 21.4% bigger |
 
@@ -106,7 +106,7 @@ What the agents did:
 - **The integrator** then added a one-byte "short rep" that was not in my plan. Without it the merge (48,679,638 B) would not have beaten xz.
 - **The fast seed** cleared its speed target (1.55x brotli's unpack speed) but starts 20% bigger.
 
-The agents' integrator reported 2.59 / 117.5 for max. The main agent's own re-score is the number above: timings vary a few percent with VM load, and sizes match exactly.
+The agents' integrator reported 2.59 / 117.5 for max, and the main agent's re-score is the number above. Sizes match exactly, but compress speed moved 6% between two runs of the same build. The speed verdicts against xz are therefore **provisional** until a serial, interleaved hz-versus-xz re-timing on an idle VM (`bench/compare-vm.sh`). The held-out per-file numbers have now been seen, so round 2 is planned from Silesia only, and a fresh, never-seen set will be fetched once for the final claim.
 
 ## 4. Decision log
 
@@ -125,7 +125,7 @@ The agents' integrator reported 2.59 / 117.5 for max. The main agent's own re-sc
 | 11 | Claude agents only, no Gemini 4 Neon proposer | Me | Simpler; the harness stays model-agnostic |
 | 12 | Gates from the from-source baselines (same timer as hz) plus a 3% noise margin: max must pack at 2.28 MB/s or faster and unpack at 100 MB/s or faster (xz 5.8.5 -9e: 2.21 / 97.1); fast must pack at 0.67 MB/s or faster and unpack at 376 MB/s or faster (brotli 1.2.1 -q11: 0.65 / 365) | Agent | Re-measuring with the microsecond timer showed the first 10 ms timer had overstated brotli's and zstd's unpack speed by 15-35% |
 | 13 | Round 1 runs all four proposed jobs; F0 uses Sonnet, not the Opus the agent recommended | Me | See section 3b |
-| 14 | Round 1, max track: the integrator sub-agent merged M1 (optimal parser), M3 (fast decoder) and M2 (matched literals). It then added an idea of its own that was **not in the plan I approved**: a one-byte "short rep" match plus a stream format change (HZ_VERSION 1, 2-byte parameter prefix). Result: 48,280,261 bytes (xz -9e: 48,456,004). Without the short rep the merge was 48,679,638 bytes, which is still bigger than xz. | Agent (round-1 integrator sub-agent, inside the workflow, no channel to me) | Each step was re-scored by `bench/score`. The main agent caught the unapproved addition when reviewing the round and asked me afterwards (section 3b) |
+| 14 | Round 1, max track: the integrator sub-agent merged M1 (optimal parser) and M3 (fast decoder). It then **ported** M2 (matched literals, an approved job) onto M1's new parser, which counts as combining. M2 itself introduced the stream format change (HZ_VERSION 1, a 2-byte parameter prefix). The integrator also added one idea of its own that was **not in the plan I approved**: a one-byte "short rep" match (commit 9ba79ea). Result: 48,280,261 bytes (xz -9e: 48,456,004). Without the short rep the merge was 48,679,638 bytes, still bigger than xz. | Agent (round-1 integrator sub-agent, inside the workflow, no channel to me) | Each step was re-scored by `bench/score`. The main agent found the unapproved addition by listing the integrator's own commits, and asked me afterwards (section 3b) |
 | 15 | Round 1, fast track: the integrator sub-agent merged F0 (the seed), the only candidate. Re-scored at 59,567,107 bytes, 3.67 MB/s pack, 566 MB/s unpack: clears both speed gates and the 475 MB/s seed target, but is 20% bigger than brotli -11 (49,564,563) | Agent (round-1 integrator sub-agent) | Per the approved plan |
 | 16 | From round 2, sub-agents may not edit this log or `prompts/`. They return open questions in their result, and the main agent asks me and records the answers. Integrators may only combine approved jobs; their own ideas come back as suggestions for my next plan. | Agent | In round 1, sub-agents wrote rows here in my first-person voice and one integrator shipped an idea I had not approved. Both break this log's promise that my words are mine and my decisions are mine. |
 
