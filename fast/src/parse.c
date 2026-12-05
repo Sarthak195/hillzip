@@ -233,11 +233,13 @@ int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, 
     e.ms = (uint32_t *)malloc((HF_BLOCK + 1) * sizeof(uint32_t));
     e.mc_cap = (size_t)HF_BLOCK * 4;
     e.mc = (mf_match *)malloc(e.mc_cap * sizeof(mf_match));
+    seqs_reset();
     hf_seq *seqs = (hf_seq *)malloc(sizeof(hf_seq) * (HF_BLOCK / HF_MINMATCH + 2));
     uint8_t *lits = (uint8_t *)malloc(HF_BLOCK);
     prices_t *pr = (prices_t *)malloc(sizeof *pr);
     stats_t *st = (stats_t *)malloc(sizeof *st);
-    if (!e.m || !e.nd || !e.stk || !e.ms || !e.mc || !seqs || !lits || !pr || !st) goto fail;
+    void *sst0 = malloc(seqs_state_size()), *sst1 = malloc(seqs_state_size());
+    if (!sst0 || !sst1 || !e.m || !e.nd || !e.stk || !e.ms || !e.mc || !seqs || !lits || !pr || !st) goto fail;
     int have_seq_prices = 0;
     for (size_t bs = 0; bs < n;) {
         size_t be = n - bs > F_SPAN ? bs + F_SPAN : n;
@@ -253,13 +255,16 @@ int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, 
             for (int i = 0; i < HF_OF_ALPHA; i++) pr->of[i] = (i < HF_NREP ? 3 : 7) * PS;
         }
         best.n = 0;
+        seqs_state_get(sst0); /* every trial starts from the tables the previous block left */
         for (int pass = 0; pass < F_PASSES; pass++) {
             run_dp(&e, bs, L, pr, e.rep);
             uint32_t nlits, nseq = extract(&e, bs, L, e.rep, seqs, lits, &nlits, rep_try);
             trial.n = 0;
+            seqs_state_set(sst0);
             if (emit_block(&trial, lits, nlits, seqs, nseq)) goto fail;
             if (best.n == 0 || trial.n < best.n) {
                 buf_t t = best; best = trial; trial = t;
+                seqs_state_get(sst1);
                 memcpy(best_rep, rep_try, sizeof best_rep);
             }
             collect(st, lits, nlits, seqs, nseq);
@@ -268,15 +273,16 @@ int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, 
             have_seq_prices = 1;
         }
         if (buf_put(&ob, best.p, best.n)) goto fail;
+        seqs_state_set(sst1);
         memcpy(e.rep, best_rep, sizeof e.rep);
         bs = be;
     }
-    mf_free(e.m); free(e.nd); free(e.stk); free(e.ms); free(e.mc); free(seqs); free(lits); free(pr); free(st);
+    mf_free(e.m); free(e.nd); free(e.stk); free(e.ms); free(e.mc); free(seqs); free(lits); free(pr); free(st); free(sst0); free(sst1);
     free(trial.p); free(best.p);
     *out = ob.p; *out_n = ob.n;
     return 0;
 fail:
-    mf_free(e.m); free(e.nd); free(e.stk); free(e.ms); free(e.mc); free(seqs); free(lits); free(pr); free(st);
+    mf_free(e.m); free(e.nd); free(e.stk); free(e.ms); free(e.mc); free(seqs); free(lits); free(pr); free(st); free(sst0); free(sst1);
     free(trial.p); free(best.p); free(ob.p);
     return -1;
 }
