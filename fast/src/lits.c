@@ -11,10 +11,10 @@
                         also see the top 2 bits of the byte before the previous; bit 4: those are (p1 >> 4, p2 >> 4) instead */
 #define LC_BASE 64
 #ifndef LC_TLEN
-#define LC_TLEN 11 /* longest code of a context table: smaller tables stay in L1 and decode faster */
+#define LC_TLEN 9 /* longest code of a context table: smaller tables stay in L1 and decode faster */
 #endif
 #ifndef LC_KCAP
-#define LC_KCAP 8 /* most tables a plan may use */
+#define LC_KCAP 4 /* most tables a plan may use */
 #endif
 #ifndef LC_MINGAIN
 #define LC_MINGAIN 15 /* per mille */
