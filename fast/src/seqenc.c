@@ -140,13 +140,14 @@ int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode) {
     static uint32_t freq[NTAB][FSE_MAXALPHA];
     memset(freq, 0, sizeof freq);
     uint32_t ntot[NTAB] = { 0 };
-    uint32_t po = 0;
+    uint32_t po = 0, plb = 0, pmb = 0;
     for (uint32_t i = 0; i < n; i++) {
-        uint32_t mc = vcode(s[i].ml), lb = vcode_base(vcode(s[i].ll)), mb = vcode_base(mc), oc = 2u + of_ctx(lb, mb, po), low, hi = of_hi(s[i].ofv, &low);
-        po = of_base(of_code(hi));
-        freq[0][vcode(s[i].ll)]++; freq[1][mc]++; freq[oc][of_code(hi)]++;
-        ntot[0]++; ntot[1]++; ntot[oc]++;
-        if (hi >= 16) { uint32_t lt = 2u + NOC + lo_ctx(lb, mb, of_base(of_code(hi))); freq[lt][low]++; ntot[lt]++; }
+        uint32_t lc = vcode(s[i].ll), mc = vcode(s[i].ml), lb = vcode_base(lc), mb = vcode_base(mc), low, hi = of_hi(s[i].ofv, &low);
+        uint32_t lt = ll_ctx(plb, pmb), mt = T_ML + ml_ctx(lb), oc = T_OF + of_ctx(lb, mb, po);
+        po = of_base(of_code(hi)); plb = lb; pmb = mb;
+        freq[lt][lc]++; freq[mt][mc]++; freq[oc][of_code(hi)]++;
+        ntot[lt]++; ntot[mt]++; ntot[oc]++;
+        if (hi >= 16) { uint32_t xt = T_LO + lo_ctx(lb, mb, po); freq[xt][low]++; ntot[xt]++; }
     }
     tab_t cur[NTAB];
     int kind[NTAB], slog[NS];
@@ -157,11 +158,10 @@ int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode) {
         int c0 = 0;
         while ((2u << c0) <= tot && c0 < 30) c0++; /* floor(log2 tot) */
         c0 = c0 - 1 < FSE_MINLOG ? FSE_MINLOG : c0 - 1 > FSE_MAXLOG ? FSE_MAXLOG : c0 - 1;
-        int cand[6], nc = 0;
-        cand[nc++] = 0; cand[nc++] = c0;
-        if (c0 > FSE_MINLOG) cand[nc++] = c0 - 1;
-        if (c0 < FSE_MAXLOG) cand[nc++] = c0 + 1;
-        if (g_prev[t0].valid) { int p = g_prev[t0].tlog; int dup = 0; for (int j = 0; j < nc; j++) if (cand[j] == p) dup = 1; if (!dup) cand[nc++] = p; }
+        int cand[FSE_MAXLOG + 2], nc = 0;
+        cand[nc++] = 0;
+        for (int tl = FSE_MINLOG; tl <= FSE_MAXLOG; tl++) cand[nc++] = tl;
+        (void)c0;
         double bestc = 1e30;
         slog[k] = -1;
         for (int j = 0; j < nc; j++) {
@@ -194,7 +194,7 @@ int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode) {
         if (i) prevhi = of_hi(s[i - 1].ofv, &plow);
         uint32_t cl = vcode(s[i].ll), cm = vcode(s[i].ml), co = of_code(hi), lb = vcode_base(cl), mb = vcode_base(cm);
         const uint32_t c[3] = { cl, cm, co };
-        const int tix[3] = { 0, 1, 2 + (int)of_ctx(lb, mb, i ? of_base(of_code(prevhi)) : 0) };
+        const int tix[3] = { (int)ll_ctx(i ? vcode_base(vcode(s[i - 1].ll)) : 0, i ? vcode_base(vcode(s[i - 1].ml)) : 0), T_ML + (int)ml_ctx(lb), T_OF + (int)of_ctx(lb, mb, i ? of_base(of_code(prevhi)) : 0) };
         for (int k = 2; k >= 0 && !rc; k--) {
             if (!slog[k]) continue;
             const fct_t *tc = &ct[tix[k]];
@@ -210,7 +210,7 @@ int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode) {
         }
         if (!rc) rc = fw_put(&w, s[i].ll - vcode_base(cl), (int)vcode_xbits(cl));
         if (!rc && hi >= 16 && slog[3]) {
-            uint32_t nb, ns = enc_state(&ct[2 + NOC + lo_ctx(lb, mb, of_base(co))], x[3], low, &nb);
+            uint32_t nb, ns = enc_state(&ct[T_LO + lo_ctx(lb, mb, of_base(co))], x[3], low, &nb);
             rc = fw_put(&w, x[3] & ((1u << nb) - 1), (int)nb);
             x[3] = ns;
         }

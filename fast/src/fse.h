@@ -71,10 +71,48 @@ static inline uint32_t lo_ctx(uint32_t llb, uint32_t mlb, uint32_t hib) { (void)
 #define NLO 6
 static inline uint32_t lo_ctx(uint32_t llb, uint32_t mlb, uint32_t hib) { (void)llb; return (mlb < 3 ? 0u : 1u) + 2u * (hib < 64 ? 0u : hib < 2048 ? 1u : 2u); }
 #endif
-#define NTAB (2 + NOC + NLO)
-static inline int fse_stream(int t) { return t < 2 ? t : t < 2 + NOC ? 2 : 3; }
-static inline int fse_first(int k) { return k < 2 ? k : k == 2 ? 2 : 2 + NOC; }
-static inline int fse_end(int k) { return k < 2 ? k + 1 : k == 2 ? 2 + NOC : NTAB; }
+#ifndef LLCTX
+#define LLCTX 3
+#endif
+#ifndef MLCTX
+#define MLCTX 3
+#endif
+#if LLCTX == 0
+#define NLC 1
+static inline uint32_t ll_ctx(uint32_t plb, uint32_t pmb) { (void)plb; (void)pmb; return 0; }
+#elif LLCTX == 1
+#define NLC 3
+static inline uint32_t ll_ctx(uint32_t plb, uint32_t pmb) { (void)plb; return pmb < 4 ? 0u : pmb < 16 ? 1u : 2u; }
+#elif LLCTX == 2
+#define NLC 2
+static inline uint32_t ll_ctx(uint32_t plb, uint32_t pmb) { (void)pmb; return plb ? 1u : 0u; }
+#elif LLCTX == 3
+#define NLC 4
+static inline uint32_t ll_ctx(uint32_t plb, uint32_t pmb) { return (plb ? 1u : 0u) + 2u * (pmb < 8 ? 0u : 1u); }
+#endif
+#if MLCTX == 0
+#define NMC 1
+static inline uint32_t ml_ctx(uint32_t llb) { (void)llb; return 0; }
+#elif MLCTX == 1
+#define NMC 2
+static inline uint32_t ml_ctx(uint32_t llb) { return llb ? 1u : 0u; }
+#elif MLCTX == 2
+#define NMC 3
+static inline uint32_t ml_ctx(uint32_t llb) { return llb < 1 ? 0u : llb < 4 ? 1u : 2u; }
+#elif MLCTX == 3
+#define NMC 6
+static inline uint32_t ml_ctx(uint32_t llb) { return llb < 3 ? llb : llb < 6 ? 3u : llb < 16 ? 4u : 5u; }
+#elif MLCTX == 4
+#define NMC 4
+static inline uint32_t ml_ctx(uint32_t llb) { return llb < 1 ? 0u : llb < 3 ? 1u : llb < 8 ? 2u : 3u; }
+#endif
+#define T_ML NLC
+#define T_OF (NLC + NMC)
+#define T_LO (T_OF + NOC)
+#define NTAB (T_LO + NLO)
+static inline int fse_stream(int t) { return t < T_ML ? 0 : t < T_OF ? 1 : t < T_LO ? 2 : 3; }
+static inline int fse_first(int k) { return k == 0 ? 0 : k == 1 ? T_ML : k == 2 ? T_OF : T_LO; }
+static inline int fse_end(int k) { return k == 0 ? T_ML : k == 1 ? T_OF : k == 2 ? T_LO : NTAB; }
 /* Offsets >= 16 split into a coded high part (>= 16) and LOWB low bits that get their own FSE stream. */
 static inline uint32_t of_hi(uint32_t ofv, uint32_t *low) {
     if (ofv < 16) { *low = 0; return ofv; }

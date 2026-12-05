@@ -141,17 +141,19 @@ static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *e
     rb_t r;
     r.base = p; r.ptr = ssize;
     r.consumed = 8 * (int64_t)ssize - (8 * ((int64_t)ssize - 1) + (31 - __builtin_clz(p[ssize - 1])));
-    const fd_t *dl = tabs->dt[0], *dm = tabs->dt[1], *dof = tabs->dt[2], (*dlo)[1 << FSE_MAXLOG] = &tabs->dt[2 + NOC];
+    const fd_t *dl = tabs->dt[0], *dm = tabs->dt[T_ML], *dof = tabs->dt[T_OF], *dlo = tabs->dt[T_LO];
     rb_refill(&r);
     uint32_t sl = rb_get(&r, (unsigned)slog[0]), sm = rb_get(&r, (unsigned)slog[1]), so = rb_get(&r, (unsigned)slog[2]), sx = rb_get(&r, (unsigned)slog[3]);
-    uint32_t pob = 0;
+    uint32_t pob = 0, plb = 0, pmb = 0;
 #define SEQ(LAST) do { \
         rb_refill(&r); \
-        fd_t el = dl[sl], em = dm[sm], eo = dof[((size_t)of_ctx(el.vbase, em.vbase, pob) << FSE_MAXLOG) + so]; \
+        fd_t el = dl[((size_t)ll_ctx(plb, pmb) << FSE_MAXLOG) + sl]; \
+        fd_t em = dm[((size_t)ml_ctx(el.vbase) << FSE_MAXLOG) + sm]; \
+        fd_t eo = dof[((size_t)of_ctx(el.vbase, em.vbase, pob) << FSE_MAXLOG) + so]; \
         uint32_t ofv = eo.vbase + rb_get(&r, eo.xbits); \
         uint32_t ml = em.vbase + rb_get(&r, em.xbits); \
         if (eo.vbase >= 16) { \
-            fd_t ex = dlo[lo_ctx(el.vbase, em.vbase, eo.vbase)][sx]; \
+            fd_t ex = dlo[((size_t)lo_ctx(el.vbase, em.vbase, eo.vbase) << FSE_MAXLOG) + sx]; \
             ofv = of_join(ofv, ex.vbase); \
             sx = ex.nstate + rb_get(&r, ex.nb); \
         } \
@@ -161,7 +163,7 @@ static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *e
             sl = el.nstate + rb_get(&r, el.nb); \
             sm = em.nstate + rb_get(&r, em.nb); \
             so = eo.nstate + rb_get(&r, eo.nb); \
-            pob = eo.vbase; \
+            pob = eo.vbase; plb = el.vbase; pmb = em.vbase; \
         } \
         if (exec_seq(s, ll, ml, ofv)) return -1; \
     } while (0)
