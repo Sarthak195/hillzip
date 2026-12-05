@@ -46,7 +46,7 @@ Rules:
 - Generic only: no detection of specific corpus files (no file sizes, hashes, magic strings or tables tuned on Silesia content). A held-out corpus you cannot see checks that gains generalise.
 - Output stays self-contained. The decoder stays bounds-checked on malformed input: it never crashes and never reads or writes out of bounds. Single-threaded C (gnu11), libc and libm only. ARM NEON intrinsics are allowed only with a portable #else path.
 - Do not modify bench/. Makefile changes are limited to the CFLAGS of your own track.
-- Keep speeds a few % above the gates: the VMs differ by a few % and timings jitter.
+- Keep speeds a few % above the gates: the three VMs differ by up to about 6% and timings jitter, and the integrator re-measures every claim on one fixed VM.
 - Never touch main, other worktrees, or sudo. /srv on the VM holds the held-out corpus and is readable by root only: do not list or read it.
 - Never open or edit prompts.md, anything under prompts/, or results/: they hold the owner's notes and held-out data, which must stay unseen. Never edit README.md or bench/. If you have questions for the owner, or suggestions, put them in your returned summary or notes; the main agent asks the owner.
 - Git: stage explicit paths (never -A or .), use conventional commit messages, and commit after each working step. Do not use em-dashes in anything you write (code comments, commits).`
