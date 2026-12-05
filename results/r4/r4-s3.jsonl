@@ -1,0 +1,15 @@
+{"who":"hz-fast","file":"nci","in":33553445,"out":1670171,"c_cpu":11.726797,"d_cpu":0.023603,"ok":true}
+{"who":"paca-9","file":"nci","in":33553445,"out":1611460,"c_cpu":3.385097,"d_cpu":0.029847,"ok":true}
+{"who":"brotli-11","file":"nci","in":33553445,"out":1519768,"c_cpu":40.284342,"d_cpu":0.032938,"ok":true}
+{"who":"hz-fast","file":"samba","in":21606400,"out":3878575,"c_cpu":6.270361,"d_cpu":0.029663,"ok":true}
+{"who":"paca-9","file":"samba","in":21606400,"out":4076403,"c_cpu":6.574255,"d_cpu":0.043695,"ok":true}
+{"who":"brotli-11","file":"samba","in":21606400,"out":3766340,"c_cpu":24.900527,"d_cpu":0.044800,"ok":true}
+{"who":"hz-fast","file":"sao","in":7251944,"out":4714307,"c_cpu":2.027281,"d_cpu":0.019435,"ok":true}
+{"who":"paca-9","file":"sao","in":7251944,"out":3807096,"c_cpu":1.069484,"d_cpu":0.010798,"ok":true}
+{"who":"brotli-11","file":"sao","in":7251944,"out":4586092,"c_cpu":12.164624,"d_cpu":0.044027,"ok":true}
+{"who":"hz-fast","file":"ooffice","in":6152192,"out":2201002,"c_cpu":2.396895,"d_cpu":0.026256,"ok":true}
+{"who":"paca-9","file":"ooffice","in":6152192,"out":2238342,"c_cpu":2.917967,"d_cpu":0.021334,"ok":true}
+{"who":"brotli-11","file":"ooffice","in":6152192,"out":2478855,"c_cpu":11.596381,"d_cpu":0.029326,"ok":true}
+{"who":"hz-fast","file":"xml","in":5345280,"out":460498,"c_cpu":1.273249,"d_cpu":0.005827,"ok":true}
+{"who":"paca-9","file":"xml","in":5345280,"out":461884,"c_cpu":0.817373,"d_cpu":0.009273,"ok":true}
+{"who":"brotli-11","file":"xml","in":5345280,"out":430566,"c_cpu":4.863554,"d_cpu":0.007597,"ok":true}

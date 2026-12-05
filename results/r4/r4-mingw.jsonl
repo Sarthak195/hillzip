@@ -1,0 +1,3 @@
+{"who":"hz-fast","file":"mingw-w64-gcc-tar-first50M","in":50000000,"out":11216119,"c_cpu":19.614526,"d_cpu":0.094251,"ok":true}
+{"who":"paca-9","file":"mingw-w64-gcc-tar-first50M","in":50000000,"out":13300808,"c_cpu":20.294260,"d_cpu":0.121729,"ok":false}
+{"who":"brotli-11","file":"mingw-w64-gcc-tar-first50M","in":50000000,"out":10263260,"c_cpu":74.797955,"d_cpu":0.125261,"ok":true}

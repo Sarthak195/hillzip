@@ -1,0 +1,3 @@
+{"who":"hz-fast","file":"wiki-enwik9-at500M","in":50000000,"out":5323583,"c_cpu":21.672166,"d_cpu":0.055242,"ok":true}
+{"who":"paca-9","file":"wiki-enwik9-at500M","in":50000000,"out":5031880,"c_cpu":8.652753,"d_cpu":0.075125,"ok":true}
+{"who":"brotli-11","file":"wiki-enwik9-at500M","in":50000000,"out":5087458,"c_cpu":71.759015,"d_cpu":0.068989,"ok":true}

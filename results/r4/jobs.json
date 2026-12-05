@@ -1,0 +1,54 @@
+[
+ {
+  "id": "P1",
+  "track": "fast",
+  "branch": "climb/r4-P1",
+  "commit": "ce425f2c17eb489b101fed3c43037969f1d370c7",
+  "ok": true,
+  "total_out": 48760783,
+  "c_mbps": 2.4337,
+  "d_mbps": 417.99,
+  "score_runs": 3,
+  "summary": "Changed the encoder to 2 parse passes (was 3), match-finder depth 32 / nice 128 (was 48 / 256), hash-slot and node prefetch in the BT match finder, and a full literal-plan search only every 8th block (other blocks refit the previous plan). Compress went from 1.46 to 2.43 MB/s (1.67x) and decode from 402 to 418 MB/s, with total_out 48,760,783 (+0.41% vs 48,560,452, 121 KB under the paca line), so the c >= 3.47 target is NOT reached: the BT match finder is about 60% of the time (webster mf 16 s of 25 s) and is compute-bound (hash bits, window size, prefetch distance and child prefetch all gave no gain), and the remaining size margin could not buy more speed (depth 16 +1.4% size for -15% time, p1 +0.6% on small files, shallower insertion depth for skipped positions +0.7% for -2% time, relax-length pruning gave no measurable dp gain). Per-knob curve on the 3 big files (nci/webster/mozilla, base 24,228,903): d24 n128 24,463,521; d24 n256 24,382,770; d32 n128 24,374,510; d32 n192 24,335,970; d32 n256 24,307,148; d16 n256 24,716,689. Other score points: d24 n128 gave 48,870,316 at c 2.418; d32 n256 gave 48,676,267 at c 2.246 d 421. A bigger step needs a cheaper match finder (hash chains with cheap insertion, or search only a subset of positions), not knobs. The F_PROF stage-timing code is left in parse.c behind #ifdef and compiles to nothing; helper scripts exp*.sh, grid*.sh, prof.sh and try*.sh are untracked in the worktree root.",
+  "per_file": "dickens:2833242,mozilla:14276232,mr:2294238,nci:1670171,ooffice:2201002,osdb:2936879,reymont:1315551,samba:3878575,sao:4714307,webster:8428107,x-ray:3751981,xml:460498"
+ },
+ {
+  "id": "P2",
+  "track": "fast",
+  "branch": "climb/r4-P2",
+  "commit": "6f3eb91ca2ad17db020c2f4a8060b0aa9372166c",
+  "ok": true,
+  "total_out": 48560452,
+  "c_mbps": 1.499,
+  "d_mbps": 581.63,
+  "score_runs": 4,
+  "summary": "Decode on hzb3 went from 402 to 582 MB/s (target 494) with output bytes unchanged (48,560,452) and compress at 1.499 MB/s, with no format change. The gain came from (1) THP-backed input and output buffers, since cold-process first-touch page faults cost about a third of d_cpu (402 to 477), (2) the literal bit reader and decoder state held in registers, with empty literal runs skipped (477 to 529), (3) a faster S16 inverse filter plus dropping the unused-table bookkeeping (529 to 582). What did not help: two-stream interleaved FSE decode, branchless rep_sel (10% slower), -O3, and a 3-way CRC; the sequence-decode loop is instruction-bound, not latency or mispredict bound, and the remaining per-process cost is the write/read syscalls.",
+  "per_file": "mozilla:14220394,webster:8405763,nci:1602746,samba:3868400,dickens:2824061,osdb:2931890,mr:2284420,x-ray:3749264,sao:4716195,reymont:1312971,ooffice:2193548,xml:450800"
+ },
+ {
+  "id": "P3",
+  "track": "fast",
+  "branch": "climb/r4-P3",
+  "commit": "0c75b484f064472c100957c158d1a1087b7161a9",
+  "ok": true,
+  "total_out": 48771385,
+  "c_mbps": 1.491,
+  "d_mbps": 440.8,
+  "score_runs": 1,
+  "summary": "I added two tunable penalties to the DP prices in fast/src/parse.c: F_LAMBDA, a per-sequence cost, and F_LITPEN, a per-literal cost (both in 1/16 bit), set to 60 and 32. One score run on hzb gave total_out 48,771,385 (+0.43% vs 48,560,452, under the 48,882,035 line), d 440.8 MB/s and c 1.491 MB/s, with ok true. Ad-hoc sweeps on one quiet VM using CPU time put decode about 7.7% faster than baseline, and a lone per-sequence penalty only gave about 3.5% (lambda 80, 48.86 MB), so the per-literal penalty (the context literal decoder is the expensive part) drives most of the gain. Pure lambda was convex and fell short of its sweep targets, with lambda above 80 crossing the size line (lambda 160 gave 50.2 MB). Past LITPEN 32 the size crosses the line (LITPEN 40 gave 48.90 to 48.96 MB), and the best size-safe point I found was (80,36) at 48.84 MB, which I did not score. Decode is still far from paca's 494 MB/s, so this change alone does not reach that.",
+  "per_file": "dickens:2833370,mozilla:14314368,mr:2293632,nci:1644477,ooffice:2206298,osdb:2932130,reymont:1320810,samba:3873585,sao:4713114,webster:8434300,x-ray:3750897,xml:454404"
+ },
+ {
+  "id": "P4",
+  "track": "fast",
+  "branch": "climb/r4-P4",
+  "commit": "f9f6cd370966ae81fe86375ea33f67017d076be3",
+  "ok": true,
+  "total_out": 48631713,
+  "c_mbps": 1.5326,
+  "d_mbps": 390.62,
+  "score_runs": 5,
+  "summary": "Made HF_BLOCK_LOG overridable and the literal/match-length FSE alphabets follow it (13 + LOG); the branch tip is the 256 KiB variant. Block-size sweep (total_out, c, d): 15: 48,014,166+1,000,000 = 49,014,166 c1.21 d397.5 (hzb3); 16: 48,669,014 c1.35 d394.7 (hzb); 17 (main): 48,560,452 c1.46 d402.3 (hzb3); 18: 48,631,713 c1.53 d390.6 (hzb3); 19: 48,663,699 c1.65 d385.8 (hzb3); 20: 48,804,983 c1.72 d380.6 (hzb2), all ok. Bigger blocks do not help: size is flat to slightly worse, decode does not get faster (table builds are evidently not the bottleneck; ad-hoc decode timings of xml/dickens/osdb were identical across block sizes, samba slower above 17), and only compress speed improves (+5% at 256 KiB, +18% at 1 MiB, still far below the 3.47 gate), so 128 KiB stays the best point and this branch should not be merged.",
+  "per_file": "unavailable:0"
+ }
+]

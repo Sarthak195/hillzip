@@ -1,0 +1,9 @@
+{"who":"hz-fast","file":"mozilla","in":51220480,"out":14276232,"c_cpu":19.635944,"d_cpu":0.116126,"ok":true}
+{"who":"paca-9","file":"mozilla","in":51220480,"out":15815192,"c_cpu":32.919558,"d_cpu":0.108190,"ok":true}
+{"who":"brotli-11","file":"mozilla","in":51220480,"out":13872265,"c_cpu":100.440423,"d_cpu":0.167605,"ok":true}
+{"who":"hz-fast","file":"dickens","in":10192446,"out":2833242,"c_cpu":5.121127,"d_cpu":0.019635,"ok":true}
+{"who":"paca-9","file":"dickens","in":10192446,"out":2683447,"c_cpu":1.343529,"d_cpu":0.027647,"ok":true}
+{"who":"brotli-11","file":"dickens","in":10192446,"out":2827777,"c_cpu":14.439769,"d_cpu":0.026843,"ok":true}
+{"who":"hz-fast","file":"x-ray","in":8474240,"out":3751981,"c_cpu":1.168097,"d_cpu":0.016633,"ok":true}
+{"who":"paca-9","file":"x-ray","in":8474240,"out":3613222,"c_cpu":0.110576,"d_cpu":0.019197,"ok":true}
+{"who":"brotli-11","file":"x-ray","in":8474240,"out":4682753,"c_cpu":16.311029,"d_cpu":0.055467,"ok":true}

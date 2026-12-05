@@ -1,0 +1,6 @@
+== fast after round 4
+4320
+positive control: planted heap overflow caught (exit 98)
+exit 0: 20 cases
+exit 1: 4300 cases
+== findings kept: 0

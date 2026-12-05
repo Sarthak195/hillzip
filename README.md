@@ -9,18 +9,33 @@ Two lossless compressors that AI agents wrote and then improved in a hill-climb 
 
 ## Results
 
-The agents climbed on Silesia (12 files, 212 MB). The blind set is 150 MB that no agent or decision touched: 50 MB slices of Wikipedia (enwik9), the Linux 6.12 source tar and a MinGW-w64 gcc package. They were fixed and checksummed before any codec ran on them, and measured once, after the last round. Each cell compares the track with its target on the same machine:
+The agents climbed on Silesia (12 files, 212 MB). The blind set is 150 MB that no agent or decision touched: 50 MB slices of Wikipedia (enwik9), the Linux 6.12 source tar and a MinGW-w64 gcc package. They were fixed and checksummed before any codec ran on them, and measured once after round 3, the last planned round. Each cell compares the track with its target on the same machine:
 
-| | Silesia (climbed on, 212 MB) | Blind set (150 MB, measured once) |
+| | Silesia (climbed on, 212 MB) | Blind set (150 MB) |
 |---|---|---|
 | **max** vs xz -9e | **4.8% smaller**; compresses 23% faster; decompresses 15% faster | 3.0% bigger; compresses 12% faster; decompresses 15% faster |
-| **fast** vs brotli -11 | **2.0% smaller**; compresses 2.3 times as fast; decompresses 10% faster | 7.0% bigger; compresses 1.9 times as fast; decompresses 16% slower |
+| **fast** vs brotli -11 | **1.6% smaller**; compresses 3.9 times as fast; decompresses 1.6 times as fast | 8.0% bigger; compresses 3.3 times as fast; decompresses 28% faster |
 
-**The climb overfit Silesia.** On Silesia both tracks beat their targets on all three counts. On the blind set both still compress faster than their targets, and max still decompresses faster than xz, but neither is smaller. max beats xz on the Wikipedia slice (0.9% smaller) and loses on the Linux source (1.7% bigger) and the MinGW package (5.1% bigger). fast is bigger than brotli on all three files (2.7% to 9.9%). These numbers were measured once and are reported as measured: no code changed after they were seen (decision 39 in [`prompts.md`](prompts.md)).
+fast's row is the code after round 4, which I asked for after the blind run to beat paca (below); its blind numbers are a second measurement. max did not change after the blind run.
+
+**The climb overfit Silesia.** On Silesia both tracks beat their targets on all three counts. On the blind set both still compress and decompress faster than their targets, but neither is smaller. max beats xz on the Wikipedia slice (0.9% smaller) and loses on the Linux source (1.7% bigger) and the MinGW package (5.1% bigger). fast is bigger than brotli on all three files: round 3's fast, measured once, was 7.0% bigger in total and decompressed 16% slower; round 4's fast is 8.0% bigger and decompresses 28% faster. The first blind results are reported as measured, and no code changed because of them (decision 39 in [`prompts.md`](prompts.md)); round 4 aimed at paca's Silesia numbers.
+
+### Against paca
+
+After the first publish I asked for one more round aimed at paca -9, Runable's own compressor (round 4, decisions 45 to 47 in `prompts.md`). Then fast, paca -9 and brotli -11 ran together, file by file on one VM per file:
+
+| | fast (after round 4) | paca -9 | brotli -11 |
+|---|---|---|---|
+| Silesia bytes | **48,760,783** | 48,882,035 | 49,564,563 |
+| Silesia compress / decompress, MB/s | 2.60 / **583** | **3.53** / 495 | 0.67 / 365 |
+| Blind set bytes | 17,242,646 | 19,333,387 (one file corrupted) | **15,959,881** |
+| Blind set compress / decompress, MB/s | 2.47 / **863** | **4.46** / 622 | 0.74 / 672 |
+
+**fast now beats paca on two of the three counts:** it is smaller (0.25% on Silesia, 10.8% on the blind set) and decompresses faster (18% and 39%), but paca compresses 1.4 to 1.8 times faster. Reaching paca's compression speed needs a cheaper match finder, which did not fit in the time left. max is smaller than paca on every data set (5.7% on Silesia, 17.5% on the blind set) but decompresses about 4 times slower. paca also corrupted the MinGW slice without an error (below).
 
 The record of how this was built is half the deliverable. [`prompts.md`](prompts.md) holds every prompt I typed (verbatim, typos included), every question the agent asked me with my answer, the round plans I approved, and a decision log that says who decided what.
 
-### Blind set, per file
+### Blind set, per file (the one blind measurement; fast as of round 3)
 
 Bytes, then compress / decompress speed in MB/s. One VM per file, all five codecs interleaved on it:
 
@@ -40,7 +55,7 @@ All 12 files, each on one VM with the five codecs interleaved on it (mozilla, di
 | Codec | Bytes | vs xz -9e | vs brotli -11 | Compress MB/s | Decompress MB/s |
 |---|---:|---:|---:|---:|---:|
 | hz max | 46,108,996 | -4.84% | -6.97% | 2.92 | 112.4 |
-| hz fast | 48,560,452 | +0.22% | -2.03% | 1.54 | 395.5 |
+| hz fast (round 3) | 48,560,452 | +0.22% | -2.03% | 1.54 | 395.5 |
 | xz -9e | 48,456,004 | +0.00% | -2.24% | 2.36 | 97.5 |
 | brotli -11 | 49,564,563 | +2.29% | +0.00% | 0.66 | 359.2 |
 | paca -9 | 48,882,035 | +0.88% | -1.38% | 3.48 | 490.5 |
@@ -72,7 +87,7 @@ I worked with one main agent, Claude Opus in Claude Code. It ran sub-agents for 
 
 - **The goal.** I would not fix a size target (*"i cant stick to a target"*) and asked for *"best of both world- good speed and low time and greater compression"*. That became two tracks, each gated on its competitor's own measured speeds, so no candidate can win on size by being slower (decisions 7 and 9 in `prompts.md`).
 - **Every round's plan.** Planner sub-agents proposed jobs from the per-file gaps against the competitor; I picked which ran (decisions 10, 13, 18 and 23). When an integrator added an idea nobody approved, I decided whether to keep it (decision 17).
-- **Questions that changed the work.** *"have we tested against the dataset used by brotli themselves"* led to a research workflow on brotli's own benchmark data, then to Canterbury measured file by file. *"test it against ours https://github.com/runablehq/paca"* led to a code review, head-to-heads and a sanitizer fuzz of Runable's own compressor.
+- **Questions that changed the work.** *"have we tested against the dataset used by brotli themselves"* led to a research workflow on brotli's own benchmark data, then to Canterbury measured file by file. *"test it against ours https://github.com/runablehq/paca"* led to a code review, head-to-heads and a sanitizer fuzz of Runable's own compressor, and *"I wanted to beat paca, can we do that"* led to round 4, which made fast smaller than paca and faster to decompress.
 - **The final test.** When I asked to wrap up (*"try to start wrap up"*), I chose one more full round and then a fresh blind test set over reusing the held-out data. That set is what showed the overfit above.
 - **Limits.** The machines (a Google Cloud ARM VM, later *"only use 3 4 core vms, honor the 12 core limit"*) and the deadline (*"Submission is 8 pm today"*).
 
@@ -90,7 +105,7 @@ flowchart LR
   C --> G
 ```
 
-The agent wrote a plain seed (LZ77 plus a binary range coder), then the climb ran in three rounds of 4 to 10 parallel jobs. Silesia bytes, then compress / decompress in MB/s, from the trusted scorer after each round:
+The agent wrote a plain seed (LZ77 plus a binary range coder), then the climb ran in four rounds of 4 to 10 parallel jobs. Silesia bytes, then compress / decompress in MB/s, from the trusted scorer after each round:
 
 | | max | fast |
 |---|---|---|
@@ -98,6 +113,7 @@ The agent wrote a plain seed (LZ77 plus a binary range coder), then the climb ra
 | Round 1 | 48,280,261 (2.44 / 115.2) | 59,567,107 (3.66 / 561.7), a new seed |
 | Round 2 | 46,612,419 (3.49 / 112.8) | 51,508,211 (2.00 / 429.8) |
 | Round 3 | 46,108,996 (2.77 / 109.3) | 48,560,452 (1.46 / 402.3) |
+| Round 4 | (no max jobs) | 48,760,783 (2.43 / 590.4), aimed at paca -9 |
 | Target | xz -9e: 48,456,004 (2.21 / 97.1) | brotli -11: 49,564,563 (0.65 / 365.1) |
 
 What each round kept (job names as in `prompts.md`):
@@ -105,6 +121,7 @@ What each round kept (job names as in `prompts.md`):
 - **Round 1.** max: optimal parsing (M1), literals coded against the byte at the last match distance (M2), a faster decoder (M3). fast: a new zstd-style seed (F0).
 - **Round 2.** max: faster compression (M4), smarter probability adaptation (M5), filters for x86 code and 16-bit samples (M6), a CRC32C (X1). fast: optimal parsing (F1), tANS for lengths and offsets (F3), a CRC32C (X1).
 - **Round 3.** max: per-file literal contexts (M9), per-file model tuning (M8), a deeper match search (M7), stored chunks for incompressible data (X3), the review's fixes (X2). fast: a faster decoder (DEC), max's filters (FL), context-selected literal tables (F2R, lite variant), a parser priced with the real codes (PR), stored blocks (X3), the review's fixes (X2).
+- **Round 4**, after the first publish, aimed at paca -9. fast: a faster decoder with the same output (P2) and a faster encoder for 0.4% more bytes (P1).
 
 Jobs that did not pay are kept too: `climb/*.jsonl` has every candidate with its claimed and verified numbers, including round 3's bold bet M10, which found no speed in splitting the stream and stopped by its own rule.
 
@@ -130,11 +147,11 @@ Jobs that did not pay are kept too: `climb/*.jsonl` has every candidate with its
 ### fast
 
 - **Container.** Magic "HF", version 2, u64 size, CRC32C, filter description (same filters), then blocks of up to 128 KiB.
-- **Match finder.** Binary tree over 3- and 4-byte hashes, depth 48, nice length 256, 64 MiB window, three rep offsets.
-- **Parser.** Per block, a price-based DP runs three passes, each priced with the previous pass's real code costs. The smallest wins.
+- **Match finder.** Binary tree over 3- and 4-byte hashes, depth 32, nice length 128, 64 MiB window, three rep offsets.
+- **Parser.** Per block, a price-based DP runs two passes, the second priced with the first pass's real code costs. The smaller wins.
 - **Sequences.** FSE (tANS) with four interleaved states (literal length, match length, offset, low 3 bits of far offsets) in one backward bitstream. Tables are context-selected, log 5 to 11, and reusable across blocks.
-- **Literals.** One Huffman table (codes up to 11 bits, 4 streams), or up to 4 context tables (up to 9 bits) picked by the previous byte, if 1.5% smaller.
-- **Decode loop.** 128 sequences at a time, with prefetched match sources and 16-byte wild copies.
+- **Literals.** One Huffman table (codes up to 11 bits, 4 streams), or up to 4 context tables (up to 9 bits) picked by the previous byte, if 1.5% smaller. The full search for a context plan runs every 8th block; the others refit the last plan.
+- **Decode loop.** 128 sequences at a time, with prefetched match sources, 16-byte wild copies and the literal bit reader kept in registers. On Linux, big input and output buffers use huge pages, which removes most first-touch page faults.
 - **Stored mode.** A block is stored raw if coding saves under 32 bytes.
 
 max is smaller because it codes every bit with an adaptive context under an optimal parse, but its decoder runs a serial multiply, compare and update per bit. fast sends per-block Huffman and FSE tables, so one lookup yields a symbol, interleaved streams overlap work, and nothing adapts while decoding.
@@ -170,6 +187,8 @@ Then `bench/score max .` (or `fast`) from the checkout scores a tree, and `bench
 ## Limits
 
 - **Tuned on Silesia.** The blind set shows the gains do not all carry over; see Results.
+- **Round 4 came after the blind run.** It was planned after the blind results were in, so fast's blind numbers after round 4 are a second measurement, not a blind one. max did not change.
+- **One check traded for speed.** Round 4's decoder speed-up removed a check added in round 3: a malformed fast stream that selects an unused table now decodes to garbage within bounds, which the checksum then rejects.
 - **Speeds come from cloud VMs.** Two VMs of the same type differed by up to about 6%, and one VM drifted 5 to 7% between runs, so compare numbers within one table only. Every head-to-head here interleaves the codecs file by file on one VM.
 - **Whole-file compressors.** They read the whole input into memory: no streaming, inputs under 4 GiB, one thread.
 - **No stable format.** The stream formats changed every round.

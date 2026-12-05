@@ -1,0 +1,3 @@
+{"who":"hz-fast","file":"linux-6.12-tar-at500M","in":50000000,"out":702944,"c_cpu":19.500508,"d_cpu":0.024354,"ok":true}
+{"who":"paca-9","file":"linux-6.12-tar-at500M","in":50000000,"out":1000699,"c_cpu":4.649114,"d_cpu":0.044261,"ok":true}
+{"who":"brotli-11","file":"linux-6.12-tar-at500M","in":50000000,"out":609163,"c_cpu":57.330031,"d_cpu":0.029088,"ok":true}

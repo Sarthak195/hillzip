@@ -170,6 +170,21 @@ The agent answered each in the chat. Its verdict: max is a real result (about xz
 
 The plan the agent had stated: create the public repo, push main and the 29 climb/* branches, set the description and topics, then stop the three VMs (stop only, nothing deleted).
 
+**Me (after the repo was published):**
+> what was the comparison against paca
+
+The agent answered with paca's sizes on all four data sets, its speeds and its robustness results, and pushed a correction to the README: paca stores a CRC32C of the original data but never checks it.
+
+**Me:**
+> I wanted to beat paca, can we do that
+
+The agent answered that beating paca -9 on size and both speeds was out of reach before 20:00: max's bit-by-bit decoder is about 4 times slower by design, and round 3's own data showed that fast's versions that decode as fast as paca were bigger than paca. It asked:
+
+| Question | Options | My answer |
+|---|---|---|
+| Beating paca -9 on size AND both speeds isn't reachable before 20:00 (max decodes 4.4x slower by design; fast would need 2.3x faster packing and 24% faster unpacking without growing). What should I do with the remaining time? | Add a 'vs paca' section (Recommended): About 10 minutes: an honest README paragraph: max beats paca on size on every data set and never corrupted data; paca wins on speed. Push it. / Try one round aimed at paca: Restart the 3 VMs, run a 60-minute round on fast (faster packing and unpacking at paca's size), merge by about 19:15. Silesia-only result (the blind set is used up); it may not land. / Leave it as is: No changes; the repo stays as published. | **Try one round aimed at paca** |
+
+
 ## 3b. Round plans I approved
 
 Before each round the agent proposes concrete jobs from the per-file gaps against the competitors. I keep, drop, add or reword jobs, and only then does it launch.
@@ -364,6 +379,31 @@ The main agent's checks:
 
 The tracks beat their targets on the data they climbed on, and on fresh data they keep the speed wins but not the size wins. The agent told me this as measured, and no code changed after it. Two errors in the agent's own scripts surfaced during the run (a deploy step that held its ssh session open, and the fuzz control above); both are described in `bench/final/README.md`.
 
+**Round 4** (2026-12-05, after the repo was published), aimed at paca -9 on Silesia. The target is paca -9 as measured on hzb3, plus the usual 3%: smaller than 48,882,035 bytes, compressing at 3.47 MB/s or faster and decompressing at 494 MB/s or faster. fast was at 48,560,452 bytes, 1.46 / 402 MB/s, so it had a 0.66% size margin to spend on speed. The agent asked:
+
+| Question | Options | My answer |
+|---|---|---|
+| Round 4 (fast track only, aimed at paca -9: smaller than 48,882,035 B, pack >= 3.47 MB/s, unpack >= 494 MB/s; fast is now 48,560,452 B at 1.46 / 402). Proposers run until 18:45, the integrator merges by 19:25. Which jobs should run? | P1 Faster packing: Make the encoder 2x+ faster (fewer parser passes, shallower search, cheaper filter detection) while staying under paca's size; report the speed/size curve. / P2 Faster unpacking: Profile-led decoder speed-up toward 494 MB/s: the context-literal tables and PR's token mix cost decode speed (DEC alone hit 497). / P3 Decode-cost-aware parser: Price decode time as well as bits: prefer fewer, longer sequences, spending the 0.6% size margin under paca on unpacking speed. / P4 Bigger blocks: Try 256 KiB and 512 KiB blocks: fewer table builds and headers per byte, which can help size and both speeds. (several allowed) | **All four** |
+
+The usual acceptance rule only rewards smaller output, so the agent made the rule settable per round (commit bbad08f) and gave round 4 its own: a change counts only if the output stays under paca's size and it raises one speed without lowering the other (decode at least 3% faster with compression at most 3% slower, or compression at least 5% faster with decoding at most 2% slower), or makes the output smaller with both speeds held within 2%. The restarted VMs came back with new IP addresses, two of them swapped, so ssh warned that a host key had changed; the agent checked that each VM presented exactly the keys stored for its old address before updating the ssh settings. It also switched the VMs' update timers off again for the round.
+
+**Round 4 results**, all scores on hzb3 (raw JSON in `results/r4/`). Speeds are compress / decompress in MB/s:
+
+| | Bytes | Speeds | Against paca -9 (48,882,035 B, 3.37 / 480 on hzb3) |
+|---|---:|---|---|
+| fast before round 4 | 48,560,452 | 1.48 / 404 | smaller; 2.3 times slower to compress; 16% slower to decompress |
+| **fast after round 4** (integrator; main agent's re-score: 2.43 / 590) | **48,760,783** | **2.42 / 589** | **0.25% smaller and 23% faster to decompress; 28% slower to compress** |
+
+What the agents did:
+- **P2** (faster unpacking) took decoding from 402 to 582 MB/s with identical output and no format change. Huge-page-backed input and output buffers removed most first-touch page faults, which were about a third of the decoder's CPU time. The literal bit reader now stays in registers, empty literal runs are skipped, and the 16-bit inverse filter is faster. It also dropped the unused-table bookkeeping from the sequence loop: a malformed stream whose context selects an unused table now decodes to bounds-checked garbage that the CRC32C rejects. This undoes the stricter check that X2 added for review finding 4.
+- **P1** (faster packing) took compression from 1.46 to 2.43 MB/s for 0.41% more bytes: 2 parser passes instead of 3, match-finder depth 32 and nice length 128 (from 48 and 256), prefetching in the match finder, and a full literal-plan search only every 8th block. The binary-tree match finder is about 60% of encoding time and bound by computation, so 3.47 MB/s needs a cheaper match finder (hash chains, or searching fewer positions), not settings.
+- **P3** (decode-cost-aware parser) raised decoding by about 7.7% alone for 0.43% more bytes. On top of P2 and P1, the setting that stayed under paca's size gained only 3% in decoding and slowed compression, so it failed the rule.
+- **P4** (bigger blocks) did not help: sizes were flat or worse and decoding was not faster; only compression got faster (5% at 256 KiB). Not merged.
+
+The integrator merged P2, then P1, and left out P3 and P4. Its own notes: of paca's three numbers, fast now beats size and decompression speed, not compression speed.
+
+The main agent's checks: its re-score of main on hzb3 matched (48,760,783 B, 2.43 / 590). With fast, paca -9 and brotli -11 interleaved file by file (`results/r4/summary.md`): on Silesia, fast is 0.25% smaller than paca at 2.60 / 583 against paca's 3.53 / 495; on the blind set, measured a second time, fast is 10.8% smaller than paca at 2.47 / 863 against 4.46 / 622, and 8.0% bigger than brotli (0.74 / 672). So fast beats paca on size and decompression speed, not on compression speed; against brotli it now decompresses 28% faster on the blind set, where round 3's fast was 16% slower. The fuzz of the new decoder (4,320 corrupted streams under ASan and UBSan) ended every case in a clean accept after the CRC32C check or a clean reject, with no crash, sanitizer report or hang, and the x86-64 build writes byte-identical streams for all 9 inputs. Scope: nothing outside `fast/` and the climb journal changed, and the integrator made no commits of its own.
+
 ## 4. Decision log
 
 | # | Decision | Made by | Why |
@@ -412,6 +452,9 @@ The tracks beat their targets on the data they climbed on, and on fresh data the
 | 42 | Round 3, fast: the integrator merged DEC, FL, F2R's lite variant, PR, X3 and X2 (porting X2's filter fixes to fast's new filter code), left out F2R's full variant, and fixed a bug that FL brought in: empty input did not round-trip | Agent (round-3 fast integrator) | 51,508,211 to 48,560,452 bytes (-5.72%); full F2R decoded at 367.6 MB/s on top of DEC and FL, under the 376.1 gate. The bug fix is outside the approved jobs but repairs one of them |
 | 43 | Each track integrated in its own run, and an integrator scores main up to 4 times, 90 s apart, before it decides its VM is measuring slow | Agent | A track whose jobs were done need not wait for the other. The first fast integration stopped when hzb3 measured main 6.8 to 7.5% slow; two minutes later the agent measured it within 2% |
 | 44 | GitHub: a public repo, with main and all 29 climb/* branches, and no license | Me | See section 3 |
+| 45 | One more round, round 4, aimed at paca -9 on Silesia: fast track only, all four offered jobs, time-boxed to the submission | Me ("I wanted to beat paca", then the round-4 jobs) | See sections 3 and 3b |
+| 46 | Round 4's acceptance rule: stay under paca's size; raise one speed without lowering the other, or get smaller with both speeds held | Agent | The usual rule only rewards smaller output, and this round trades the size margin under paca for speed |
+| 47 | Round 4, fast: the integrator merged P2 and P1 and left out P3 and P4 | Agent (round-4 fast integrator) | 48,760,783 bytes at 2.42 / 589 MB/s on hzb3: smaller than paca -9 and 23% faster to decompress, 28% slower to compress |
 
 ## 5. Agent-written briefs for sub-agents
 
@@ -430,3 +473,4 @@ The exact prompts the main agent gave its sub-agents, in full, are in [`prompts/
 | [paca-review.js](prompts/workflows/paca-review.js): read runablehq/paca subsystem by subsystem, 2 skeptics per concern, a judge on split votes or high-severity concerns, then a report and a VM test plan | Sonnet for 7 readers, 24 skeptics and the synthesis; Opus for 11 judges (a quarter of the agents, more than the one-in-five the agent aims for; the judge cap was set too high) | `results/paca/review.json`; summary in section 3 |
 | [review-multivm-scorer.js](prompts/workflows/review-multivm-scorer.js): before round 3, a review of the three-VM scorer, its install script and the round prompts by two reviewers with different lenses (concurrency and failure modes; trust boundary and agent instructions) | Sonnet for both | 12 distinct findings, all fixed or mitigated in one round (decision 35, with its known limits). The most serious: uncommitted scorer changes would have been invisible to the agents' worktrees |
 | [final-inside-compressors.md](prompts/agents/final-inside-compressors.md): read both tracks' code and draft the README's "Inside the compressors" section, each claim with a file and line | Sonnet | Draft checked by the main agent against the code before use |
+| [round-04.args.json](prompts/workflows/round-04.args.json) with [round.js](prompts/workflows/round.js) at bbad08f: round 4, four fast jobs aimed at paca -9 with the round's own acceptance rule | Sonnet for all five agents | See section 3b, "Round 4" |
