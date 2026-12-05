@@ -143,13 +143,13 @@ void huff_codes(const uint8_t *lens, int nsym, uint16_t *codes);
 int lits_decode(const uint8_t **pp, const uint8_t *end, unsigned mode, uint32_t n, uint8_t *dst, const uint8_t **litp);
 
 /* LM_CTX: K tables chosen by the previous output byte; literals are decoded while the sequences run. */
-#define LC_NCTX 128 /* contexts: 64 classes of the previous byte, twice (second half: first literal of a run) */
+#define LC_NCTX 320 /* contexts: 64 classes of the previous byte, then 64 or 256 for the first literal of a run */
 #define LC_MAXK 8
 typedef struct {
     br_t b;
     int valid;             /* tables below are loaded (a later block may reuse them) */
     uint32_t mask;
-    uint16_t cmapoff[256]; /* previous output byte -> offset of its table */
+    uint16_t first[16][256]; /* [top 4 bits of the byte before the previous][previous output byte] -> offset of the table for a run's first literal */
     hl_t tab[LC_MAXK << HF_LIT_MAXLEN];
 } lctx_t;
 int lits_ctx_init(lctx_t *lc, const uint8_t **pp, const uint8_t *end, uint32_t n, int reuse);
@@ -165,7 +165,8 @@ static inline __attribute__((always_inline)) void lc_run(lctx_t *lc, uint8_t *op
     const hl_t *tab = lc->tab;
     const uint32_t mask = lc->mask;
     br_t b = lc->b;
-    uint32_t c = lc->cmapoff[op > obase ? op[-1] : 0];
+    size_t pos = (size_t)(op - obase);
+    uint32_t c = lc->first[pos >= 2 ? op[-2] >> 4 : 0][pos >= 1 ? op[-1] : 0];
 #define LCSYM() do { hl_t e = tab[c + (b.bits & mask)]; *op++ = e.sym; b.bits >>= e.len; b.nb -= e.len; c = e.next; } while (0)
     br_refill(&b);
     while (UNLIKELY(ll > 5)) { LCSYM(); LCSYM(); LCSYM(); LCSYM(); LCSYM(); ll -= 5; br_refill(&b); }

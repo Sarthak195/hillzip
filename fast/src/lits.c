@@ -7,7 +7,8 @@
 #include <stdlib.h>
 #include "hf.h"
 
-#define LC_NMODES 8 /* bits 0-1: context function, bit 2: separate contexts for the first literal of a run */
+#define LC_NMODES 32 /* bits 0-1: context function; bit 2: separate contexts for the first literal of a run; bit 3: those
+                        also see the top 2 bits of the byte before the previous; bit 4: those are (p1 >> 4, p2 >> 4) instead */
 #define LC_BASE 64
 #ifndef LC_MINGAIN
 #define LC_MINGAIN 15 /* per mille */
@@ -44,7 +45,16 @@ static void lc_map(int mode, uint8_t *m) {
         m[c] = (uint8_t)v;
     }
 }
-static int lc_nctx(int mode) { return mode & 4 ? LC_NCTX : LC_BASE; }
+static int lc_nctx(int mode) { return mode & 24 ? LC_BASE + 256 : mode & 4 ? 2 * LC_BASE : LC_BASE; }
+static int lc_modeok(int mode) { return mode < LC_NMODES && (!(mode & 24) || ((mode & 4) && (mode & 24) != 24)); }
+/* x = p1 | (p2 >> 4) << 8 | first << 16 */
+static inline unsigned lc_ctx(int mode, const uint8_t *cm, unsigned x) {
+    unsigned p1 = x & 255, q = (x >> 8) & 15;
+    if (!((x >> 16) && (mode & 4))) return cm[p1];
+    if (mode & 8) return LC_BASE + cm[p1] + 64 * (q >> 2);
+    if (mode & 16) return LC_BASE + ((p1 >> 4) << 4 | q);
+    return LC_BASE + cm[p1];
+}
 static int lc_bpe(int k) { return k <= 2 ? 1 : k <= 4 ? 2 : 3; }
 
 /* ---- decoder ---- */
@@ -85,9 +95,9 @@ int lits_ctx_init(lctx_t *lc, const uint8_t **pp, const uint8_t *end, uint32_t n
         goto stream;
     }
     if (p >= end) return -1;
-    int cmode = *p & 15, K = (*p >> 4) + 1;
+    int cmode = (*p & 15) | (*p >> 7) << 4, K = ((*p >> 4) & 7) + 1;
     p++;
-    if (K < 2 || cmode >= LC_NMODES) return -1;
+    if (K < 2 || !lc_modeok(cmode)) return -1;
     int bpe = lc_bpe(K), nb = lc_nctx(cmode) * bpe / 8;
     if (end - p < nb) return -1;
     uint64_t acc = 0; int have = 0;
@@ -102,7 +112,7 @@ int lits_ctx_init(lctx_t *lc, const uint8_t **pp, const uint8_t *end, uint32_t n
     for (int s = 0; s < 256; s++) nexto[s] = cmap[cm[s]];
     int T;
     if (read_tables(&p, end, K, lc->tab, &T, nexto)) return -1;
-    for (int s = 0; s < 256; s++) lc->cmapoff[s] = (uint16_t)((unsigned)cmap[(cmode & 4 ? LC_BASE : 0) + cm[s]] << T);
+    for (int q = 0; q < 16; q++) for (int s = 0; s < 256; s++) lc->first[q][s] = (uint16_t)((unsigned)cmap[lc_ctx(cmode, cm, (unsigned)s | (unsigned)q << 8 | 1u << 16)] << T);
     lc->mask = (1u << T) - 1;
     lc->valid = 1;
 stream:;
@@ -197,7 +207,7 @@ static uint64_t lc_single_bits(const uint32_t *h) {
 }
 
 /* Cost of coding with K tables built from the clusters in hist[ids[0..K)]. Fills pl on success. */
-static int plan_eval(lplan *pl, const uint32_t (*hist)[HF_LIT_ALPHA], const int *ids, const uint8_t *asg, int K, int mode, uint64_t best) {
+static int plan_eval(lplan *pl, const uint32_t (*hist)[HF_LIT_ALPHA], const int *ids, const uint16_t *asg, int K, int mode, uint64_t best, uint64_t *seen) {
     uint64_t bits = 0, hdr = 1 + (uint64_t)lc_nctx(mode) * lc_bpe(K) / 8;
     lplan t;
     t.mode = mode; t.K = K;
@@ -211,6 +221,7 @@ static int plan_eval(lplan *pl, const uint32_t (*hist)[HF_LIT_ALPHA], const int 
         hdr += hb.n; free(hb.p);
     }
     t.cost = bits / 8 + hdr + 4;
+    if (t.cost < *seen) *seen = t.cost;
     if (t.cost >= best) return 0;
     for (int c = 0; c < lc_nctx(mode); c++) {
         t.cmap[c] = 0;
@@ -220,22 +231,34 @@ static int plan_eval(lplan *pl, const uint32_t (*hist)[HF_LIT_ALPHA], const int 
     return 1;
 }
 
-static int plan_search(const uint8_t *lit, const uint8_t *pv, const uint8_t *pf, uint32_t n, lplan *best) {
+static int plan_search(const uint8_t *lit, const uint32_t *px, uint32_t n, lplan *best) {
     if (lc_init()) return -1;
     uint32_t (*hist)[HF_LIT_ALPHA] = (uint32_t (*)[HF_LIT_ALPHA])malloc(sizeof(uint32_t) * LC_NCTX * HF_LIT_ALPHA);
     double (*delta)[LC_NCTX] = (double (*)[LC_NCTX])malloc(sizeof(double) * LC_NCTX * LC_NCTX);
     if (!hist || !delta) { free(hist); free(delta); return -1; }
-    int rc = 0;
-    for (int mode = 0; mode < LC_NMODES && !rc; mode++) {
-        uint8_t cm[256], asg[LC_NCTX];
+    int rc = 0, list[8], nl = 0;
+    uint64_t seen[LC_NMODES];
+    for (int m = 0; m < LC_NMODES; m++) seen[m] = UINT64_MAX;
+    /* stage 1: the four context functions with a separate first-literal context; stage 2: variants of the best one */
+    for (int stage = 0; stage < 2 && !rc; stage++) {
+    if (stage == 0) { for (int f = 0; f < 4; f++) list[nl++] = f | 4; }
+    else {
+        int bf = 0;
+        for (int f = 1; f < 4; f++) if (seen[f | 4] < seen[bf | 4]) bf = f;
+        nl = 0; list[nl++] = bf; list[nl++] = bf | 12; list[nl++] = bf | 20;
+    }
+    for (int li = 0; li < nl && !rc; li++) {
+        const int mode = list[li];
+        uint8_t cm[256];
+        uint16_t asg[LC_NCTX];
         uint32_t cnt[LC_NCTX] = { 0 };
         double cost[LC_NCTX];
         int act[LC_NCTX], nact = 0;
         lc_map(mode, cm);
         const int nctx = LC_NCTX;
         memset(hist, 0, sizeof(uint32_t) * LC_NCTX * HF_LIT_ALPHA);
-        for (uint32_t i = 0; i < n; i++) { unsigned c = cm[pv[i]] + (pf[i] && mode & 4 ? LC_BASE : 0); hist[c][lit[i]]++; cnt[c]++; }
-        for (int c = 0; c < nctx; c++) { asg[c] = (uint8_t)c; if (cnt[c]) { act[nact++] = c; cost[c] = hcost(hist[c], cnt[c]); } }
+        for (uint32_t i = 0; i < n; i++) { unsigned c = lc_ctx(mode, cm, px[i]); hist[c][lit[i]]++; cnt[c]++; }
+        for (int c = 0; c < nctx; c++) { asg[c] = (uint16_t)c; if (cnt[c]) { act[nact++] = c; cost[c] = hcost(hist[c], cnt[c]); } }
         for (int a = 0; a < nact; a++) for (int b = a + 1; b < nact; b++) {
             int i = act[a], j = act[b];
             uint32_t m[HF_LIT_ALPHA];
@@ -244,7 +267,7 @@ static int plan_search(const uint8_t *lit, const uint8_t *pv, const uint8_t *pf,
         }
         while (nact >= 2) {
             if (nact <= LC_MAXK) {
-                int r = plan_eval(best, (const uint32_t (*)[HF_LIT_ALPHA])hist, act, asg, nact, mode, best->cost);
+                int r = plan_eval(best, (const uint32_t (*)[HF_LIT_ALPHA])hist, act, asg, nact, mode, best->cost, &seen[mode]);
                 if (r < 0) { rc = -1; break; }
             }
             if (nact == 2) break;
@@ -258,7 +281,7 @@ static int plan_search(const uint8_t *lit, const uint8_t *pv, const uint8_t *pf,
             for (int s = 0; s < HF_LIT_ALPHA; s++) hist[i][s] += hist[j][s];
             cnt[i] += cnt[j];
             cost[i] = hcost(hist[i], cnt[i]);
-            for (int c = 0; c < nctx; c++) if (asg[c] == j) asg[c] = (uint8_t)i;
+            for (int c = 0; c < nctx; c++) if (asg[c] == j) asg[c] = (uint16_t)i;
             act[bj] = act[--nact];
             for (int a = 0; a < nact; a++) {
                 int o = act[a];
@@ -269,6 +292,7 @@ static int plan_search(const uint8_t *lit, const uint8_t *pv, const uint8_t *pf,
                 if (i < o) delta[i][o] = d; else delta[o][i] = d;
             }
         }
+    }
     }
     free(hist); free(delta);
     return rc;
@@ -301,7 +325,7 @@ static int encode_one(buf_t *out, const uint8_t *lit, uint32_t n, const lplan *p
 }
 
 /* K >= 2 section: one stream, tables picked by the previous output byte pv[i]. */
-static int encode_ctx(buf_t *out, const uint8_t *lit, const uint8_t *pv, const uint8_t *pf, uint32_t n, const lplan *pl, int reuse, unsigned *mode) {
+static int encode_ctx(buf_t *out, const uint8_t *lit, const uint32_t *px, uint32_t n, const lplan *pl, int reuse, unsigned *mode) {
     uint16_t codes[LC_MAXK][HF_LIT_ALPHA];
     uint8_t wl[LC_MAXK][HF_LIT_ALPHA], cm[256];
     for (int k = 0; k < pl->K; k++) {
@@ -314,7 +338,7 @@ static int encode_ctx(buf_t *out, const uint8_t *lit, const uint8_t *pv, const u
     buf_t t = { 0, 0, 0 }, str = { 0, 0, 0 };
     int bpe = lc_bpe(pl->K);
     int rc = 0;
-    if (!reuse) rc = buf_byte(&t, (unsigned)pl->mode | (unsigned)(pl->K - 1) << 4);
+    if (!reuse) rc = buf_byte(&t, ((unsigned)pl->mode & 15) | (unsigned)(pl->K - 1) << 4 | ((unsigned)pl->mode >> 4) << 7);
     uint64_t acc = 0; int have = 0;
     for (int i = 0; i < lc_nctx(pl->mode) && !rc && !reuse; i++) {
         acc |= (uint64_t)pl->cmap[i] << have; have += bpe;
@@ -323,7 +347,7 @@ static int encode_ctx(buf_t *out, const uint8_t *lit, const uint8_t *pv, const u
     for (int k = 0; k < pl->K && !rc && !reuse; k++) rc = huff_write_lens(&t, pl->lens[k], HF_LIT_ALPHA);
     bw_t w = { 0, 0, &str };
     for (uint32_t i = 0; i < n && !rc; i++) {
-        unsigned c = pl->cmap[cm[pv[i]] + (pf[i] && pl->mode & 4 ? LC_BASE : 0)], s = lit[i];
+        unsigned c = pl->cmap[lc_ctx(pl->mode, cm, px[i])], s = lit[i];
         rc = bw_put(&w, codes[c][s], wl[c][s]);
     }
     if (!rc) rc = bw_flush(&w);
@@ -355,31 +379,33 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode, cons
         if (huff_write_lens(&hb, pl.lens[0], HF_LIT_ALPHA)) { free(hb.p); return -1; }
         pl.cost = bits / 8 + hb.n + 10; free(hb.p);
     }
-    uint8_t *pv = NULL, *pf = NULL;
+    uint32_t *px = NULL;
     if (n >= 256) {
-        pv = (uint8_t *)malloc(2 * (size_t)n);
-        if (!pv) return -1;
-        pf = pv + n;
+        px = (uint32_t *)malloc(4 * (size_t)n);
+        if (!px) return -1;
         uint32_t li = 0;
         size_t q = 0;
-        uint8_t prev0 = bpos ? blk[-1] : 0;
         for (uint32_t j = 0; j <= nseq; j++) {
             uint32_t ll = j < nseq ? seqs[j].ll : n - li;
-            for (uint32_t k = 0; k < ll; k++, q++) { pf[li] = k == 0; pv[li++] = q ? blk[q - 1] : prev0; }
+            for (uint32_t k = 0; k < ll; k++, q++) {
+                size_t g = bpos + q; /* position in the whole input */
+                unsigned p1 = g >= 1 ? blk[(ptrdiff_t)q - 1] : 0, p2 = g >= 2 ? blk[(ptrdiff_t)q - 2] : 0;
+                px[li++] = p1 | (p2 >> 4) << 8 | (k == 0 ? 1u << 16 : 0);
+            }
             if (j < nseq) q += (size_t)seqs[j].ml + HF_MINMATCH;
         }
         lplan base = pl;
         pl.cost = pl.cost - pl.cost * LC_MINGAIN / 1000; /* a context plan must beat one table clearly: it decodes slower */
-        if (plan_search(lit, pv, pf, n, &pl)) { free(pv); return -1; }
+        if (plan_search(lit, px, n, &pl)) { free(px); return -1; }
         if (pl.mode < 0) pl = base;
     }
     int rc = 0, reuse = 0;
-    if (pv && last->K >= 2) { /* can the previous block's tables code this one, and is that cheaper than a new header? */
+    if (px && last->K >= 2) { /* can the previous block's tables code this one, and is that cheaper than a new header? */
         uint8_t cm[256];
         uint64_t bits = 0;
         lc_map(last->mode, cm);
         for (uint32_t i = 0; i < n && bits != UINT64_MAX; i++) {
-            unsigned c = last->cmap[cm[pv[i]] + (pf[i] && last->mode & 4 ? LC_BASE : 0)], s = lit[i];
+            unsigned c = last->cmap[lc_ctx(last->mode, cm, px[i])], s = lit[i];
             if (!last->lens[c][s]) bits = UINT64_MAX;
             else bits += last->lens[c][s];
         }
@@ -387,10 +413,10 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode, cons
     }
     if (pl.cost >= n && !reuse) rc = 0;
     else if (pl.mode >= 0) {
-        rc = encode_ctx(out, lit, pv, pf, n, &pl, reuse, mode);
+        rc = encode_ctx(out, lit, px, n, &pl, reuse, mode);
         if (!rc && (*mode & 3) == LM_CTX && !reuse) *last = pl;
     } else rc = encode_one(out, lit, n, &pl, mode);
-    free(pv);
+    free(px);
     if (rc) return -1;
     if (*mode != LM_RAW) return 0;
     return buf_put(out, lit, n);
