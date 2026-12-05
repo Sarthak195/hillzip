@@ -14,12 +14,21 @@
 #ifndef F_SPAN
 #define F_SPAN HF_BLOCK
 #endif
+#if F_SPAN > HF_BLOCK
+#error "F_SPAN must not exceed HF_BLOCK"
+#endif
+#ifndef F_UNUSED
+#define F_UNUSED 2
+#endif
+#ifndef F_HBITS
+#define F_HBITS 22
+#endif
 #ifndef F_PASSES
 #define F_PASSES 3
 #endif
 
 hf_params hf_params_default(void) {
-    hf_params p = { .chain_depth = F_DEPTH, .nice_len = F_NICE, .hash_bits = 22, .window_log = HF_WINDOW_LOG, .lazy = 0 };
+    hf_params p = { .chain_depth = F_DEPTH, .nice_len = F_NICE, .hash_bits = F_HBITS, .window_log = HF_WINDOW_LOG, .lazy = 0 };
     return p;
 }
 
@@ -43,7 +52,7 @@ static void set_table(uint16_t *dst, const uint32_t *freq, int nsym, int maxlen,
     int n = huff_build(freq, nsym, maxlen, lens), mx = 0;
     for (int s = 0; s < nsym; s++) if (lens[s] > mx) mx = lens[s];
     for (int s = 0; s < nsym; s++) {
-        int l = lens[s] ? lens[s] : mx + 2;
+        int l = lens[s] ? lens[s] : mx + F_UNUSED;
         if (n == 0) l = 8;
         if (n == 1 && seq && lens[s]) l = 0; /* a one-symbol sequence table costs no bits */
         dst[s] = (uint16_t)(l * PS);
@@ -212,27 +221,6 @@ static int emit_block(buf_t *ob, const uint8_t *lits, uint32_t nlits, const hf_s
     return 0;
 }
 
-#ifdef F_DEBUG
-#include <stdio.h>
-static void verify(const uint8_t *in, size_t bs, uint32_t L, const uint32_t rep0[HF_NREP], const hf_seq *seqs, uint32_t nseq, const uint8_t *lits, uint32_t nlits, int pass) {
-    uint32_t rep[HF_NREP]; memcpy(rep, rep0, sizeof rep);
-    uint8_t *o = (uint8_t *)malloc(L + 64); uint32_t op = 0, lp = 0;
-    for (uint32_t k = 0; k < nseq; k++) {
-        uint32_t d = rep_apply(rep, seqs[k].ofv);
-        memcpy(o + op, lits + lp, seqs[k].ll); op += seqs[k].ll; lp += seqs[k].ll;
-        for (uint32_t i = 0; i < seqs[k].ml + 3; i++, op++) o[op] = op >= d ? o[op - d] : in[bs + op - d];
-        (void)nlits;
-    }
-    memcpy(o + op, lits + lp, nlits - lp); op += nlits - lp;
-    if (op != L || memcmp(o, in + bs, L)) {
-        uint32_t q = 0; while (q < L && o[q] == in[bs + q]) q++;
-        fprintf(stderr, "MISMATCH bs=%zu pass=%d at %u (op=%u L=%u)\n", bs, pass, q, op, L);
-        op = 0; memcpy(rep, rep0, sizeof rep);
-        for (uint32_t k = 0; k < nseq; k++) { uint32_t d = rep_apply(rep, seqs[k].ofv); uint32_t e2 = op + seqs[k].ll + seqs[k].ml + 3; if (q >= op && q < e2) { fprintf(stderr, "seq %u: ll=%u len=%u ofv=%u d=%u start=%u\n", k, seqs[k].ll, seqs[k].ml + 3, seqs[k].ofv, d, op + seqs[k].ll); break; } op = e2; }
-    }
-    free(o);
-}
-#endif
 int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, size_t *out_n) {
     buf_t ob = { 0, 0, 0 }, trial = { 0, 0, 0 }, best = { 0, 0, 0 };
     *out = NULL; *out_n = 0;
@@ -268,9 +256,6 @@ int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, 
         for (int pass = 0; pass < F_PASSES; pass++) {
             run_dp(&e, bs, L, pr, e.rep);
             uint32_t nlits, nseq = extract(&e, bs, L, e.rep, seqs, lits, &nlits, rep_try);
-#ifdef F_DEBUG
-            verify(in, bs, L, e.rep, seqs, nseq, lits, nlits, pass);
-#endif
             trial.n = 0;
             if (emit_block(&trial, lits, nlits, seqs, nseq)) goto fail;
             if (best.n == 0 || trial.n < best.n) {
