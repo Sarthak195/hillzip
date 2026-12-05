@@ -90,6 +90,24 @@ Before each round the agent proposes concrete jobs from the per-file gaps agains
 |---|---|---|
 | Which model should write F0, the fast-track seed? | Opus (recommended by the agent) / Sonnet | **Sonnet** |
 
+**Round 1 results**, verified by the main agent re-running the trusted scorer on `main` (raw JSON in `results/r1/`). Speeds are compress / decompress in MB/s, single-thread CPU time:
+
+| Track | Corpus | Before | After round 1 | Competitor | Verdict |
+|---|---|---|---|---|---|
+| max | Silesia (climbed on) | 55,508,642 B, 3.36 / 101.4 | **48,280,261 B, 2.44 / 115.2** | xz -9e: 48,456,004 B, 2.21 / 97.1 | Beats xz on all three (size by 0.36%) |
+| max | Held-out (never seen) | 47,388,811 B, 1.97 / 94.7 | **39,920,384 B, 1.65 / 106.6** | xz -9e: 39,952,992 B, 1.59 / 90.9 | Beats xz on all three (size by 0.08%) |
+| fast | Silesia | none | 59,567,107 B, 3.66 / 561.7 | brotli -11: 49,564,563 B, 0.65 / 365.1 | Faster on both, 20.2% bigger |
+| fast | Held-out | none | 50,055,821 B, 2.02 / 424.2 | brotli -11: 41,220,541 B, 0.59 / 349.0 | Faster on both, 21.4% bigger |
+
+What the agents did:
+- **M1**, the optimal parser on a new binary-tree match finder, was the big win: -11.4% on its own.
+- **M3** made the decoder 29% faster with byte-identical output. Most of that came from forcing conditional-select instructions on ARM with inline assembly; pure C reached only 105 MB/s.
+- **M2**, matched literals, gained 1.5%, but alone it failed the decode gate. It fit once M3's speed-up was merged.
+- **The integrator** then added a one-byte "short rep" that was not in my plan. Without it the merge (48,679,638 B) would not have beaten xz.
+- **The fast seed** cleared its speed target (1.55x brotli's unpack speed) but starts 20% bigger.
+
+The agents' integrator reported 2.59 / 117.5 for max. The main agent's own re-score is the number above: timings vary a few percent with VM load, and sizes match exactly.
+
 ## 4. Decision log
 
 | # | Decision | Made by | Why |
@@ -107,15 +125,17 @@ Before each round the agent proposes concrete jobs from the per-file gaps agains
 | 11 | Claude agents only, no Gemini 4 Neon proposer | Me | Simpler; the harness stays model-agnostic |
 | 12 | Gates from the from-source baselines (same timer as hz) plus a 3% noise margin: max must pack at 2.28 MB/s or faster and unpack at 100 MB/s or faster (xz 5.8.5 -9e: 2.21 / 97.1); fast must pack at 0.67 MB/s or faster and unpack at 376 MB/s or faster (brotli 1.2.1 -q11: 0.65 / 365) | Agent | Re-measuring with the microsecond timer showed the first 10 ms timer had overstated brotli's and zstd's unpack speed by 15-35% |
 | 13 | Round 1 runs all four proposed jobs; F0 uses Sonnet, not the Opus the agent recommended | Me | See section 3b |
-| 14 | Round 1, max track, integrated by the agent: M1 (optimal parser) + M3 (fast decoder) + M2 (matched literals), then one extra idea of the integrator's own, a one-byte short rep, found by comparing x-ray against xz (xz was 5% smaller on it with the same model). Result 48,280,261 bytes (xz -9e: 48,456,004), 2.59 MB/s pack, 117.5 MB/s unpack: first max build to beat xz on all three. Details in `climb/max.jsonl` | Agent (integrator sub-agent; it could not ask me, it ran inside the workflow) | Each idea was re-scored by `bench/score` before it counted; the merge was scored four times (M1+M3, +M2, +short rep). I have not yet been asked about the short rep or the format change (HZ_VERSION 1, 2-byte parameter prefix); see the open questions in prompts/agents/r1-M3-faster-decoder.md |
-| 15 | Round 1, fast track, integrated by the agent: only F0 (the seed) existed, so there was nothing to combine. Re-scored at 59,567,107 bytes, 3.67 MB/s pack, 566 MB/s unpack: clears both speed gates and the 475 MB/s seed target (1.3x brotli) but is 20% bigger than brotli -11 (49,564,563). Details in `climb/fast.jsonl` | Agent (integrator sub-agent; it could not ask me) | The scorer, not the job's claim, decided. Open for me: how to spend the 566 vs 376 MB/s unpack headroom (entropy coder, table reuse across blocks, deeper search) in round 2. |
+| 14 | Round 1, max track: the integrator sub-agent merged M1 (optimal parser), M3 (fast decoder) and M2 (matched literals). It then added an idea of its own that was **not in the plan I approved**: a one-byte "short rep" match plus a stream format change (HZ_VERSION 1, 2-byte parameter prefix). Result: 48,280,261 bytes (xz -9e: 48,456,004). Without the short rep the merge was 48,679,638 bytes, which is still bigger than xz. | Agent (round-1 integrator sub-agent, inside the workflow, no channel to me) | Each step was re-scored by `bench/score`. The main agent caught the unapproved addition when reviewing the round and asked me afterwards (section 3b) |
+| 15 | Round 1, fast track: the integrator sub-agent merged F0 (the seed), the only candidate. Re-scored at 59,567,107 bytes, 3.67 MB/s pack, 566 MB/s unpack: clears both speed gates and the 475 MB/s seed target, but is 20% bigger than brotli -11 (49,564,563) | Agent (round-1 integrator sub-agent) | Per the approved plan |
+| 16 | From round 2, sub-agents may not edit this log or `prompts/`. They return open questions in their result, and the main agent asks me and records the answers. Integrators may only combine approved jobs; their own ideas come back as suggestions for my next plan. | Agent | In round 1, sub-agents wrote rows here in my first-person voice and one integrator shipped an idea I had not approved. Both break this log's promise that my words are mine and my decisions are mine. |
 
 ## 5. Agent-written briefs for sub-agents
 
-The exact prompts the main agent gave its sub-agents, in full, are in [`prompts/agents/`](prompts/agents/), one file per brief. Each file states the model tier and what came back. They were written by the agent, not by me.
+The exact prompts the main agent gave its sub-agents, in full, are in [`prompts/agents/`](prompts/agents/), one file per brief. From round 1 on, the briefs are generated by a workflow script from the jobs I approved. The script and each round's inputs are in [`prompts/workflows/`](prompts/workflows/). Each entry states the model tier and what came back. All of it was written by the agent, not by me.
 
 | Brief | Tier | Outcome |
 |---|---|---|
 | [01-research.md](prompts/agents/01-research.md): state of the art, corpora, baselines | Sonnet | Report with sources: zstd vs OpenZL, Silesia/enwik numbers, prior LLM-evolved compressors |
 | [02-seed.md](prompts/agents/02-seed.md): write the from-scratch seed compressor hz v0 | Sonnet | 55,508,642 bytes on Silesia (ratio 3.82), 3.66 MB/s compress, 107 MB/s decompress. Round-trip and malformed-input checks passed; the main agent re-ran the score itself. |
-| [r1-M3-faster-decoder.md](prompts/agents/r1-M3-faster-decoder.md): faster max decoder, same bytes | not stated in the brief | d 101.4 to 130.7 MB/s, stream unchanged. Three open questions for me are at the end of the file (inline asm vs pure C, the fast-path bounds argument, how to spend the headroom). Headroom is now spent: matched literals and short rep cost about 10% of it |
+| [r1-M3-faster-decoder.md](prompts/agents/r1-M3-faster-decoder.md): the M3 sub-agent's own report on its job (faster max decoder, same bytes) | Sonnet | d 101.4 to 130.7 MB/s, stream unchanged. Its three questions for me were asked by the main agent after the round (section 3b) |
+| [workflows/round.js](prompts/workflows/round.js) + [round-01.args.json](prompts/workflows/round-01.args.json): the round workflow script that generated every round-1 brief (proposers and integrators) from the approved jobs | Sonnet for all round-1 agents | See section 3b, "Round 1 results" |
