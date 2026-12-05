@@ -62,8 +62,7 @@ static int do_decompress(void) {
     if (size > (uint64_t)SIZE_MAX / 2) { fprintf(stderr, "hz: declared size too large\n"); return 1; }
     if (size == 0) {
         if (n != HZ_HEADER_SIZE) { fprintf(stderr, "hz: trailing data after empty stream\n"); return 1; }
-        if (want != hz_crc32c(NULL, 0)) { fprintf(stderr, "hz: checksum mismatch
-"); return 1; }
+        if (want != hz_crc32c(NULL, 0)) { fprintf(stderr, "hz: checksum mismatch\n"); return 1; }
         free(in);
         return fflush(stdout) != 0;
     }
@@ -73,8 +72,7 @@ static int do_decompress(void) {
     if (lz_decompress(in + HZ_HEADER_SIZE, n - HZ_HEADER_SIZE, out, (size_t)size, &p) < 0) {
         fprintf(stderr, "hz: corrupt or truncated stream\n"); return 1;
     }
-    if (hz_crc32c(out, (size_t)size) != want) { fprintf(stderr, "hz: checksum mismatch (data corrupt)
-"); return 1; }
+    if (hz_crc32c(out, (size_t)size) != want) { fprintf(stderr, "hz: checksum mismatch (data corrupt)\n"); return 1; }
     if (write_all(out, (size_t)size) < 0 || fflush(stdout) != 0) { fprintf(stderr, "hz: write error\n"); return 1; }
     free(out); free(in);
     return 0;

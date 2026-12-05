@@ -71,16 +71,14 @@ static int do_decompress(void) {
     if (size > ((uint64_t)body << 17) || size > (uint64_t)SIZE_MAX / 2) { fprintf(stderr, "hz: declared size is impossible for this input\n"); return 1; }
     if (size == 0) {
         if (body) { fprintf(stderr, "hz: trailing data after empty stream\n"); return 1; }
-        if (want != hz_crc32c(NULL, 0)) { fprintf(stderr, "hz: checksum mismatch
-"); return 1; }
+        if (want != hz_crc32c(NULL, 0)) { fprintf(stderr, "hz: checksum mismatch\n"); return 1; }
         free(in);
         return 0;
     }
     uint8_t *out = (uint8_t *)malloc((size_t)size + HF_SLACK);
     if (!out) { fprintf(stderr, "hz: cannot allocate %llu bytes\n", (unsigned long long)size); return 1; }
     if (hf_decompress(in + HF_HEADER_SIZE, body, out, (size_t)size) < 0) { fprintf(stderr, "hz: corrupt or truncated stream\n"); return 1; }
-    if (hz_crc32c(out, (size_t)size) != want) { fprintf(stderr, "hz: checksum mismatch (data corrupt)
-"); return 1; }
+    if (hz_crc32c(out, (size_t)size) != want) { fprintf(stderr, "hz: checksum mismatch (data corrupt)\n"); return 1; }
     if (write_all(out, (size_t)size) < 0) { fprintf(stderr, "hz: write error\n"); return 1; }
     free(out); free(in);
     return 0;
