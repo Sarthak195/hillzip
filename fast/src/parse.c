@@ -211,10 +211,10 @@ static void collect(stats_t *st, const uint8_t *lits, uint32_t nlits, const hf_s
     for (uint32_t i = 0; i < nseq; i++) { st->ll[vcode(seqs[i].ll)]++; st->ml[vcode(seqs[i].ml)]++; st->of[vcode(seqs[i].ofv)]++; }
 }
 
-static int emit_block(buf_t *ob, const uint8_t *lits, uint32_t nlits, const hf_seq *seqs, uint32_t nseq) {
+static int emit_block(buf_t *ob, lc_plan_t *last, const uint8_t *blk, size_t bpos, const uint8_t *lits, uint32_t nlits, const hf_seq *seqs, uint32_t nseq) {
     size_t h = ob->n;
     unsigned lm, sm = 0;
-    if (buf_byte(ob, 0) || buf_varint(ob, nlits) || lits_encode(ob, lits, nlits, &lm)) return -1;
+    if (buf_byte(ob, 0) || buf_varint(ob, nlits) || lits_encode(ob, lits, nlits, &lm, blk, bpos, seqs, nseq, last)) return -1;
     if (buf_varint(ob, nseq)) return -1;
     if (nseq && seqs_encode(ob, seqs, nseq, &sm)) return -1;
     ob->p[h] = (uint8_t)(lm | sm << 2);
@@ -223,6 +223,8 @@ static int emit_block(buf_t *ob, const uint8_t *lits, uint32_t nlits, const hf_s
 
 int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, size_t *out_n) {
     buf_t ob = { 0, 0, 0 }, trial = { 0, 0, 0 }, best = { 0, 0, 0 };
+    lc_plan_t lastplan, plan0, plan1; /* literal table plan carried between blocks */
+    memset(&lastplan, 0, sizeof lastplan);
     *out = NULL; *out_n = 0;
     if (n == 0) { *out = (uint8_t *)malloc(1); *out_n = 0; return *out ? 0 : -1; }
     if (n > 0xFFFFFFF0u) return -1;
@@ -255,16 +257,16 @@ int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, 
             for (int i = 0; i < HF_OF_ALPHA; i++) pr->of[i] = (i < HF_NREP ? 3 : 7) * PS;
         }
         best.n = 0;
-        seqs_state_get(sst0); /* every trial starts from the tables the previous block left */
+        seqs_state_get(sst0); plan0 = lastplan; /* every trial starts from the tables the previous block left */
         for (int pass = 0; pass < F_PASSES; pass++) {
             run_dp(&e, bs, L, pr, e.rep);
             uint32_t nlits, nseq = extract(&e, bs, L, e.rep, seqs, lits, &nlits, rep_try);
             trial.n = 0;
-            seqs_state_set(sst0);
-            if (emit_block(&trial, lits, nlits, seqs, nseq)) goto fail;
+            seqs_state_set(sst0); lastplan = plan0;
+            if (emit_block(&trial, &lastplan, in + bs, bs, lits, nlits, seqs, nseq)) goto fail;
             if (best.n == 0 || trial.n < best.n) {
                 buf_t t = best; best = trial; trial = t;
-                seqs_state_get(sst1);
+                seqs_state_get(sst1); plan1 = lastplan;
                 memcpy(best_rep, rep_try, sizeof best_rep);
             }
             collect(st, lits, nlits, seqs, nseq);
@@ -273,7 +275,7 @@ int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, 
             have_seq_prices = 1;
         }
         if (buf_put(&ob, best.p, best.n)) goto fail;
-        seqs_state_set(sst1);
+        seqs_state_set(sst1); lastplan = plan1;
         memcpy(e.rep, best_rep, sizeof e.rep);
         bs = be;
     }
