@@ -17,8 +17,8 @@
  *        sequence are the block's tail. Repeat offsets persist across blocks. */
 #define HF_MAGIC0 'H'
 #define HF_MAGIC1 'F'
-#define HF_VERSION 0
-#define HF_HEADER_SIZE 11
+#define HF_VERSION 1
+#define HF_HEADER_SIZE 15
 
 #define HF_BLOCK_LOG 17
 #define HF_BLOCK (1u << HF_BLOCK_LOG) /* input bytes per block; also bounds every literal/match length */
@@ -143,6 +143,10 @@ int lits_decode(const uint8_t **pp, const uint8_t *end, unsigned mode, uint32_t 
 /* ---- seqenc.c: sequences section payload (caller writes nseq and the mode) ---- */
 typedef struct { uint32_t ll, ml, ofv; } hf_seq; /* ml is length - HF_MINMATCH */
 int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode);
+size_t seqs_state_size(void); /* the table state carried between blocks: save and restore it around trial encodes */
+void seqs_state_get(void *dst);
+void seqs_state_set(const void *src);
+void seqs_reset(void); /* forget the previous block's tables; call at the start of a stream */
 
 /* ---- parse.c / dec.c ---- */
 int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, size_t *out_n);
