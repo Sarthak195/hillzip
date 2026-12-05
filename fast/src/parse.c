@@ -1,44 +1,202 @@
-/* parse.c: encoder. Lazy LZ77 parse over a whole-file window (hash chains, 3 repeat offsets), then per-block section coding. */
+/* parse.c: encoder. Price-based near-optimal parse per block: binary-tree match finder, forward
+ * dynamic programme over the block priced with the real Huffman code lengths of the previous pass
+ * (a few passes per block, the smallest result wins), then per-block section coding. */
 #include <stdlib.h>
 #include "hf.h"
 #include "mf.h"
 
+#ifndef F_DEPTH
+#define F_DEPTH 32
+#endif
+#ifndef F_NICE
+#define F_NICE 128
+#endif
+#ifndef F_PASSES
+#define F_PASSES 3
+#endif
+
 hf_params hf_params_default(void) {
-    hf_params p = { .chain_depth = 64, .nice_len = 64, .hash_bits = 22, .window_log = HF_WINDOW_LOG, .lazy = 1 };
+    hf_params p = { .chain_depth = F_DEPTH, .nice_len = F_NICE, .hash_bits = 22, .window_log = HF_WINDOW_LOG, .lazy = 0 };
     return p;
 }
 
-typedef struct { uint32_t len, d; int rep; } cand_t; /* rep: index of the repeat offset used, or -1 */
+#define PS 16 /* price units per bit */
+#define PINF 0xFFFFFFFFu
+
+typedef struct {
+    uint16_t lit[HF_LIT_ALPHA], ll[HF_LL_ALPHA], ml[HF_ML_ALPHA], of[HF_OF_ALPHA]; /* code price, extra bits excluded */
+} prices_t;
+
+typedef struct {
+    uint32_t lit[HF_LIT_ALPHA], ll[HF_LL_ALPHA], ml[HF_ML_ALPHA], of[HF_OF_ALPHA];
+} stats_t;
+
+static inline uint32_t pr_ll(const prices_t *p, uint32_t v) { uint32_t c = vcode(v); return p->ll[c] + vcode_xbits(c) * PS; }
+static inline uint32_t pr_ml(const prices_t *p, uint32_t v) { uint32_t c = vcode(v); return p->ml[c] + vcode_xbits(c) * PS; }
+static inline uint32_t pr_of(const prices_t *p, uint32_t v) { uint32_t c = vcode(v); return p->of[c] + vcode_xbits(c) * PS; }
+
+static void set_table(uint16_t *dst, const uint32_t *freq, int nsym, int maxlen, int seq) {
+    uint8_t lens[HF_LIT_ALPHA];
+    int n = huff_build(freq, nsym, maxlen, lens), mx = 0;
+    for (int s = 0; s < nsym; s++) if (lens[s] > mx) mx = lens[s];
+    for (int s = 0; s < nsym; s++) {
+        int l = lens[s] ? lens[s] : mx + 2;
+        if (n == 0) l = 8;
+        if (n == 1 && seq && lens[s]) l = 0; /* a one-symbol sequence table costs no bits */
+        dst[s] = (uint16_t)(l * PS);
+    }
+}
+
+static void set_seq_prices(prices_t *pr, const stats_t *st) {
+    set_table(pr->ll, st->ll, HF_LL_ALPHA, HF_SEQ_MAXLEN, 1);
+    set_table(pr->ml, st->ml, HF_ML_ALPHA, HF_SEQ_MAXLEN, 1);
+    set_table(pr->of, st->of, HF_OF_ALPHA, HF_SEQ_MAXLEN, 1);
+}
+
+typedef struct { uint32_t price, len, dist, ll, rep[HF_NREP]; } node_t; /* dist 0 = literal */
 
 typedef struct {
     const uint8_t *in;
     mf *m;
     uint32_t rep[HF_NREP];
-    int nice, lazy;
+    uint32_t nice;
+    node_t *nd;
+    uint32_t *stk, *ms;
+    mf_match *mc;
+    size_t mc_cap;
 } enc_t;
 
-static inline uint32_t ilog2(uint32_t v) { return 31u - (uint32_t)__builtin_clz(v | 1); }
-/* Rough price in 1/4 literal bytes: longer is better, far offsets cost more. */
-static inline int gain(const cand_t *c) { return 4 * (int)c->len - (c->rep >= 0 ? 1 : (int)ilog2(c->d) + 2); }
-/* Reject short matches whose offset costs more than the literals they replace. */
-static inline int worth(uint32_t len, uint32_t d) { return 6 * len > ilog2(d) + 10; }
+static inline void rep_after(uint32_t out[HF_NREP], const uint32_t in[HF_NREP], uint32_t d) {
+    if (d == in[0]) { out[0] = in[0]; out[1] = in[1]; out[2] = in[2]; }
+    else if (d == in[1]) { out[0] = d; out[1] = in[0]; out[2] = in[2]; }
+    else { out[0] = d; out[1] = in[0]; out[2] = in[1]; }
+}
 
-static cand_t find_best(enc_t *e, size_t pos, uint32_t maxlen) {
-    cand_t c = { 0, 0, -1 };
-    if (maxlen < HF_MINMATCH) return c;
-    const uint8_t *cur = e->in + pos;
-    for (int r = 0; r < HF_NREP; r++) {
-        uint32_t d = e->rep[r];
-        if (d > pos) continue;
-        uint32_t l = mf_match_len(cur, cur - d, maxlen);
-        if (l >= HF_MINMATCH && l > c.len) { c.len = l; c.d = d; c.rep = r; }
+/* List the matches of every position of the block (positions inside a match of at least nice are
+ * inserted but not searched; the parse jumps over them). */
+static int fill_cache(enc_t *e, size_t bs, uint32_t L) {
+    size_t cnt = 0;
+    for (uint32_t i = 0; i < L;) {
+        if (cnt + MF_MAX_MATCHES > e->mc_cap) {
+            size_t cap = e->mc_cap * 2;
+            mf_match *t = (mf_match *)realloc(e->mc, cap * sizeof *t);
+            if (!t) return -1;
+            e->mc = t; e->mc_cap = cap;
+        }
+        e->ms[i] = (uint32_t)cnt;
+        uint32_t nm = mf_find(e->m, bs + i, L - i, e->mc + cnt);
+        cnt += nm;
+        if (nm && e->mc[cnt - 1].len >= e->nice) {
+            uint32_t l = e->mc[cnt - 1].len;
+            for (uint32_t k = 1; k < l; k++) e->ms[i + k] = (uint32_t)cnt;
+            mf_skip(e->m, bs + i + l);
+            i += l;
+        } else i++;
     }
-    uint32_t d, l = mf_find(e->m, pos, maxlen, &d);
-    if (l >= MF_MIN_LEN && worth(l, d)) {
-        cand_t x = { l, d, -1 };
-        if (c.len == 0 || gain(&x) > gain(&c)) c = x;
+    e->ms[L] = (uint32_t)cnt;
+    return 0;
+}
+
+/* Forward DP over the block: nd[i] holds the cheapest known way to code the first i bytes. */
+static void run_dp(enc_t *e, size_t bs, uint32_t L, const prices_t *pr, const uint32_t rep0[HF_NREP]) {
+    node_t *nd = e->nd;
+    const uint8_t *in = e->in + bs;
+    const uint32_t nice = e->nice;
+    nd[0].price = pr_ll(pr, 0); nd[0].ll = 0; nd[0].len = 0; nd[0].dist = 0;
+    memcpy(nd[0].rep, rep0, sizeof nd[0].rep);
+    for (uint32_t j = 1; j <= L; j++) nd[j].price = PINF;
+    for (uint32_t i = 0; i < L;) {
+        node_t *n = &nd[i];
+        if (n->price == PINF) { i++; continue; }
+        if (i > 0) {
+            const node_t *p = &nd[i - n->len];
+            if (n->dist) { n->ll = 0; rep_after(n->rep, p->rep, n->dist); }
+            else { n->ll = p->ll + 1; memcpy(n->rep, p->rep, sizeof n->rep); }
+        }
+        const size_t ap = bs + i;
+        const uint32_t avail = L - i, base = n->price;
+        const uint8_t *cur = in + i;
+        const mf_match *mm = e->mc + e->ms[i];
+        const uint32_t nm = e->ms[i + 1] - e->ms[i];
+        const uint32_t mainlen = nm ? mm[nm - 1].len : 0;
+        uint32_t rl[HF_NREP] = { 0, 0, 0 }, rbest = 0, rbi = 0;
+        if (avail >= HF_MINMATCH) {
+            for (uint32_t r = 0; r < HF_NREP; r++) {
+                uint32_t d = n->rep[r];
+                if (d > ap) continue;
+                uint32_t l = mf_match_len(cur, cur - d, avail);
+                if (l >= HF_MINMATCH) { rl[r] = l; if (l > rbest) { rbest = l; rbi = r; } }
+            }
+        }
+        const uint32_t ll0 = pr_ll(pr, 0);
+        if (rbest >= nice || mainlen >= nice) {
+            uint32_t len, dist, p;
+            if (rbest >= mainlen) { len = rbest; dist = n->rep[rbi]; p = base + pr->of[rbi]; }
+            else { len = mainlen; dist = mm[nm - 1].dist; p = base + pr_of(pr, dist + 2); }
+            p += pr_ml(pr, len - HF_MINMATCH) + ll0;
+            node_t *t = &nd[i + len];
+            if (p < t->price) { t->price = p; t->len = len; t->dist = dist; }
+            i += len;
+            continue;
+        }
+        {
+            uint32_t ll = n->ll;
+            uint32_t p = base + pr->lit[cur[0]] + pr_ll(pr, ll + 1) - pr_ll(pr, ll);
+            node_t *t = &nd[i + 1];
+            if (p < t->price) { t->price = p; t->len = 1; t->dist = 0; }
+        }
+        for (uint32_t r = 0; r < HF_NREP; r++) {
+            if (!rl[r]) continue;
+            const uint32_t bp = base + pr->of[r] + ll0, d = n->rep[r];
+            for (uint32_t l = HF_MINMATCH; l <= rl[r]; l++) {
+                uint32_t p = bp + pr_ml(pr, l - HF_MINMATCH);
+                node_t *t = &nd[i + l];
+                if (p < t->price) { t->price = p; t->len = l; t->dist = d; }
+            }
+        }
+        uint32_t lo = HF_MINMATCH;
+        for (uint32_t k = 0; k < nm; k++) {
+            const uint32_t d = mm[k].dist, hi = mm[k].len;
+            if (d == n->rep[0] || d == n->rep[1] || d == n->rep[2]) { lo = hi + 1; continue; }
+            const uint32_t bp = base + pr_of(pr, d + 2) + ll0;
+            for (uint32_t l = lo; l <= hi; l++) {
+                uint32_t p = bp + pr_ml(pr, l - HF_MINMATCH);
+                node_t *t = &nd[i + l];
+                if (p < t->price) { t->price = p; t->len = l; t->dist = d; }
+            }
+            lo = hi + 1;
+        }
+        i++;
     }
-    return c;
+}
+
+/* Turn the chosen path into sequences and the literal stream; returns the sequence count. */
+static uint32_t extract(const enc_t *e, size_t bs, uint32_t L, const uint32_t rep0[HF_NREP], hf_seq *seqs,
+                        uint8_t *lits, uint32_t *nlits, uint32_t repout[HF_NREP]) {
+    const node_t *nd = e->nd;
+    const uint8_t *src = e->in + bs;
+    uint32_t k = 0, nseq = 0, nl = 0, anchor = 0;
+    for (uint32_t i = L; i > 0; i -= nd[i].len) e->stk[k++] = i;
+    memcpy(repout, rep0, sizeof(uint32_t) * HF_NREP);
+    while (k--) {
+        uint32_t i = e->stk[k], len = nd[i].len, d = nd[i].dist;
+        if (!d) continue;
+        uint32_t ll = i - len - anchor, ofv = d + 2;
+        for (uint32_t r = 0; r < HF_NREP; r++) if (d == repout[r]) { ofv = r; break; }
+        rep_apply(repout, ofv);
+        memcpy(lits + nl, src + anchor, ll); nl += ll;
+        seqs[nseq].ll = ll; seqs[nseq].ml = len - HF_MINMATCH; seqs[nseq].ofv = ofv; nseq++;
+        anchor = i;
+    }
+    memcpy(lits + nl, src + anchor, L - anchor); nl += L - anchor;
+    *nlits = nl;
+    return nseq;
+}
+
+static void collect(stats_t *st, const uint8_t *lits, uint32_t nlits, const hf_seq *seqs, uint32_t nseq) {
+    memset(st, 0, sizeof *st);
+    for (uint32_t i = 0; i < nlits; i++) st->lit[lits[i]]++;
+    for (uint32_t i = 0; i < nseq; i++) { st->ll[vcode(seqs[i].ll)]++; st->ml[vcode(seqs[i].ml)]++; st->of[vcode(seqs[i].ofv)]++; }
 }
 
 static int emit_block(buf_t *ob, const uint8_t *lits, uint32_t nlits, const hf_seq *seqs, uint32_t nseq) {
@@ -51,43 +209,86 @@ static int emit_block(buf_t *ob, const uint8_t *lits, uint32_t nlits, const hf_s
     return 0;
 }
 
+#ifdef F_DEBUG
+#include <stdio.h>
+static void verify(const uint8_t *in, size_t bs, uint32_t L, const uint32_t rep0[HF_NREP], const hf_seq *seqs, uint32_t nseq, const uint8_t *lits, uint32_t nlits, int pass) {
+    uint32_t rep[HF_NREP]; memcpy(rep, rep0, sizeof rep);
+    uint8_t *o = (uint8_t *)malloc(L + 64); uint32_t op = 0, lp = 0;
+    for (uint32_t k = 0; k < nseq; k++) {
+        uint32_t d = rep_apply(rep, seqs[k].ofv);
+        memcpy(o + op, lits + lp, seqs[k].ll); op += seqs[k].ll; lp += seqs[k].ll;
+        for (uint32_t i = 0; i < seqs[k].ml + 3; i++, op++) o[op] = op >= d ? o[op - d] : in[bs + op - d];
+        (void)nlits;
+    }
+    memcpy(o + op, lits + lp, nlits - lp); op += nlits - lp;
+    if (op != L || memcmp(o, in + bs, L)) {
+        uint32_t q = 0; while (q < L && o[q] == in[bs + q]) q++;
+        fprintf(stderr, "MISMATCH bs=%zu pass=%d at %u (op=%u L=%u)\n", bs, pass, q, op, L);
+        op = 0; memcpy(rep, rep0, sizeof rep);
+        for (uint32_t k = 0; k < nseq; k++) { uint32_t d = rep_apply(rep, seqs[k].ofv); uint32_t e2 = op + seqs[k].ll + seqs[k].ml + 3; if (q >= op && q < e2) { fprintf(stderr, "seq %u: ll=%u len=%u ofv=%u d=%u start=%u\n", k, seqs[k].ll, seqs[k].ml + 3, seqs[k].ofv, d, op + seqs[k].ll); break; } op = e2; }
+    }
+    free(o);
+}
+#endif
 int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, size_t *out_n) {
-    buf_t ob = { 0, 0, 0 };
+    buf_t ob = { 0, 0, 0 }, trial = { 0, 0, 0 }, best = { 0, 0, 0 };
     *out = NULL; *out_n = 0;
     if (n == 0) { *out = (uint8_t *)malloc(1); *out_n = 0; return *out ? 0 : -1; }
     if (n > 0xFFFFFFF0u) return -1;
-    enc_t e = { in, NULL, { 1, 4, 8 }, p->nice_len, p->lazy };
+    enc_t e = { in, NULL, { 1, 4, 8 }, (uint32_t)p->nice_len, NULL, NULL, NULL, NULL, 0 };
     e.m = mf_new(in, n, p);
+    e.nd = (node_t *)malloc((HF_BLOCK + 1) * sizeof(node_t));
+    e.stk = (uint32_t *)malloc((HF_BLOCK + 1) * sizeof(uint32_t));
+    e.ms = (uint32_t *)malloc((HF_BLOCK + 1) * sizeof(uint32_t));
+    e.mc_cap = (size_t)HF_BLOCK * 4;
+    e.mc = (mf_match *)malloc(e.mc_cap * sizeof(mf_match));
     hf_seq *seqs = (hf_seq *)malloc(sizeof(hf_seq) * (HF_BLOCK / HF_MINMATCH + 2));
     uint8_t *lits = (uint8_t *)malloc(HF_BLOCK);
-    if (!e.m || !seqs || !lits) goto fail;
+    prices_t *pr = (prices_t *)malloc(sizeof *pr);
+    stats_t *st = (stats_t *)malloc(sizeof *st);
+    if (!e.m || !e.nd || !e.stk || !e.ms || !e.mc || !seqs || !lits || !pr || !st) goto fail;
+    int have_seq_prices = 0;
     for (size_t bs = 0; bs < n;) {
-        size_t be = n - bs > HF_BLOCK ? bs + HF_BLOCK : n, pos = bs, anchor = bs;
-        uint32_t nseq = 0, nlits = 0;
-        while (pos < be) {
-            cand_t c = find_best(&e, pos, (uint32_t)(be - pos));
-            if (c.len == 0) { pos++; continue; }
-            for (int k = 0; k < e.lazy && c.len < (uint32_t)e.nice && pos + 1 < be; k++) {
-                cand_t x = find_best(&e, pos + 1, (uint32_t)(be - pos - 1));
-                if (x.len == 0 || gain(&x) <= gain(&c) + 1) break;
-                pos++; c = x;
-            }
-            uint32_t ll = (uint32_t)(pos - anchor), ofv = c.d + 2;
-            for (uint32_t r = 0; r < HF_NREP; r++) if (c.d == e.rep[r]) { ofv = r; break; }
-            rep_apply(e.rep, ofv);
-            memcpy(lits + nlits, in + anchor, ll); nlits += ll;
-            seqs[nseq].ll = ll; seqs[nseq].ml = c.len - HF_MINMATCH; seqs[nseq].ofv = ofv; nseq++;
-            mf_skip(e.m, pos + c.len);
-            pos += c.len; anchor = pos;
+        size_t be = n - bs > HF_BLOCK ? bs + HF_BLOCK : n;
+        uint32_t L = (uint32_t)(be - bs), best_rep[HF_NREP], rep_try[HF_NREP];
+        if (fill_cache(&e, bs, L)) goto fail;
+        /* first prices: literal histogram of the block, sequence prices of the previous block */
+        memset(st, 0, sizeof *st);
+        for (uint32_t i = 0; i < L; i++) st->lit[in[bs + i]]++;
+        set_table(pr->lit, st->lit, HF_LIT_ALPHA, HF_LIT_MAXLEN, 0);
+        if (!have_seq_prices) {
+            for (int i = 0; i < HF_LL_ALPHA; i++) pr->ll[i] = 6 * PS;
+            for (int i = 0; i < HF_ML_ALPHA; i++) pr->ml[i] = 6 * PS;
+            for (int i = 0; i < HF_OF_ALPHA; i++) pr->of[i] = (i < HF_NREP ? 3 : 7) * PS;
         }
-        memcpy(lits + nlits, in + anchor, be - anchor); nlits += (uint32_t)(be - anchor);
-        if (emit_block(&ob, lits, nlits, seqs, nseq)) goto fail;
+        best.n = 0;
+        for (int pass = 0; pass < F_PASSES; pass++) {
+            run_dp(&e, bs, L, pr, e.rep);
+            uint32_t nlits, nseq = extract(&e, bs, L, e.rep, seqs, lits, &nlits, rep_try);
+#ifdef F_DEBUG
+            verify(in, bs, L, e.rep, seqs, nseq, lits, nlits, pass);
+#endif
+            trial.n = 0;
+            if (emit_block(&trial, lits, nlits, seqs, nseq)) goto fail;
+            if (best.n == 0 || trial.n < best.n) {
+                buf_t t = best; best = trial; trial = t;
+                memcpy(best_rep, rep_try, sizeof best_rep);
+            }
+            collect(st, lits, nlits, seqs, nseq);
+            set_table(pr->lit, st->lit, HF_LIT_ALPHA, HF_LIT_MAXLEN, 0);
+            set_seq_prices(pr, st);
+            have_seq_prices = 1;
+        }
+        if (buf_put(&ob, best.p, best.n)) goto fail;
+        memcpy(e.rep, best_rep, sizeof e.rep);
         bs = be;
     }
-    mf_free(e.m); free(seqs); free(lits);
+    mf_free(e.m); free(e.nd); free(e.stk); free(e.ms); free(e.mc); free(seqs); free(lits); free(pr); free(st);
+    free(trial.p); free(best.p);
     *out = ob.p; *out_n = ob.n;
     return 0;
 fail:
-    mf_free(e.m); free(seqs); free(lits); free(ob.p);
+    mf_free(e.m); free(e.nd); free(e.stk); free(e.ms); free(e.mc); free(seqs); free(lits); free(pr); free(st);
+    free(trial.p); free(best.p); free(ob.p);
     return -1;
 }
