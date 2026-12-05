@@ -117,6 +117,39 @@ Before the agent acted on that answer, I changed it:
 
 The agent requested no quota increase. It shrank the bench VM from 8 to 4 cores and added two 4-core clones of its disk. The first clone is in Delhi: GCP also caps Axion VMs at 8 vCPUs per region, and the 8-core bench VM still filled Mumbai's 8 at the time. After the shrink, the second clone fit in Mumbai. Before scoring on them, the agent timed our two tracks, xz and brotli on each VM against the 8-core reference (section 4, rows 29 to 31).
 
+**Me (after the paca results were in):**
+> try to start wrap up
+
+Round 3 was approved but had not started. The agent asked:
+
+| Question | Options | My answer |
+|---|---|---|
+| You asked to start wrapping up. Round 3 (10 jobs) is approved but has not launched. With today's code, max beats xz -9e on size (3.8% on Silesia, only 0.1% on held-out) and on both speeds. Fast beats brotli -11 on both speeds but is 3.9% BIGGER on Silesia (1.2% on held-out), so fast's size goal is not met. What should happen before the write-up? | Wrap up now (Recommended): Skip round 3. The final code is today's code, and fast's size goal is reported as missed. Still to do: the fresh-data benchmark, README, prompts.md, then stop the VMs. About 1.5 hours. / One fast-track round first: Run only the 4 approved fast jobs (FL filters, DEC decoder, F2R context literals, PR parser) at the current speed floors, to try to close fast's 3.9% size gap. Adds about 2 hours; round 2 took 1 hour to climb plus 40 minutes to check. / Full round 3 first: Run all 10 approved jobs as planned, then wrap up. Adds about 2.5 to 3 hours. | **Full round 3 first** |
+| Which data should back the final claim? The held-out files were never readable by agents, but the list of them was, and the main agent used held-out results once to diagnose a regression. | Fresh set, picked now (Recommended): About 100 MB no agent or decision has touched, checksummed before any codec runs: 50 MB of Wikipedia from enwik9 (after enwik8; brotli's authors used Wikipedia), a MinGW-w64 toolchain package (they used Mingw) and a slice of Linux kernel source. Plus Canterbury per file, their 2015 method, labelled not blind. / Canterbury per file only: Answers 'brotli's own dataset' directly, scored their way (geometric mean over the 11 files). No fresh set; not blind, because the same bytes are in held-out. / No new data: Report Silesia and held-out only, with the caveats written out. | **Fresh set, picked now (Recommended)** |
+
+**Me (while the agent was preparing round 3):**
+> Submission is 8 pm today
+
+Run as planned, round 3 needed 2.5 to 3 hours plus the checks, which would have ended too close to 20:00. The agent kept all ten jobs and time-boxed them (decision 38). It built the fresh set before any code ran on it (decision 37), with each part 50 MB, so the set is 150 MB, not the "about 100 MB" its option said.
+
+**Me (after interrupting the agent and switching the main session to Opus 5.5 at maximum effort):**
+> resume working
+
+**Me (while round 3's integrators ran):**
+> try formulating and designing the github repo as well rn
+> current status of project?
+
+The agent reported the round's status and proposed a repo design (name, description, topics and a README outline), then asked:
+
+| Question | Options | My answer |
+|---|---|---|
+| Who should be able to see the hillzip GitHub repo (account Sarthak195)? | Public (Recommended): Anyone with the link can read it; simplest to submit as a take-home link. / Private, invite reviewers: Only you and people you add as collaborators can see it; you send invites to Runable. | **Public (Recommended)** |
+| What should be pushed to the hillzip repo? The climb/*.jsonl journals cite commits on the 29 climb/* job branches. | main + climb/* (Recommended): All 30 branches: reviewers can open any job's branch and check the commits the journals cite. / main only: One clean branch; the cited job commits that were merged are still in main's history, the rejected ones are not. | **main + climb/* (Recommended)** |
+| Which license should the repo carry? | MIT (Recommended): Short permissive license; anyone can reuse the code with attribution. / No license: All rights reserved by default; people can read it but not legally reuse it. | **No license** |
+
+**Me (while the final checks ran):**
+> try to finish off faster, also current benchmarkresults?
+
 ## 3b. Round plans I approved
 
 Before each round the agent proposes concrete jobs from the per-file gaps against the competitors. I keep, drop, add or reword jobs, and only then does it launch.
@@ -261,6 +294,56 @@ The agent's follow-up question said round 3 would then have "12 jobs in total". 
 
 Offered but not chosen: header diet + bigger blocks and brotli-style tANS literals (fast). Not offered by the agent, which judged them smaller or riskier: more rep slots and free-in-decode control contexts, a sample-block coder for 16-bit images and dual-rate literal probabilities (max); a richer offset model and rep extensions (fast). All of them are in `results/r2/round3-plans.json`.
 
+**Round 3 results**, verified by the main agent re-running the trusted scorer on `main` on the integrators' VMs (raw JSON in `results/r3/`). Speeds are compress / decompress in MB/s, single-thread CPU time:
+
+| Track | Corpus | After round 2 | After round 3 | Competitor | Verdict |
+|---|---|---|---|---|---|
+| max | Silesia (climbed on) | 46,612,419 B, 3.49 / 112.8 | **46,108,996 B, 2.77 / 109.3** (hzb) | xz -9e: 48,456,004 B, gates 2.28 / 100 | 4.8% smaller than xz, clears both gates |
+| max | Held-out (sizes only) | 39,908,209 B | 39,566,796 B | xz -9e: 39,952,992 B | 0.97% smaller, on 14 of 15 files (E.coli is 0.1% bigger) |
+| fast | Silesia | 51,508,211 B, 2.00 / 429.8 | **48,560,452 B, 1.46 / 402.3** (hzb3) | brotli -11: 49,564,563 B, gates 0.67 / 376.1 | 2.0% smaller than brotli, clears both gates |
+| fast | Held-out (sizes only) | 41,706,633 B | 40,999,790 B | brotli -11: 41,220,541 B | 0.54% smaller in total, only because enwik8 is 2.2% smaller; bigger on the other 14 files |
+
+What the agents did (their own claims, from their branches; the integrators re-scored every claim before merging):
+- **FL** (fast: port max's filters) gave -4.3% alone (51,508,211 to 49,304,461 bytes), enough on its own to put fast under brotli -11's 49,564,563. The gains are on the x86 code and the two 16-bit images (mr -22%, x-ray -24%, ooffice -14%); decoding got about 0.3% slower.
+- **PR** (fast: a parser that prices the real context-selected codes) gave -1.54%, three times the planners' estimate, at 14% slower compression. Decoding measured 5.6% slower, although only the encoder changed: the parser now picks a different mix of tokens.
+- **DEC** (fast: faster decoder, same bytes) made decoding 15.6% faster (429.8 to 497.0 MB/s) by decoding sequences in chunks of 128 and prefetching match sources. Its profile showed the serial chain of table lookups is most of the time; the output write, the CRC and page faults are under 10%.
+- **F2R** (fast: context-modelled literals, parked in round 2) reached -0.98% but decoded at 345 to 371 MB/s, under the 376 gate. Its lite variant (at most 4 tables) gave -0.61% at 384.5 MB/s.
+- **M9** (max: literal context chosen per file from a menu) gave -0.82%, with decoding 4% slower (over its 3% budget, well above the gate).
+- **M8** (max: per-file tuning of the context bits and adaptation speeds) gave -0.53%, with compression 7% slower and decoding unchanged.
+- **M7** (max: deeper match search) gave only -0.10% (search depth 32 to 128), against the planners' 0.4%. Length-2 matches made files bigger, and a two-state parser would not fit the compress budget.
+- **M10** (max, the bold bet: split the stream, then mix literal predictors) found no decode speed in the split: batched and pipelined decoders were 3 to 15% slower, because the processor already overlaps the two dependency chains. Under its own rule it stopped before the mixer and advised against merging. It is the round's honest negative result.
+- **X2** fixed all 8 review findings, one commit each, with output unchanged.
+- **X3** stores incompressible chunks raw in both tracks: 1 MiB of random data now compresses to 1,048,602 bytes in max (was 1,064,320) and 1,048,595 in fast. Its first version cost Silesia 5,085 bytes, because a chunk stored raw does not train the model; only chunks that coding expands by more than 1.25% are now stored, and Silesia is unchanged.
+
+What the integrators merged:
+- **max** (Opus, all runs on hzb): M9 and M8 by hand (46,180,479 B), then M7's depth knob, swept: 128 gave 46,126,406, 192 gave 46,118,684, 256 gave 46,114,655, 512 gave 46,108,996 (kept, compression 2.79 MB/s) and 2048 gave 46,121,434. X3 was ported by hand onto the new header and all six max commits of X2 were kept, each at +0 bytes. M10 was not merged. The integrator noted that M8 and M9 overlap: M8 alone saved 246 KB, but only 48 KB on top of M9.
+- **fast** (Sonnet, all runs on hzb3): in the suggested order DEC, FL, F2R's lite variant (49,126,590 B), PR (48,560,452 B), then X3 and X2 at +0 bytes, with X2's filter fixes ported to fast's new filter code. F2R's full variant decoded at 367.6 MB/s on top of DEC and FL, under the 376.1 gate. The integrator also fixed a bug that FL brought in: the encoder wrote a 16-byte stream for empty input, which the decoder rejected as trailing data, so empty input did not round-trip (commit 9778ac8).
+- The first fast integration stopped at its first step: hzb3 measured main's decoding at 400.5 and 397.8 MB/s, 6.8 to 7.5% under the reference. Two minutes later the main agent measured 420.7 and 433.1 there. It added a retry rule (commit ac0d3a8) and relaunched (decision 43).
+
+The main agent's checks:
+- **Scope:** nothing outside `max/`, `fast/` and the climb journals changed during integration. The integrators' own commits are ports of approved jobs (X2 and X3 onto the merged code, M7's depth sweep, F2R's lite variant) plus the empty-input fix.
+- **Fuzzing:** 4,320 corrupted streams each for max, max on its portable C paths and fast, under AddressSanitizer and UndefinedBehaviorSanitizer. Every case ended in a clean accept (exit 0, after the CRC32C check: 77, 77 and 20 cases) or a clean reject (exit 1), with no crash, sanitizer report or hang. A planted heap overflow, the positive control, was caught each time. The first final run stopped at that control, because the check accepted only ASan's exit code and GCC's UBSan object-size check catches the overflow first; the agent fixed the check and re-ran the fuzz (`results/r3/fuzz.txt`, `bench/final/README.md`).
+- **Portability:** ARM and x86-64 builds write byte-identical streams for 9 inputs per track (including empty, 1-byte and random data) and decode each other's output (`results/r3/cross-arch.txt`).
+- **Incompressible data:** 1 MiB of random bytes now gives 1,048,596 B in fast (stored raw) and 1,056,833 B in max (+0.79%). M8's tuned adaptation brought max's expansion on random data under X3's 1.25% trigger, so max rarely stores chunks raw.
+
+**Final benchmark**, run once on `main` after the integration (decision 39; tables in the README, raw rows in `results/final/`). The blind set, 150 MB measured with all five codecs interleaved file by file:
+
+| Codec | Bytes | vs xz -9e | vs brotli -11 | Compress MB/s | Decompress MB/s |
+|---|---:|---:|---:|---:|---:|
+| hz max | 15,951,634 | +3.03% | -0.05% | 2.65 | 198.4 |
+| hz fast | 17,076,490 | +10.30% | +7.00% | 1.38 | 551.8 |
+| xz -9e | 15,482,124 | 0 | -2.99% | 2.36 | 172.5 |
+| brotli -11 | 15,959,881 | +3.09% | 0 | 0.73 | 656.9 |
+| paca -9 | 19,333,387 | +24.88% | +21.14% | 4.32 | 615.2 |
+
+- **max** beats xz on both speeds but is 3.0% bigger: 0.9% smaller on the Wikipedia slice, 1.7% bigger on the Linux source slice and 5.1% bigger on the MinGW package.
+- **fast** compresses 1.9 times faster than brotli but is 7.0% bigger and decompresses 16% slower.
+- **paca -9** failed its round trip on the MinGW package. Both steps exited 0, but 100 bytes of the output differ from the input, the first at byte 349,380, and a separate re-run reproduced it. paca's checksum covers the compressed stream, not the original data, so nothing reported the error. This is paca built from commit 7253b5b with clang and a local patch (decision 26).
+- **Canterbury**, scored as brotli's authors did (geometric mean of the per-file ratios): brotli 4.394, max 4.326, xz 4.216, fast 4.124, paca 3.830. max is the smallest in total bytes.
+- **Silesia**, with all five codecs interleaved file by file: max 46,108,996 B (4.8% smaller than xz) at 2.92 / 112.4, against xz's 2.36 / 97.5; fast 48,560,452 B (2.0% smaller than brotli) at 1.54 / 395.5, against brotli's 0.66 / 359.2; paca -9 48,882,035 B at 3.48 / 490.5.
+
+The tracks beat their targets on the data they climbed on, and on fresh data they keep the speed wins but not the size wins. The agent told me this as measured, and no code changed after it. Two errors in the agent's own scripts surfaced during the run (a deploy step that held its ssh session open, and the fuzz control above); both are described in `bench/final/README.md`.
+
 ## 4. Decision log
 
 | # | Decision | Made by | Why |
@@ -301,6 +384,14 @@ Offered but not chosen: header diet + bigger blocks and brotli-style tANS litera
 | 34 | The VMs' scheduled package downloads and upgrades, and their other maintenance timers, are off while the climb runs | Agent | An unattended upgrade could change the compiler or libc in the middle of a round, and a background job on a 4-core VM competes with a 4-job measurement. To be switched back on when the VMs are kept for anything else |
 | 35 | Before round 3, the agent had two reviewers check the three-VM scorer and the round prompts, and fixed or mitigated all 12 distinct findings in one round: commit the scorer before launch; a wall-clock wait cap that returns a "busy" result (not a measurement) instead of letting a call hit the agents' 10-minute command limit; a clear error when no VM is reachable; the lock kept out of the candidate's processes; the integrator's fixed VM named in every step, with a rule to stop rather than switch VMs; the exact form for ad-hoc VM commands, capped at 2 minutes; and an install script that reports any VM it could not update. Known limits: a long ad-hoc command can still delay a measurement (it is capped at 2 minutes, not prevented); a measurement whose caller is killed runs on and holds its VM until it ends; waiting calls poll the VMs every 20 to 39 s | Agent | The scorer is what every claim rests on. The fixes were tested on a busy VM, an unreachable host and a real run |
 | 36 | Before wrap-up, the agent checked who could have seen the held-out set. No climbing agent opened `bench/corpora-vm.sh`, which names the held-out files and their download URLs, or fetched a held-out file: they saw its name in directory listings only. Round-1 agents did read prompts.md, which then described the held-out set's make-up (enwik8, Canterbury, web files, a CSV, an ARM64 binary). Per-file held-out results (names, sizes and timings, not the data) sat in the VM account the agents use; no agent transcript mentions them, and they are now root-only | Agent | The held-out data stayed root-only throughout, but which files it holds was not secret, and it was used once to diagnose a regression. That is why the agent recommends a fresh test set for the final claim |
+| 37 | The final claim rests on a fresh, blind set: bytes 500,000,000 to 549,999,999 of enwik9 (Wikipedia; enwik8 is its first 100 MB), the same byte range of the uncompressed Linux 6.12 source tar, and the first 50,000,000 bytes of the uncompressed MinGW-w64 gcc 16.2.0 package from MSYS2, plus the 11 Canterbury files measured one by one. The agent fixed these rules in a script (`bench/fresh-vm.sh`) and recorded SHA-256 checksums of the sources and the slices before any codec ran on them. The files are root-only on the VMs and identical on all three | Me (a fresh set); agent (the sources and slices) | No agent or decision has touched these bytes. The brotli authors used Wikipedia and Mingw data. Canterbury per file is their 2015 method; it is not blind, because the held-out set holds the same files joined into one |
+| 38 | Round 3 kept all ten approved jobs but was time-boxed for the 20:00 submission. Each job had 40 minutes and had to stop by 17:05. All ten ran at once, as two workflow runs of five, because one workflow runs at most six agents. The two integrators then ran at the same time, max measuring only on hzb and fast only on hzb3, each with its own time limit and a rule to stop if its VM measured main's code more than 6% slow | Agent | As planned, the jobs would have run in two waves and the integrators one after the other: about 2.5 to 3 hours plus the checks, leaving no time for the blind benchmark and the write-up |
+| 39 | No code changes after the blind-set results are seen: they are reported as measured, once | Agent | Otherwise the set would stop being blind |
+| 40 | Round 3 is the last climbing round, although both tracks gained more than the 0.5% that decision 24 set as the bar for another round | Me ("try to start wrap up", then "Full round 3 first") | The submission deadline |
+| 41 | Round 3, max: the integrator merged M9, M8, M7 (match-finder depth 512, the best of 128 to 2048 that kept compression above 2.40 MB/s), X3 and all six max commits of X2, and left out M10 | Agent (round-3 max integrator) | 46,612,419 to 46,108,996 bytes (-1.08%); M10 was bigger and no faster |
+| 42 | Round 3, fast: the integrator merged DEC, FL, F2R's lite variant, PR, X3 and X2 (porting X2's filter fixes to fast's new filter code), left out F2R's full variant, and fixed a bug that FL brought in: empty input did not round-trip | Agent (round-3 fast integrator) | 51,508,211 to 48,560,452 bytes (-5.72%); full F2R decoded at 367.6 MB/s on top of DEC and FL, under the 376.1 gate. The bug fix is outside the approved jobs but repairs one of them |
+| 43 | Each track integrated in its own run, and an integrator scores main up to 4 times, 90 s apart, before it decides its VM is measuring slow | Agent | A track whose jobs were done need not wait for the other. The first fast integration stopped when hzb3 measured main 6.8 to 7.5% slow; two minutes later the agent measured it within 2% |
+| 44 | GitHub: a public repo, with main and all 29 climb/* branches, and no license | Me | See section 3 |
 
 ## 5. Agent-written briefs for sub-agents
 
@@ -314,7 +405,8 @@ The exact prompts the main agent gave its sub-agents, in full, are in [`prompts/
 | [workflows/round.js](prompts/workflows/round.js) + [round-01.args.json](prompts/workflows/round-01.args.json): the round workflow script that generates every round's briefs (proposers and integrators) from the approved jobs; its changes between rounds are in git history | Sonnet for all round-1 agents | See section 3b, "Round 1 results" |
 | [round-02.args.json](prompts/workflows/round-02.args.json): the round-2 jobs as I approved them, with the per-file tables the agents saw | Sonnet for all round-2 agents | See section 3b, "Round 2 results" |
 | [verify-r2.js](prompts/workflows/verify-r2.js) + [verify-r2.args.json](prompts/workflows/verify-r2.args.json): the round-2 review and the round-3 planners | Opus for the two decoder-safety reviewers and for the judge (never needed); Sonnet for the rest | 8 low-severity findings confirmed, 2 refuted, none high or medium; 4 planner menus (`results/r2/review.json`, `results/r2/round3-plans.json`) |
-| [round-03.args.json](prompts/workflows/round-03.args.json): the round-3 jobs as I approved them, with the agent's speed budgets and merge-order notes for the integrators | Opus for M10 and the max integrator; Sonnet for the rest | Not launched yet: held after my questions in section 3 |
+| [round-03.args.json](prompts/workflows/round-03.args.json): the round-3 jobs as I approved them, with the agent's speed budgets and merge-order notes for the integrators | Opus for M10 and the max integrator; Sonnet for the rest | Ran as two propose-only runs of five jobs ([A](prompts/workflows/round-03-propose-A.args.json), [B](prompts/workflows/round-03-propose-B.args.json)), then one integration run per track ([fast](prompts/workflows/round-03-integrate-fast.args.json), [max](prompts/workflows/round-03-integrate-max.args.json)); these add only the time limits, the VM pins and the jobs' results to the approved file. See section 3b, "Round 3 results" |
 | [brotli-datasets.js](prompts/workflows/brotli-datasets.js): which data sets brotli's own authors benchmarked on, each claim checked against its source and each data set's availability | Sonnet for all 33 agents (4 researchers, 28 verifiers, 1 synthesis) | `results/brotli-datasets.json`; the answer is in section 3 |
 | [paca-review.js](prompts/workflows/paca-review.js): read runablehq/paca subsystem by subsystem, 2 skeptics per concern, a judge on split votes or high-severity concerns, then a report and a VM test plan | Sonnet for 7 readers, 24 skeptics and the synthesis; Opus for 11 judges (a quarter of the agents, more than the one-in-five the agent aims for; the judge cap was set too high) | `results/paca/review.json`; summary in section 3 |
 | [review-multivm-scorer.js](prompts/workflows/review-multivm-scorer.js): before round 3, a review of the three-VM scorer, its install script and the round prompts by two reviewers with different lenses (concurrency and failure modes; trust boundary and agent instructions) | Sonnet for both | 12 distinct findings, all fixed or mitigated in one round (decision 35, with its known limits). The most serious: uncommitted scorer changes would have been invisible to the agents' worktrees |
+| [final-inside-compressors.md](prompts/agents/final-inside-compressors.md): read both tracks' code and draft the README's "Inside the compressors" section, each claim with a file and line | Sonnet | Draft checked by the main agent against the code before use |

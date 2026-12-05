@@ -1,5 +1,178 @@
 # hillzip
 
-An agent-hill-climbed lossless compressor, built for the Runable take-home (side quest: beat brotli and zstd by letting an agent climb).
+Two lossless compressors that AI agents wrote and then improved in a hill-climb that I steered round by round. It is my answer to Runable's "How I use AI" take-home, which began with this Slack message:
 
-Work in progress.
+> but interestingly I think you can just hill climb a much better compression algorithm using neon now
+
+- **max** aims to beat `xz -9e`: smaller output, faster compression and faster decompression.
+- **fast** aims to beat `brotli -11` on the same three counts.
+
+## Results
+
+The agents climbed on Silesia (12 files, 212 MB). The blind set is 150 MB that no agent or decision touched: 50 MB slices of Wikipedia (enwik9), the Linux 6.12 source tar and a MinGW-w64 gcc package. They were fixed and checksummed before any codec ran on them, and measured once, after the last round. Each cell compares the track with its target on the same machine:
+
+| | Silesia (climbed on, 212 MB) | Blind set (150 MB, measured once) |
+|---|---|---|
+| **max** vs xz -9e | **4.8% smaller**; compresses 23% faster; decompresses 15% faster | 3.0% bigger; compresses 12% faster; decompresses 15% faster |
+| **fast** vs brotli -11 | **2.0% smaller**; compresses 2.3 times as fast; decompresses 10% faster | 7.0% bigger; compresses 1.9 times as fast; decompresses 16% slower |
+
+**The climb overfit Silesia.** On Silesia both tracks beat their targets on all three counts. On the blind set both still compress faster than their targets, and max still decompresses faster than xz, but neither is smaller. max beats xz on the Wikipedia slice (0.9% smaller) and loses on the Linux source (1.7% bigger) and the MinGW package (5.1% bigger). fast is bigger than brotli on all three files (2.7% to 9.9%). These numbers were measured once and are reported as measured: no code changed after they were seen (decision 39 in [`prompts.md`](prompts.md)).
+
+The record of how this was built is half the deliverable. [`prompts.md`](prompts.md) holds every prompt I typed (verbatim, typos included), every question the agent asked me with my answer, the round plans I approved, and a decision log that says who decided what.
+
+### Blind set, per file
+
+Bytes, then compress / decompress speed in MB/s. One VM per file, all five codecs interleaved on it:
+
+| File | hz max | hz fast | xz -9e | brotli -11 | paca -9 |
+|---|---:|---:|---:|---:|---:|
+| Wikipedia, enwik9 bytes 500M to 550M | **4,966,253** (2.67 / 204) | 5,227,092 (1.17 / 565) | 5,012,216 (2.01 / 176) | 5,087,458 (0.69 / 705) | 5,031,880 (5.51 / 643) |
+| Linux 6.12 source tar, same range | 505,979 (2.45 / 704) | 669,655 (1.76 / 1075) | **497,548** (2.27 / 449) | 609,163 (0.87 / 1631) | 1,000,699 (10.70 / 1117) |
+| MinGW-w64 gcc 16.2.0 package, first 50 MB | 10,479,402 (2.88 / 114) | 11,179,743 (1.32 / 365) | **9,972,360** (3.02 / 105) | 10,263,260 (0.67 / 394) | 13,300,808 (2.38 / 412), **round trip failed** |
+| **Total** (150,000,000 B) | 15,951,634 (2.65 / 198) | 17,076,490 (1.38 / 552) | **15,482,124** (2.36 / 173) | 15,959,881 (0.73 / 657) | 19,333,387 |
+
+**paca -9 corrupted the MinGW slice without an error.** It compressed and decompressed it with exit code 0 both times, but the output differs from the input in 100 bytes, the first at byte 349,380. A separate re-run reproduced this (`bench/final/paca-mingw.sh`). paca's checksum covers the compressed stream, not the original data, so nothing reported the error. This is paca at commit 7253b5b, built with clang and a local patch so it builds on Linux (decision 26), so the published build may behave differently.
+
+### Silesia
+
+All 12 files, each on one VM with the five codecs interleaved on it (mozilla, dickens and x-ray on hzb; webster, osdb, mr and reymont on hzb2; the other five on hzb3). Speeds are totals over the files, so they mix the three VMs in the same way for every codec:
+
+| Codec | Bytes | vs xz -9e | vs brotli -11 | Compress MB/s | Decompress MB/s |
+|---|---:|---:|---:|---:|---:|
+| hz max | 46,108,996 | -4.84% | -6.97% | 2.92 | 112.4 |
+| hz fast | 48,560,452 | +0.22% | -2.03% | 1.54 | 395.5 |
+| xz -9e | 48,456,004 | +0.00% | -2.24% | 2.36 | 97.5 |
+| brotli -11 | 49,564,563 | +2.29% | +0.00% | 0.66 | 359.2 |
+| paca -9 | 48,882,035 | +0.88% | -1.38% | 3.48 | 490.5 |
+
+### Canterbury, scored the way brotli's authors scored it
+
+Brotli's 2015 comparison used the 11 Canterbury files and the geometric mean of the per-file compression ratios. Canterbury is not blind: the held-out set holds the same files concatenated.
+
+| Codec | Geometric mean ratio | Total bytes |
+|---|---:|---:|
+| brotli -11 | **4.394** | 490,662 |
+| hz max | 4.326 | **483,335** |
+| xz -9e | 4.216 | 493,080 |
+| hz fast | 4.124 | 500,526 |
+| paca -9 | 3.830 | 503,308 |
+
+max is the smallest in total, but brotli wins brotli's own score: it is the smallest on 8 of the 11 files (the four plain-text files and the HTML, C, Lisp and man-page files). max is the smallest on the spreadsheet and the fax image, xz on the SPARC binary.
+
+### Held-out set, sizes only
+
+15 files the climbing agents could never read: enwik8, Canterbury as one file, the three files of the large Canterbury corpus, a CSV, a JSON file, six JavaScript and CSS files, an HTML page and an ARM64 binary. It is not blind (its file list was readable, and it was used once to diagnose a regression), so it backs no claim on its own. Sizes of the final code, which round-trips every file:
+
+- **max**: 39,566,796 B, 0.97% smaller than xz -9e (39,952,992 B) and smaller on 14 of the 15 files. After round 2 it was 0.11% smaller, on 4 files.
+- **fast**: 40,999,790 B, 0.54% smaller than brotli -11 (41,220,541 B), but only because enwik8, most of the set's bytes, is 2.2% smaller. It is bigger on the other 14 files.
+
+## How I used AI
+
+I worked with one main agent, Claude Opus in Claude Code. It ran sub-agents for planning, coding, merging and review, mostly Sonnet, with Opus for the hardest jobs. My part was to set the goals and the limits, choose what ran, and question the results:
+
+- **The goal.** I would not fix a size target (*"i cant stick to a target"*) and asked for *"best of both world- good speed and low time and greater compression"*. That became two tracks, each gated on its competitor's own measured speeds, so no candidate can win on size by being slower (decisions 7 and 9 in `prompts.md`).
+- **Every round's plan.** Planner sub-agents proposed jobs from the per-file gaps against the competitor; I picked which ran (decisions 10, 13, 18 and 23). When an integrator added an idea nobody approved, I decided whether to keep it (decision 17).
+- **Questions that changed the work.** *"have we tested against the dataset used by brotli themselves"* led to a research workflow on brotli's own benchmark data, then to Canterbury measured file by file. *"test it against ours https://github.com/runablehq/paca"* led to a code review, head-to-heads and a sanitizer fuzz of Runable's own compressor.
+- **The final test.** When I asked to wrap up (*"try to start wrap up"*), I chose one more full round and then a fresh blind test set over reusing the held-out data. That set is what showed the overfit above.
+- **Limits.** The machines (a Google Cloud ARM VM, later *"only use 3 4 core vms, honor the 12 core limit"*) and the deadline (*"Submission is 8 pm today"*).
+
+The agent's part: it designed the harness (a trusted scorer the candidates cannot change, test data they cannot read), wrote the planner menus and the briefs, set the acceptance rule, and checked every round (scope, sanitizer fuzz, x86-64 portability, held-out data, review panels in which skeptic agents try to refute each finding). When it caught its own mistakes, such as a fuzz run that silently skipped a step, a lock that failed across users, or timings mixed from different runs, it logged them in `prompts.md` with the fix.
+
+## How it was built
+
+```mermaid
+flowchart LR
+  G["Per-file gaps<br/>against the competitor"] --> P["Planner agents<br/>propose jobs"]
+  P --> Q{"I choose<br/>the jobs"}
+  Q --> J["One agent per job:<br/>own branch, trusted scorer"]
+  J --> I["Integrator re-scores every claim<br/>and merges only what passes"]
+  I --> C["Main agent checks: scope, fuzz,<br/>x86-64, held-out, review panel"]
+  C --> G
+```
+
+The agent wrote a plain seed (LZ77 plus a binary range coder), then the climb ran in three rounds of 4 to 10 parallel jobs. Silesia bytes, then compress / decompress in MB/s, from the trusted scorer after each round:
+
+| | max | fast |
+|---|---|---|
+| Seed | 55,508,642 (3.36 / 101.4) | |
+| Round 1 | 48,280,261 (2.44 / 115.2) | 59,567,107 (3.66 / 561.7), a new seed |
+| Round 2 | 46,612,419 (3.49 / 112.8) | 51,508,211 (2.00 / 429.8) |
+| Round 3 | 46,108,996 (2.77 / 109.3) | 48,560,452 (1.46 / 402.3) |
+| Target | xz -9e: 48,456,004 (2.21 / 97.1) | brotli -11: 49,564,563 (0.65 / 365.1) |
+
+What each round kept (job names as in `prompts.md`):
+
+- **Round 1.** max: optimal parsing (M1), literals coded against the byte at the last match distance (M2), a faster decoder (M3). fast: a new zstd-style seed (F0).
+- **Round 2.** max: faster compression (M4), smarter probability adaptation (M5), filters for x86 code and 16-bit samples (M6), a CRC32C (X1). fast: optimal parsing (F1), tANS for lengths and offsets (F3), a CRC32C (X1).
+- **Round 3.** max: per-file literal contexts (M9), per-file model tuning (M8), a deeper match search (M7), stored chunks for incompressible data (X3), the review's fixes (X2). fast: a faster decoder (DEC), max's filters (FL), context-selected literal tables (F2R, lite variant), a parser priced with the real codes (PR), stored blocks (X3), the review's fixes (X2).
+
+Jobs that did not pay are kept too: `climb/*.jsonl` has every candidate with its claimed and verified numbers, including round 3's bold bet M10, which found no speed in splitting the stream and stopped by its own rule.
+
+## What keeps the numbers honest
+
+- **The scorer is not the candidate's.** `bench/score` ships only a track's `src/` and `Makefile` to a bench VM. A root-owned scorer there builds it, round-trips all 12 Silesia files byte for byte through the command line, and times them in CPU time, so a candidate cannot change how it is measured. A candidate counts only if it also clears the speed gates: the competitor's own speeds plus 3%.
+- **The test data is not the agents'.** The held-out and blind sets are readable only by root on the VMs, and agents were told never to look. Decision 36 in `prompts.md` records what agents could still learn about the held-out set, which is why the final claim rests on the blind set.
+- **Claims are re-measured.** Integrators re-score every job's claim on one fixed VM before merging, and the main agent re-scores `main` after every round.
+- **Agents never edit the record.** Sub-agents may not touch `bench/`, `results/`, `prompts.md` or `prompts/`; `bench/check-round.sh` checks this after every round, together with the list of everything each integrator added.
+
+## Inside the compressors
+
+### max
+
+- **Container.** Magic "HZ", version 4, u64 size, CRC32C, filter description, range-coded body.
+- **Filters.** Per 256 KiB block, kept only if a trial compression wins: x86 BCJ, byte planes plus delta (strides 1 to 8), 16-bit sample prediction (mono, stereo, image edge predictor).
+- **Match finder and parser.** Binary tree over 3- and 4-byte hashes, depth 512, nice length 273, 64 MiB window. Optimal parse, 4096-node windows.
+- **Symbols.** Flags coded under the last three symbol kinds. Four rep distances, a one-byte short rep, and literals after a match coded against the byte at rep0.
+- **Literal contexts.** Default: top 5 bits of the previous byte plus 2 position bits. The encoder tries 12 context settings on a sample, switching for a 0.5% gain.
+- **Entropy coder.** Binary range coder, 16-bit contexts (14-bit probability, 2-bit use count), shifts 2, 3, 4, 5 by use count. Per file, each of four model groups picks one of eight ladders.
+- **Stored mode.** A 64 KiB chunk is stored raw if coding expands it by 1.25% or more.
+
+### fast
+
+- **Container.** Magic "HF", version 2, u64 size, CRC32C, filter description (same filters), then blocks of up to 128 KiB.
+- **Match finder.** Binary tree over 3- and 4-byte hashes, depth 48, nice length 256, 64 MiB window, three rep offsets.
+- **Parser.** Per block, a price-based DP runs three passes, each priced with the previous pass's real code costs. The smallest wins.
+- **Sequences.** FSE (tANS) with four interleaved states (literal length, match length, offset, low 3 bits of far offsets) in one backward bitstream. Tables are context-selected, log 5 to 11, and reusable across blocks.
+- **Literals.** One Huffman table (codes up to 11 bits, 4 streams), or up to 4 context tables (up to 9 bits) picked by the previous byte, if 1.5% smaller.
+- **Decode loop.** 128 sequences at a time, with prefetched match sources and 16-byte wild copies.
+- **Stored mode.** A block is stored raw if coding saves under 32 bytes.
+
+max is smaller because it codes every bit with an adaptive context under an optimal parse, but its decoder runs a serial multiply, compare and update per bit. fast sends per-block Huffman and FSE tables, so one lookup yields a symbol, interleaved streams overlap work, and nothing adapts while decoding.
+
+## Build and run
+
+```sh
+cd max && make        # or: cd fast && make
+./build/hz c < input > input.hz
+./build/hz d < input.hz > input.out
+```
+
+Plain C (gnu11), libc and libm only, built with gcc or clang. On aarch64 it uses NEON and the CRC32 instructions. Elsewhere it uses portable C paths, and an x86-64 build writes byte-identical streams. The Makefiles build with `-march=native`, so build on the machine that runs it.
+
+## Reproduce the measurements
+
+The bench VMs were Google Cloud `c4a-standard-4` (Axion, Neoverse-V2) with Ubuntu 24.04 and gcc 13. On such a VM:
+
+1. `bench/build-baselines-vm.sh` builds the competitors from source (xz 5.8.5, brotli 1.2.1, zstd) into `/opt/base/bin`.
+2. `bench/corpora-vm.sh` fetches Silesia and the held-out set; `bench/fresh-vm.sh` builds the blind set. Both write SHA-256 manifests.
+3. `bench/install-vm.sh`, run from the checkout, installs the trusted scorer in `/opt/hzbench`.
+
+Then `bench/score max .` (or `fast`) from the checkout scores a tree, and `bench/compare-multi-vm.sh` runs the serial head-to-heads. `bench/final/` holds the scripts of the final run (head-to-heads, fuzz, portability) and `final-summary.py`, which makes the tables above.
+
+## Repository
+
+- `max/`, `fast/`: the two compressors.
+- `bench/`: the harness. `score` is the client agents call; `score-vm.sh` and `cputime.c` are the trusted scorer; `tracks.env` holds the gates; `baselines-vm.sh` and `compare-multi-vm.sh` measure competitors and run serial head-to-heads; `fuzz-vm.sh` and `port-vm.sh` fuzz the decoders and check x86-64; `corpora-vm.sh` and `fresh-vm.sh` build the data sets; `check-round.sh` is the scope check; `final/` is the final run.
+- `climb/`: one JSON line per candidate per round, with claimed and verified size and speeds and whether it was kept.
+- `prompts.md`, `prompts/`: my prompts, the agent's questions and my answers, the decision log, the agent-written briefs and the workflow scripts that generated them.
+- `results/`: raw measurements per round, the paca study, the research on brotli's own benchmark data, and the final run.
+
+## Limits
+
+- **Tuned on Silesia.** The blind set shows the gains do not all carry over; see Results.
+- **Speeds come from cloud VMs.** Two VMs of the same type differed by up to about 6%, and one VM drifted 5 to 7% between runs, so compare numbers within one table only. Every head-to-head here interleaves the codecs file by file on one VM.
+- **Whole-file compressors.** They read the whole input into memory: no streaming, inputs under 4 GiB, one thread.
+- **No stable format.** The stream formats changed every round.
+- **Robustness is tested, not proven.** The decoders are bounds-checked and survived thousands of corrupted streams under AddressSanitizer and UndefinedBehaviorSanitizer, but no long-running coverage-guided fuzzer was run.
+
+*This README was written by the main agent from the measurements in `results/`. The decisions it describes are mine and are logged in `prompts.md`.*
