@@ -31,7 +31,7 @@ Bytes, then compress / decompress speed in MB/s. One VM per file, all five codec
 | MinGW-w64 gcc 16.2.0 package, first 50 MB | 10,479,402 (2.88 / 114) | 11,179,743 (1.32 / 365) | **9,972,360** (3.02 / 105) | 10,263,260 (0.67 / 394) | 13,300,808 (2.38 / 412), **round trip failed** |
 | **Total** (150,000,000 B) | 15,951,634 (2.65 / 198) | 17,076,490 (1.38 / 552) | **15,482,124** (2.36 / 173) | 15,959,881 (0.73 / 657) | 19,333,387 |
 
-**paca -9 corrupted the MinGW slice without an error.** It compressed and decompressed it with exit code 0 both times, but the output differs from the input in 100 bytes, the first at byte 349,380. A separate re-run reproduced this (`bench/final/paca-mingw.sh`). paca's checksum covers the compressed stream, not the original data, so nothing reported the error. This is paca at commit 7253b5b, built with clang and a local patch so it builds on Linux (decision 26), so the published build may behave differently.
+**paca -9 corrupted the MinGW slice without an error.** It compressed and decompressed it with exit code 0 both times, but the output differs from the input in 100 bytes, the first at byte 349,380. A separate re-run reproduced this (`bench/final/paca-mingw.sh`). paca checks a CRC32C of the compressed stream; it also stores a CRC32C of the original data but never checks it (`codec/paca_codec.c:1180`, see `results/paca/NOTES.md`), so nothing reported the error. This is paca at commit 7253b5b, built with clang and a local patch so it builds on Linux (decision 26), so the published build may behave differently.
 
 ### Silesia
 

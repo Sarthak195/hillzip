@@ -358,7 +358,7 @@ The main agent's checks:
 
 - **max** beats xz on both speeds but is 3.0% bigger: 0.9% smaller on the Wikipedia slice, 1.7% bigger on the Linux source slice and 5.1% bigger on the MinGW package.
 - **fast** compresses 1.9 times faster than brotli but is 7.0% bigger and decompresses 16% slower.
-- **paca -9** failed its round trip on the MinGW package. Both steps exited 0, but 100 bytes of the output differ from the input, the first at byte 349,380, and a separate re-run reproduced it. paca's checksum covers the compressed stream, not the original data, so nothing reported the error. This is paca built from commit 7253b5b with clang and a local patch (decision 26).
+- **paca -9** failed its round trip on the MinGW package. Both steps exited 0, but 100 bytes of the output differ from the input, the first at byte 349,380, and a separate re-run reproduced it. paca checks a CRC32C of the compressed stream; it also stores a CRC32C of the original data but never checks it (`codec/paca_codec.c:1180`, see `results/paca/NOTES.md`), so nothing reported the error. This is paca built from commit 7253b5b with clang and a local patch (decision 26).
 - **Canterbury**, scored as brotli's authors did (geometric mean of the per-file ratios): brotli 4.394, max 4.326, xz 4.216, fast 4.124, paca 3.830. max is the smallest in total bytes.
 - **Silesia**, with all five codecs interleaved file by file: max 46,108,996 B (4.8% smaller than xz) at 2.92 / 112.4, against xz's 2.36 / 97.5; fast 48,560,452 B (2.0% smaller than brotli) at 1.54 / 395.5, against brotli's 0.66 / 359.2; paca -9 48,882,035 B at 3.48 / 490.5.
 
