@@ -6,6 +6,7 @@
 #include <unistd.h>
 #include "hf.h"
 #include "crc.h"
+#include "filter.h"
 
 /* Reads all of fd 0 into a malloc'ed buffer with HF_SLACK zeroed bytes after the data. */
 static int read_all(uint8_t **buf, size_t *len) {
@@ -45,14 +46,17 @@ static int do_compress(void) {
     uint8_t *in; size_t n;
     if (read_all(&in, &n) < 0) { fprintf(stderr, "hz: failed to read input\n"); return 1; }
     hf_params p = hf_params_default();
-    uint8_t *body; size_t bn;
+    uint8_t *body, *side; size_t bn, sn;
+    uint32_t crc = hz_crc32c(in, n); /* of the original data: filter_encode rewrites the buffer in place */
+    if (filter_encode(in, n, &side, &sn) < 0) { fprintf(stderr, "hz: out of memory\n"); return 1; }
     if (hf_compress(in, n, &p, &body, &bn) < 0) { fprintf(stderr, "hz: compression failed (input too large or out of memory)\n"); return 1; }
     uint8_t hdr[HF_HEADER_SIZE] = { HF_MAGIC0, HF_MAGIC1, HF_VERSION };
     for (int i = 0; i < 8; i++) hdr[3 + i] = (uint8_t)((uint64_t)n >> (8 * i));
-    uint32_t crc = hz_crc32c(in, n);
     for (int i = 0; i < 4; i++) hdr[11 + i] = (uint8_t)(crc >> (8 * i));
-    if (write_all(hdr, sizeof hdr) < 0 || write_all(body, bn) < 0) { fprintf(stderr, "hz: write error\n"); return 1; }
-    free(body); free(in);
+    buf_t sb = { 0, 0, 0 };
+    if (buf_varint(&sb, (uint32_t)sn) || buf_put(&sb, side, sn)) { fprintf(stderr, "hz: out of memory\n"); return 1; }
+    if (write_all(hdr, sizeof hdr) < 0 || write_all(sb.p, sb.n) < 0 || write_all(body, bn) < 0) { fprintf(stderr, "hz: write error\n"); return 1; }
+    free(body); free(in); free(side); free(sb.p);
     return 0;
 }
 
@@ -75,9 +79,15 @@ static int do_decompress(void) {
         free(in);
         return 0;
     }
+    const uint8_t *ip = in + HF_HEADER_SIZE, *iend = in + n;
+    uint32_t sn;
+    if (get_varint(&ip, iend, &sn) || sn > (size_t)(iend - ip)) { fprintf(stderr, "hz: corrupt filter description\n"); return 1; }
+    const uint8_t *side = ip;
+    ip += sn;
     uint8_t *out = (uint8_t *)malloc((size_t)size + HF_SLACK);
     if (!out) { fprintf(stderr, "hz: cannot allocate %llu bytes\n", (unsigned long long)size); return 1; }
-    if (hf_decompress(in + HF_HEADER_SIZE, body, out, (size_t)size) < 0) { fprintf(stderr, "hz: corrupt or truncated stream\n"); return 1; }
+    if (hf_decompress(ip, (size_t)(iend - ip), out, (size_t)size) < 0) { fprintf(stderr, "hz: corrupt or truncated stream\n"); return 1; }
+    if (filter_decode(out, (size_t)size, side, sn) < 0) { fprintf(stderr, "hz: corrupt filter description\n"); return 1; }
     if (hz_crc32c(out, (size_t)size) != want) { fprintf(stderr, "hz: checksum mismatch (data corrupt)\n"); return 1; }
     if (write_all(out, (size_t)size) < 0) { fprintf(stderr, "hz: write error\n"); return 1; }
     free(out); free(in);

@@ -11,13 +11,14 @@
 #define LIKELY(x) __builtin_expect(!!(x), 1)
 #define UNLIKELY(x) __builtin_expect(!!(x), 0)
 
-/* Stream: "HF", version byte, u64 LE original size, then blocks until the output is full.
+/* Stream: "HF", version byte, u64 LE original size, u32 CRC32C, varint side length + filter side description
+ *         (filter.c), then blocks until the output is full.
  * Block: header byte (bits 0-1 literals mode, bit 2 sequences mode), varint nlits, literals payload,
  *        varint nseq, sequences payload (absent when nseq == 0). Literals left after the last
  *        sequence are the block's tail. Repeat offsets persist across blocks. */
 #define HF_MAGIC0 'H'
 #define HF_MAGIC1 'F'
-#define HF_VERSION 1
+#define HF_VERSION 2
 #define HF_HEADER_SIZE 15
 
 #define HF_BLOCK_LOG 17
