@@ -24,7 +24,9 @@
 #define HF_VERSION 2
 #define HF_HEADER_SIZE 15
 
-#define HF_BLOCK_LOG 17
+#ifndef HF_BLOCK_LOG
+#define HF_BLOCK_LOG 18
+#endif
 #define HF_BLOCK (1u << HF_BLOCK_LOG) /* input bytes per block; also bounds every literal/match length */
 #define HF_MINMATCH 3                 /* shortest match the format can express */
 #define HF_NREP 3
@@ -34,8 +36,8 @@
 #define HF_LIT_MAXLEN 11
 #define HF_SEQ_MAXLEN 11
 #define HF_LIT_ALPHA 256
-#define HF_LL_ALPHA 30                /* value codes for literal length (<= 2^17) */
-#define HF_ML_ALPHA 30                /* ... match length - 3 */
+#define HF_LL_ALPHA (13 + HF_BLOCK_LOG) /* value codes for literal length (<= HF_BLOCK) */
+#define HF_ML_ALPHA (13 + HF_BLOCK_LOG) /* ... match length - 3 */
 #define HF_OF_ALPHA 39                /* ... offset value (<= 2^26 + 2) */
 
 #define HF_BLOCK_RAW 8 /* block header byte of a stored run: varint byte count, then that many raw bytes (no model state changes) */
