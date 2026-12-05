@@ -67,6 +67,7 @@ static int do_decompress(void) {
     if (size > (uint64_t)SIZE_MAX / 2) { fprintf(stderr, "hz: declared size too large\n"); return 1; }
     if (size == 0) {
         if (n != HZ_HEADER_SIZE + 4) { fprintf(stderr, "hz: trailing data after empty stream\n"); return 1; }
+        if (in[HZ_HEADER_SIZE] | in[HZ_HEADER_SIZE + 1] | in[HZ_HEADER_SIZE + 2] | in[HZ_HEADER_SIZE + 3]) { fprintf(stderr, "hz: corrupt empty stream\n"); return 1; }
         if (want != hz_crc32c(NULL, 0)) { fprintf(stderr, "hz: checksum mismatch\n"); return 1; }
         free(in);
         return fflush(stdout) != 0;
