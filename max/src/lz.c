@@ -297,8 +297,7 @@ typedef struct { uint8_t mode, lc, lp; } lit_cand;
 static const lit_cand lit_cands[] = {
     { LC_MODE_PLAIN, 5, 2 }, /* default, must be first */
     { LC_MODE_PLAIN, 3, 0 }, { LC_MODE_PLAIN, 4, 0 }, { LC_MODE_PLAIN, 4, 1 }, { LC_MODE_PLAIN, 6, 0 }, { LC_MODE_PLAIN, 8, 0 },
-    { LC_MODE_UTF8, 0, 0 }, { LC_MODE_SIGNED, 0, 0 }, { LC_MODE_SIGNED, 0, 2 }, { LC_MODE_HI2, 0, 0 }, { LC_MODE_MIX, 0, 0 },
-    { LC_MODE_MIX, 0, 1 },
+    { LC_MODE_UTF8, 0, 0 }, { LC_MODE_HI2, 0, 0 }, { LC_MODE_MIX, 0, 0 }, { LC_MODE_MIX, 0, 1 },
 };
 #define LIT_SAMPLE_CHUNK 65536
 #define LIT_SAMPLE_CHUNKS 12
@@ -663,22 +662,30 @@ HZ_AI void copy_match_wild(uint8_t *dst, uint32_t dist1, uint32_t len) {
 
 /* Decodes symbols from *ppos while input margin and output room allow.
  * Returns -1 on a malformed stream, 0 otherwise (caller finishes with the checked loop). */
-static int dec_fast(lz_ctx *c, rc_dec *dp, uint8_t *out, size_t *ppos, size_t out_n) {
+HZ_AI int dec_fast_impl(lz_ctx *c, rc_dec *dp, uint8_t *out, size_t *ppos, size_t out_n, const int plain) {
     lz_model *m = c->m;
     rc_dec d = *dp;
     unsigned st = c->st;
     uint32_t rep0 = c->rep[0], rep1 = c->rep[1], rep2 = c->rep[2], rep3 = c->rep[3];
     const litctx *lt = &c->lt;
     const unsigned pmask = c->pmask;
+    /* literal context as a row offset into m->lit: byte -1 and -2 are kept in registers and the tables hold offsets */
+    uint32_t la[256];
+    for (unsigned i = 0; i < 256; i++) la[i] = lt->a[i] * LZ_LIT_SIZE;
+    const unsigned bsh = lt->bsh, bmask = lt->bmask;
+    const unsigned lmask = lt->lmask, lstep = LZ_LIT_SIZE << lt->lshift, lcshift = 8 - lt->lshift;
     size_t pos = *ppos;
     int rc = 0;
+    unsigned p1 = pos ? out[pos - 1] : 0, p2 = pos > 1 ? out[pos - 2] : 0;
     while (pos < out_n && (size_t)(d.end - d.p) >= HZ_FAST_MARGIN) {
         unsigned pctx = (unsigned)pos & pmask;
         if (!rcf_flag(&d, &m->is_match[st][pctx])) {
-            prob_t *lp = m->lit[litctx_get(lt, pos, pos ? out[pos - 1] : 0, pos > 1 ? out[pos - 2] : 0)];
-            if (st % 3 != K_LIT) out[pos] = (uint8_t)rcf_matched_lit(&d, lp, out[pos - rep0 - 1]);
-            else out[pos] = (uint8_t)rcf_tree_bl(&d, lp, 8);
-            pos++;
+            prob_t *lp = m->lit[0] + ((unsigned)pos & lmask) * lstep + (plain ? (p1 >> lcshift) * LZ_LIT_SIZE : la[p1] + ((p2 >> bsh) & bmask) * LZ_LIT_SIZE);
+            unsigned sym;
+            if (st % 3 != K_LIT) sym = rcf_matched_lit(&d, lp, out[pos - rep0 - 1]);
+            else sym = rcf_tree_bl(&d, lp, 8);
+            out[pos++] = (uint8_t)sym;
+            p2 = p1; p1 = sym & 0xFF;
             st = st_next[st][K_LIT];
             continue;
         }
@@ -688,8 +695,8 @@ static int dec_fast(lz_ctx *c, rc_dec *dp, uint8_t *out, size_t *ppos, size_t ou
                 dist = rep0;
                 if (!rcf_flag(&d, &m->rep0_long[st][pctx])) { /* short rep: one byte */
                     if (dist >= pos) { rc = -1; break; }
-                    out[pos] = out[pos - dist - 1];
-                    pos++;
+                    p2 = p1; p1 = out[pos - dist - 1];
+                    out[pos++] = (uint8_t)p1;
                     st = st_next[st][K_REP];
                     continue;
                 }
@@ -713,10 +720,16 @@ static int dec_fast(lz_ctx *c, rc_dec *dp, uint8_t *out, size_t *ppos, size_t ou
         if (out_n - pos - len >= 16) copy_match_wild(dst, dist + 1, len);
         else { const uint8_t *s = dst - dist - 1; for (uint32_t i = 0; i < len; i++) dst[i] = s[i]; }
         pos += len;
+        p1 = out[pos - 1]; p2 = pos > 1 ? out[pos - 2] : 0;
     }
     c->st = st; c->rep[0] = rep0; c->rep[1] = rep1; c->rep[2] = rep2; c->rep[3] = rep3;
     *dp = d; *ppos = pos;
     return rc;
+}
+
+static int dec_fast(lz_ctx *c, rc_dec *dp, uint8_t *out, size_t *ppos, size_t out_n) {
+    if (c->lt.mode == LC_MODE_PLAIN) return dec_fast_impl(c, dp, out, ppos, out_n, 1);
+    return dec_fast_impl(c, dp, out, ppos, out_n, 0);
 }
 
 int lz_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n, const hz_params *p) {
