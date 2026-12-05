@@ -179,6 +179,13 @@ static unsigned find_width(const uint8_t *p, size_t n, uint16_t *wbuf /* FLT_SAM
     return bm < 1.5 * m1 ? bw : 0;
 }
 
+/* does the row width w still look right for this block? (the criterion find_width applies to its winner) */
+static int width_still_pays(const uint8_t *p, size_t n, unsigned w, uint16_t *wbuf) {
+    size_t cnt = width_sample(p, n, wbuf);
+    if (cnt < 4 * 64 || w >= cnt) return 1;
+    return lag_mean(wbuf, cnt, w) <= 1.5 * lag_mean(wbuf, cnt, 1);
+}
+
 /* ---- statistics ---- */
 /* order-1 conditional entropy of the raw bytes, bits per byte */
 static double h1_raw(const uint8_t *p, size_t n, uint16_t *cnt /* 65536 */) {
@@ -299,7 +306,9 @@ int filter_encode(uint8_t *buf, size_t n, uint8_t **side, size_t *side_n) {
         if (bk < 0 || best >= 0.93 * h1) { hk = -1; continue; }
         /* the statistics only nominate a stride; a quick LZ pass over the whole block decides.
          * The verdict carries over to the following blocks that nominate the same stride. */
-        if (!(hk == bk && hage < 16)) {
+        /* a reused image width is checked against this block's sample: when it stops fitting (a second image of another
+         * width), the verdict is dropped and the block is searched afresh */
+        if (!(hk == bk && hage < 16 && !(hmode == FM_S16_2D && !width_still_pays(p, L, harg, wbuf)))) {
             unsigned cm[4], ca[4], nc = 0;
             if (FLT_STRIDE[bk] == 2 || FLT_STRIDE[bk] == 4) {
                 /* 16-bit samples: mono, interleaved stereo, and (mono) images with a detected row width */
