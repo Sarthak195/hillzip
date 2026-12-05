@@ -7,14 +7,14 @@
 
 /* A context is a 16-bit state: a 14-bit probability of a zero bit in the high bits and a
  * saturating 2-bit use count in the low bits. The adaptation shift comes from the count
- * (rc_shtab), so a context seen for the first time learns fast and then settles to a long
- * window of 64. The state itself, count bits included, is the coding probability in
- * 1/65536 units (the count adds at most 3/65536).
+ * (rc_shtab: 2, 3, 4, then 5), so a context seen for the first time learns fast and then
+ * settles to a window of 32. The state itself, count bits included, is the coding
+ * probability in 1/65536 units (the count adds at most 3/65536).
  *
- * The probability moves toward RC_T0 or RC_T1 and never leaves [RC_T1, RC_T0 - 63] (a step
- * down rounds away from p, a step up rounds toward it). Both symbols therefore keep at least
- * 256/65536 of the range, so one byte shift always renormalises and the 32-bit range keeps
- * 8 bits of the bound's multiplier. */
+ * The probability moves toward RC_T0 or RC_T1 and stays in [RC_T1, RC_T0 - 31]
+ * = [160, 16255] (a step down rounds away from p and lands on RC_T1, a step up rounds toward
+ * p and stalls 31 short of RC_T0 at the final shift). Both symbols keep well over 256/65536 of the range, so one byte
+ * shift always renormalises. */
 typedef uint16_t prob_t;
 #define RC_PROB_BITS 16
 #define RC_PROB_ONE (1u << RC_PROB_BITS)
@@ -22,11 +22,17 @@ typedef uint16_t prob_t;
 #define RC_CB 2 /* count bits */
 #define RC_CMAX ((1u << RC_CB) - 1)
 #define RC_PROB_INIT ((1u << (16 - RC_CB - 1)) << RC_CB)
-#define RC_T0 16382u /* target after a zero bit: top p is 16319, so e <= 65279 */
-#define RC_T1 64u    /* target after a one bit: bottom p is 64, so e >= 256 */
+#ifndef RC_F
+#define RC_F 160u /* lowest probability, in 1/16384 */
+#endif
+#ifndef RC_STALL
+#define RC_STALL 62u
+#endif
+#define RC_T0 (16384u - RC_F + RC_STALL) /* target after a zero bit */
+#define RC_T1 RC_F                       /* target after a one bit */
 
 #ifndef RC_SHTAB_INIT
-#define RC_SHTAB_INIT 1, 2, 4, 6
+#define RC_SHTAB_INIT 2, 3, 4, 5
 #endif
 static const uint8_t rc_shtab[1 << RC_CB] = { RC_SHTAB_INIT };
 
