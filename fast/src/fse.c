@@ -10,7 +10,7 @@ static void spread(const uint16_t *norm, int alpha, int tlog, uint8_t *tsym) {
         for (int i = 0; i < norm[s]; i++) { tsym[pos] = (uint8_t)s; pos = (pos + step) & mask; }
 }
 
-void fse_build_dt(const uint16_t *norm, int alpha, int tlog, int isof, fd_t *dt) {
+void fse_build_dt(const uint16_t *norm, int alpha, int tlog, int map, fd_t *dt) {
     uint8_t tsym[1 << FSE_MAXLOG];
     uint16_t next[FSE_MAXALPHA];
     uint32_t L = 1u << tlog;
@@ -19,7 +19,8 @@ void fse_build_dt(const uint16_t *norm, int alpha, int tlog, int isof, fd_t *dt)
     for (uint32_t u = 0; u < L; u++) {
         uint32_t s = tsym[u], n = next[s]++;
         int nb = tlog - highbit(n);
-        if (isof) { dt[u].vbase = of_base(s); dt[u].xbits = (uint8_t)of_xbits(s); }
+        if (map == 2) { dt[u].vbase = s; dt[u].xbits = 0; }
+        else if (map == 1) { dt[u].vbase = of_base(s); dt[u].xbits = (uint8_t)of_xbits(s); }
         else { dt[u].vbase = vcode_base(s); dt[u].xbits = (uint8_t)vcode_xbits(s); }
         dt[u].nb = (uint8_t)nb; dt[u].nstate = (uint16_t)((n << nb) - L);
     }

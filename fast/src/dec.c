@@ -108,28 +108,28 @@ static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *e
         *pp = p;
         return 0;
     }
-    static const int alpha[3] = { HF_LL_ALPHA, HF_ML_ALPHA, OF_ALPHA };
+    static const int alpha[NS] = { HF_LL_ALPHA, HF_ML_ALPHA, OF_ALPHA, LO_ALPHA };
     br_t hb;
     br_init(&hb, p, (size_t)(end - p));
     unsigned kind[NTAB];
-    int slog[3];
+    int slog[NS];
     for (int t = 0; t < NTAB; t++) kind[t] = hb_get(&hb, 2);
-    for (int k = 0; k < 3; k++) {
+    for (int k = 0; k < NS; k++) {
         slog[k] = (int)hb_get(&hb, 4);
         if (slog[k] > FSE_MAXLOG || (slog[k] && slog[k] < FSE_MINLOG)) return -1;
     }
     for (int t = 0; t < NTAB; t++) {
-        int k = t < 2 ? t : 2;
+        int k = fse_stream(t);
         uint16_t norm[FSE_MAXALPHA];
         if (kind[t] == 0) {
             if (!slog[k] || read_norm(&hb, norm, alpha[k], slog[k])) return -1;
-            fse_build_dt(norm, alpha[k], slog[k], k == 2, tabs->dt[t]);
+            fse_build_dt(norm, alpha[k], slog[k], k == 3 ? 2 : k == 2, tabs->dt[t]);
             tabs->tlog[t] = slog[k]; tabs->valid[t] = 1;
         } else if (kind[t] == 2) {
             unsigned sym = hb_get(&hb, 7);
             if ((int)sym >= alpha[k]) return -1;
             memset(norm, 0, sizeof norm); norm[sym] = (uint16_t)(1u << slog[k]);
-            fse_build_dt(norm, alpha[k], slog[k], k == 2, tabs->dt[t]);
+            fse_build_dt(norm, alpha[k], slog[k], k == 3 ? 2 : k == 2, tabs->dt[t]);
             tabs->tlog[t] = slog[k]; tabs->valid[t] = 1;
         } else if (kind[t] == 1 && (!tabs->valid[t] || tabs->tlog[t] != slog[k])) return -1;
     }
@@ -141,32 +141,14 @@ static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *e
     rb_t r;
     r.base = p; r.ptr = ssize;
     r.consumed = 8 * (int64_t)ssize - (8 * ((int64_t)ssize - 1) + (31 - __builtin_clz(p[ssize - 1])));
-    const fd_t *dl = tabs->dt[0], *dm = tabs->dt[1], *dof = tabs->dt[2];
+    const fd_t *dl = tabs->dt[0], *dm = tabs->dt[1], *dof = tabs->dt[2], *dlo = tabs->dt[2 + NOC];
     rb_refill(&r);
-    uint32_t sl = rb_get(&r, (unsigned)slog[0]), sm = rb_get(&r, (unsigned)slog[1]), so = rb_get(&r, (unsigned)slog[2]);
-    uint32_t i = 0, pob = 0;
-    for (; i + 1 < nseq; i++) {
-        rb_refill(&r);
-        fd_t el = dl[sl], em = dm[sm], eo = dof[((size_t)of_ctx(el.vbase, em.vbase, pob) << FSE_MAXLOG) + so];
-        uint32_t ofv = eo.vbase + rb_get(&r, eo.xbits);
-        uint32_t ml = em.vbase + rb_get(&r, em.xbits);
-        rb_refill(&r);
-        uint32_t ll = el.vbase + rb_get(&r, el.xbits);
-        sl = el.nstate + rb_get(&r, el.nb);
-        sm = em.nstate + rb_get(&r, em.nb);
-        so = eo.nstate + rb_get(&r, eo.nb);
-        pob = eo.vbase;
-        if (exec_seq(s, ll, ml, ofv)) return -1;
-    }
-    {
-        rb_refill(&r);
-        fd_t el = dl[sl], em = dm[sm], eo = dof[((size_t)of_ctx(el.vbase, em.vbase, pob) << FSE_MAXLOG) + so];
-        uint32_t ofv = eo.vbase + rb_get(&r, eo.xbits);
-        uint32_t ml = em.vbase + rb_get(&r, em.xbits);
-        rb_refill(&r);
-        uint32_t ll = el.vbase + rb_get(&r, el.xbits);
-        if (exec_seq(s, ll, ml, ofv)) return -1;
-    }
+    uint32_t sl = rb_get(&r, (unsigned)slog[0]), sm = rb_get(&r, (unsigned)slog[1]), so = rb_get(&r, (unsigned)slog[2]), sx = rb_get(&r, (unsigned)slog[3]);
+    uint32_t pob = 0;
+#define SEQ(LAST) do {         rb_refill(&r);         fd_t el = dl[sl], em = dm[sm], eo = dof[((size_t)of_ctx(el.vbase, em.vbase, pob) << FSE_MAXLOG) + so];         uint32_t ofv = eo.vbase + rb_get(&r, eo.xbits);         uint32_t ml = em.vbase + rb_get(&r, em.xbits);         if (eo.vbase >= 16) {             fd_t ex = dlo[sx];             ofv = of_join(ofv, ex.vbase);             sx = ex.nstate + rb_get(&r, ex.nb);         }         rb_refill(&r);         uint32_t ll = el.vbase + rb_get(&r, el.xbits);         if (!(LAST)) {             sl = el.nstate + rb_get(&r, el.nb);             sm = em.nstate + rb_get(&r, em.nb);             so = eo.nstate + rb_get(&r, eo.nb);             pob = eo.vbase;         }         if (exec_seq(s, ll, ml, ofv)) return -1;     } while (0)
+    for (uint32_t i = 0; i + 1 < nseq; i++) SEQ(0);
+    SEQ(1);
+#undef SEQ
     if (8 * r.ptr != r.consumed) return -1;
     *pp = p + ssize;
     return 0;

@@ -26,8 +26,8 @@ typedef struct { int valid, tlog; uint16_t norm[FSE_MAXALPHA]; } tab_t;
 static tab_t g_prev[NTAB];
 void seqs_reset(void) { memset(g_prev, 0, sizeof g_prev); }
 
-static const int g_alpha[3] = { HF_LL_ALPHA, HF_ML_ALPHA, OF_ALPHA };
-static inline int tab_stream(int t) { return t < 2 ? t : 2; }
+static const int g_alpha[NS] = { HF_LL_ALPHA, HF_ML_ALPHA, OF_ALPHA, LO_ALPHA };
+#define tab_stream fse_stream
 
 /* Truncated binary code of v in [0, range). */
 static int put_tb(fw_t *w, uint32_t v, uint32_t range) {
@@ -142,15 +142,16 @@ int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode) {
     uint32_t ntot[NTAB] = { 0 };
     uint32_t po = 0;
     for (uint32_t i = 0; i < n; i++) {
-        uint32_t mc = vcode(s[i].ml), oc = 2u + of_ctx(vcode_base(vcode(s[i].ll)), vcode_base(mc), po);
-        po = of_base(of_code(s[i].ofv));
-        freq[0][vcode(s[i].ll)]++; freq[1][mc]++; freq[oc][of_code(s[i].ofv)]++;
+        uint32_t mc = vcode(s[i].ml), lb = vcode_base(vcode(s[i].ll)), mb = vcode_base(mc), oc = 2u + of_ctx(lb, mb, po), low, hi = of_hi(s[i].ofv, &low);
+        po = of_base(of_code(hi));
+        freq[0][vcode(s[i].ll)]++; freq[1][mc]++; freq[oc][of_code(hi)]++;
         ntot[0]++; ntot[1]++; ntot[oc]++;
+        if (hi >= 16) { uint32_t lt = 2u + NOC + lo_ctx(lb, mb); freq[lt][low]++; ntot[lt]++; }
     }
     tab_t cur[NTAB];
-    int kind[NTAB], slog[3];
-    for (int k = 0; k < 3; k++) {
-        int t0 = k < 2 ? k : 2, t1 = k < 2 ? k + 1 : NTAB;
+    int kind[NTAB], slog[NS];
+    for (int k = 0; k < NS; k++) {
+        int t0 = fse_first(k), t1 = fse_end(k);
         uint32_t tot = 0;
         for (int t = t0; t < t1; t++) tot += ntot[t];
         int c0 = 0;
@@ -178,7 +179,7 @@ int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode) {
     int rc = ct ? 0 : -1;
     fw_t hw = { 0, 0, &hdr, 0 };
     for (int t = 0; t < NTAB && !rc; t++) rc = fw_put(&hw, (uint32_t)kind[t], 2);
-    for (int k = 0; k < 3 && !rc; k++) rc = fw_put(&hw, (uint32_t)slog[k], 4);
+    for (int k = 0; k < NS && !rc; k++) rc = fw_put(&hw, (uint32_t)slog[k], 4);
     for (int t = 0; t < NTAB && !rc; t++) {
         int k = tab_stream(t);
         if (kind[t] == TK_NEW) rc = write_norm(&hw, cur[t].norm, g_alpha[k], slog[k]);
@@ -187,11 +188,13 @@ int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode) {
     }
     if (!rc) rc = fw_flush(&hw);
     fw_t w = { 0, 0, &str, 0 };
-    uint32_t x[3] = { 0, 0, 0 };
+    uint32_t x[NS] = { 0, 0, 0, 1u << slog[3] };
     for (uint32_t i = n; i-- > 0 && !rc;) {
-        uint32_t cl = vcode(s[i].ll), cm = vcode(s[i].ml), co = of_code(s[i].ofv);
+        uint32_t low, hi = of_hi(s[i].ofv, &low), prevhi = 0, plow;
+        if (i) prevhi = of_hi(s[i - 1].ofv, &plow);
+        uint32_t cl = vcode(s[i].ll), cm = vcode(s[i].ml), co = of_code(hi), lb = vcode_base(cl), mb = vcode_base(cm);
         const uint32_t c[3] = { cl, cm, co };
-        const int tix[3] = { 0, 1, 2 + (int)of_ctx(vcode_base(cl), vcode_base(cm), i ? of_base(of_code(s[i - 1].ofv)) : 0) };
+        const int tix[3] = { 0, 1, 2 + (int)of_ctx(lb, mb, i ? of_base(of_code(prevhi)) : 0) };
         for (int k = 2; k >= 0 && !rc; k--) {
             if (!slog[k]) continue;
             const fct_t *tc = &ct[tix[k]];
@@ -206,10 +209,15 @@ int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode) {
             }
         }
         if (!rc) rc = fw_put(&w, s[i].ll - vcode_base(cl), (int)vcode_xbits(cl));
+        if (!rc && hi >= 16 && slog[3]) {
+            uint32_t nb, ns = enc_state(&ct[2 + NOC + lo_ctx(lb, mb)], x[3], low, &nb);
+            rc = fw_put(&w, x[3] & ((1u << nb) - 1), (int)nb);
+            x[3] = ns;
+        }
         if (!rc) rc = fw_put(&w, s[i].ml - vcode_base(cm), (int)vcode_xbits(cm));
-        if (!rc) rc = fw_put(&w, s[i].ofv - of_base(co), (int)of_xbits(co));
+        if (!rc) rc = fw_put(&w, hi - of_base(co), (int)of_xbits(co));
     }
-    for (int k = 2; k >= 0 && !rc; k--) if (slog[k]) rc = fw_put(&w, x[k] - (1u << slog[k]), slog[k]);
+    for (int k = NS - 1; k >= 0 && !rc; k--) if (slog[k]) rc = fw_put(&w, x[k] - (1u << slog[k]), slog[k]);
     if (!rc) rc = fw_put(&w, 1, 1);
     if (!rc) rc = fw_flush(&w);
     if (rc) { free(hdr.p); free(str.p); free(ct); return -1; }
