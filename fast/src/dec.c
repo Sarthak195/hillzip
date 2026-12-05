@@ -41,6 +41,16 @@ static inline __attribute__((always_inline)) int exec_d(dec_t *s, uint32_t ll, u
     return 0;
 }
 
+/* Same result as rep_apply (hf.h) but written as selects, so the unpredictable ofv class costs no mispredict. */
+static inline __attribute__((always_inline)) uint32_t rep_sel(uint32_t rep[HF_NREP], uint32_t ofv) {
+    uint32_t r0 = rep[0], r1 = rep[1], r2 = rep[2];
+    uint32_t d = ofv == 0 ? r0 : ofv == 1 ? r1 : ofv == 2 ? r2 : ofv - 2;
+    rep[0] = d;
+    rep[1] = ofv == 0 ? r1 : r0;
+    rep[2] = ofv <= 1 ? r2 : r1;
+    return d;
+}
+
 static inline __attribute__((always_inline)) int exec_seq(dec_t *s, uint32_t ll, uint32_t ml, uint32_t ofv) {
     return exec_d(s, ll, ml, rep_apply(s->rep, ofv));
 }
@@ -152,6 +162,8 @@ static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *e
      * match source (stage 2), then they are executed (stage 3). This keeps the serial FSE chain free of the copy loops'
      * mispredicted branches and gives the prefetches a chunk's worth of lead time. */
     enum { CH = 128 };
+    uintptr_t ppos = (uintptr_t)s->op; /* predicted output position, only used to aim prefetches */
+    uint32_t rep[HF_NREP] = { s->rep[0], s->rep[1], s->rep[2] };
     struct { uint32_t ll, ml, d; } q[CH];
 #define SEQ(LAST, J) do { \
         rb_refill(&r); \
@@ -172,26 +184,23 @@ static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *e
         if (r.consumed + el.xbits + em.xbits + eo.xbits > 64) rb_refill(&r); \
         q[J].ll = el.vbase + rb_get(&r, el.xbits); \
         q[J].ml = em.vbase + rb_get(&r, em.xbits); \
-        q[J].d = of_join(eo.vbase + rb_get(&r, eo.xbits), low); \
+        uint32_t d_ = rep_sel(rep, of_join(eo.vbase + rb_get(&r, eo.xbits), low)); \
+        q[J].d = d_; \
+        ppos += q[J].ll; \
+        __builtin_prefetch((const void *)(ppos - d_)); \
+        ppos += (size_t)q[J].ml + HF_MINMATCH; \
     } while (0)
-    uintptr_t ppos = (uintptr_t)s->op; /* predicted output position, only used to aim prefetches */
     for (uint32_t done = 0; done < nseq;) {
         uint32_t n = nseq - done < CH ? nseq - done : CH, m = n;
         int last = done + n == nseq;
         if (last) m--;
         for (uint32_t j = 0; j < m; j++) SEQ(0, j);
         if (last) SEQ(1, m);
-        for (uint32_t j = 0; j < n; j++) {
-            uint32_t d = rep_apply(s->rep, q[j].d);
-            q[j].d = d;
-            ppos += q[j].ll;
-            __builtin_prefetch((const void *)(ppos - d));
-            ppos += (size_t)q[j].ml + HF_MINMATCH;
-        }
         for (uint32_t j = 0; j < n; j++) if (exec_d(s, q[j].ll, q[j].ml, q[j].d)) return -1;
         done += n;
     }
 #undef SEQ
+    memcpy(s->rep, rep, sizeof rep); /* repeat offsets carry over to the next block */
     if (8 * r.ptr != r.consumed) return -1;
     *pp = p + ssize;
     return 0;
