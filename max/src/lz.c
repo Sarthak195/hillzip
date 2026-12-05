@@ -237,6 +237,11 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
     price_init();
     lz_ctx c;
     if (ctx_init(&c, p) < 0) return -1;
+    /* parse from a huge-page copy of the input: the match finder reads it at random */
+    uint8_t *copy = (uint8_t *)mf_big_alloc(n);
+    if (!copy) { free(c.m); return -1; }
+    memcpy(copy, in, n);
+    in = copy;
     mf *mf = mf_new(in, n, p);
     prices *pr = (prices *)malloc(sizeof *pr);
     opt_t *opt = (opt_t *)malloc(OPT_CAP * sizeof *opt);
@@ -372,13 +377,13 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
     }
     rc_enc_flush(&e);
     mf_free(mf); free(pr); free(opt); free(ost); free(orep); free(stk_len); free(stk_back); free(mm);
-    free(c.m);
+    free(c.m); free(copy);
     if (e.err) { free(e.buf); return -1; }
     *out = e.buf; *out_n = e.len;
     return 0;
 fail:
     mf_free(mf); free(pr); free(opt); free(ost); free(orep); free(stk_len); free(stk_back); free(mm);
-    free(c.m); free(e.buf);
+    free(c.m); free(copy); free(e.buf);
     return -1;
 }
 

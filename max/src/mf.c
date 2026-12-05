@@ -1,5 +1,8 @@
 /* mf.c: binary-tree match finder (hash2 + hash3 + hash4 heads, cyclic child arrays over a power-of-two window). */
 #include <stdlib.h>
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 #include "mf.h"
 
 #define NIL 0xFFFFFFFFu
@@ -18,6 +21,19 @@ struct mf {
     uint32_t nice;
 };
 
+/* Big tables are walked at random: ask for huge pages to cut TLB misses (a hint, ignored where unsupported). */
+void *mf_big_alloc(size_t bytes) {
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+    const size_t al = (size_t)2 << 20;
+    size_t sz = (bytes + al - 1) & ~(al - 1);
+    void *q = aligned_alloc(al, sz);
+    if (q) madvise(q, sz, MADV_HUGEPAGE);
+    return q;
+#else
+    return malloc(bytes);
+#endif
+}
+
 mf *mf_new(const uint8_t *buf, size_t n, const hz_params *p) {
     mf *m = (mf *)calloc(1, sizeof *m);
     if (!m) return NULL;
@@ -30,8 +46,8 @@ mf *mf_new(const uint8_t *buf, size_t n, const hz_params *p) {
     m->hash_bits = hb;
     m->h2 = (uint32_t *)malloc(sizeof(uint32_t) << H2_BITS);
     m->h3 = (uint32_t *)malloc(sizeof(uint32_t) << H3_BITS);
-    m->h4 = (uint32_t *)malloc(sizeof(uint32_t) << hb);
-    m->son = (uint32_t *)malloc(2 * w * sizeof(uint32_t));
+    m->h4 = (uint32_t *)mf_big_alloc(sizeof(uint32_t) << hb);
+    m->son = (uint32_t *)mf_big_alloc(2 * w * sizeof(uint32_t));
     if (!m->h2 || !m->h3 || !m->h4 || !m->son) { mf_free(m); return NULL; }
     memset(m->h2, 0xFF, sizeof(uint32_t) << H2_BITS);
     memset(m->h3, 0xFF, sizeof(uint32_t) << H3_BITS);

@@ -18,6 +18,9 @@ typedef struct { uint32_t len, dist; } mf_match; /* dist: 1 = previous byte */
 
 typedef struct mf mf;
 
+/* malloc that asks for huge pages on big blocks (for tables walked at random). Free with free(). */
+void *mf_big_alloc(size_t bytes);
+
 mf *mf_new(const uint8_t *buf, size_t n, const hz_params *p);
 void mf_free(mf *m);
 
