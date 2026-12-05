@@ -206,11 +206,6 @@ HZ_AI uint32_t rcf_tree(rc_dec *d, prob_t *probs, int nbits) {
     return m - (1u << nbits);
 }
 
-/* Branch-free tree decode with the next probability fetched ahead: the two
- * children of node m are loaded as soon as m is known, so the per-bit
- * dependency chain is multiply, compare, select (no load). The last level
- * skips the fetch, which would read past the tree. Returns the tree symbol,
- * or the bit-reversed symbol when rev is set. */
 #if defined(__aarch64__)
 /* One compare feeds the conditional selects for range, code, the probability
  * update, the next probability and the node index. */
@@ -228,6 +223,11 @@ HZ_AI uint32_t rcf_tree(rc_dec *d, prob_t *probs, int nbits) {
     [hi] "r"(hi), [lo] "r"(lo), [m2] "r"(m << 1)
 #endif
 
+/* Branch-free tree decode with the next probability fetched ahead: the two
+ * children of node m are loaded as soon as m is known, so the per-bit
+ * dependency chain is multiply, compare, select (no load). The last level
+ * skips the fetch, which would read past the tree. Returns the tree symbol,
+ * or the bit-reversed symbol when rev is set. */
 HZ_AI uint32_t rcf_tree_bl_gen(rc_dec *d, prob_t *probs, const int nbits, const int rev) {
     uint32_t m = 1, sym = 0, p = probs[1], range = d->range, code = d->code;
 #pragma GCC unroll 8
