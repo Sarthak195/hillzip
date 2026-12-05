@@ -145,7 +145,11 @@ static inline void lane_step(const mf *m, lane *L) {
     L->ptr0 = gt ? L->ptr0 : nx;
     L->len1 = gt ? len : L->len1;
     L->len0 = gt ? L->len0 : len;
-    L->cand = gt ? c1 : c0;
+    const uint32_t nc = gt ? c1 : c0;
+    L->cand = nc;
+    /* start the next level's loads now; the other lanes run before this lane's next step */
+    __builtin_prefetch(m->son + 2 * ((size_t)nc & m->wmask));
+    __builtin_prefetch(buf + nc);
     return;
 done:
     L->active = 0;
@@ -163,11 +167,11 @@ done:
 static inline __attribute__((always_inline)) void bt_batch_k(mf *m, size_t pos, const unsigned nb, const uint32_t *vs, const uint32_t *i3s,
                                                             const uint32_t *i4s, mf_match **outs, uint32_t *counts) {
     lane L[MF_BATCH];
-#pragma GCC unroll 4
+#pragma GCC unroll 8
     for (unsigned j = 0; j < nb; j++) lane_init(m, &L[j], pos + j, vs[j], i3s[j], i4s[j], outs ? outs[j] : NULL);
     for (unsigned live = nb; live;) {
         live = 0;
-#pragma GCC unroll 4
+#pragma GCC unroll 8
         for (unsigned j = 0; j < nb; j++)
             if (L[j].active) { lane_step(m, &L[j]); live += (unsigned)L[j].active; }
     }
@@ -177,6 +181,10 @@ static inline __attribute__((always_inline)) void bt_batch_k(mf *m, size_t pos, 
 static void bt_batch(mf *m, size_t pos, unsigned nb, const uint32_t *vs, const uint32_t *i3s, const uint32_t *i4s,
                      mf_match **outs, uint32_t *counts) {
     switch (nb) {
+    case 8: bt_batch_k(m, pos, 8, vs, i3s, i4s, outs, counts); break;
+    case 7: bt_batch_k(m, pos, 7, vs, i3s, i4s, outs, counts); break;
+    case 6: bt_batch_k(m, pos, 6, vs, i3s, i4s, outs, counts); break;
+    case 5: bt_batch_k(m, pos, 5, vs, i3s, i4s, outs, counts); break;
     case 4: bt_batch_k(m, pos, 4, vs, i3s, i4s, outs, counts); break;
     case 3: bt_batch_k(m, pos, 3, vs, i3s, i4s, outs, counts); break;
     case 2: bt_batch_k(m, pos, 2, vs, i3s, i4s, outs, counts); break;
