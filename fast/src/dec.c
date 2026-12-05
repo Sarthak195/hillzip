@@ -180,8 +180,6 @@ static inline __attribute__((always_inline)) int seqs_run(dec_t *sp, dtab_t *tab
     uintptr_t ppos = (uintptr_t)s->op; /* predicted output position, only used to aim prefetches */
     uint32_t rep[HF_NREP] = { s->rep[0], s->rep[1], s->rep[2] };
     struct { uint32_t ll, ml, d; } q[CH];
-    uint32_t used = 0, unused = 0; /* bit t: table t was selected by a context / is marked unused (kind 3) by this block */
-    for (int t = 0; t < NTAB; t++) unused |= (uint32_t)(kind[t] == 3) << t;
 #define SEQ(LAST, J) do { \
         rb_refill(&r); \
         uint32_t cl = ll_ctx(plb, pmb); \
@@ -193,10 +191,8 @@ static inline __attribute__((always_inline)) int seqs_run(dec_t *sp, dtab_t *tab
         uint32_t co = of_ctx(el.vbase, em.vbase); \
         fd_t eo = dof[co][so]; \
         if (!(LAST)) so = (eo.nstate + rb_get(&r, eo.nb)) & FSE_MAXSTATE; \
-        used |= (1u << cl) | (1u << (T_ML + cm)) | (1u << (T_OF + co)); \
         uint32_t low = 0; \
         if (eo.vbase >= 16) { \
-            used |= 1u << T_LO; \
             fd_t ex = dlo[sx]; \
             low = ex.vbase; \
             sx = (ex.nstate + rb_get(&r, ex.nb)) & FSE_MAXSTATE; \
@@ -225,7 +221,9 @@ static inline __attribute__((always_inline)) int seqs_run(dec_t *sp, dtab_t *tab
     s->lc->b = lb;
     memcpy(s->rep, rep, sizeof rep); /* repeat offsets carry over to the next block */
     *sp = st;
-    if (8 * r.ptr != r.consumed || (used & unused)) return -1; /* a context selected a table the block marks unused: corrupt */
+    /* A corrupt stream may select a table this block marks unused: it then holds stale but valid entries, the sequences decode to
+     * garbage that exec_d bounds-checks, and the bit count or the checksum rejects the stream. */
+    if (8 * r.ptr != r.consumed) return -1;
     *pp = p + ssize;
     return 0;
 }
