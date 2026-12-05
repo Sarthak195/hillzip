@@ -18,7 +18,7 @@ static double tt[8]; static inline double now(void){struct timespec t;clock_gett
 #define F_DEPTH 32
 #endif
 #ifndef F_NICE
-#define F_NICE 256
+#define F_NICE 128
 #endif
 #ifndef F_SPAN
 #define F_SPAN HF_BLOCK
