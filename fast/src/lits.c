@@ -298,6 +298,37 @@ static int plan_search(const uint8_t *lit, const uint32_t *px, uint32_t n, lplan
     return rc;
 }
 
+/* Cheap alternative to plan_search: keep the context function and clustering of h, refit only the code lengths. */
+static int plan_refit(const uint8_t *lit, const uint32_t *px, uint32_t n, const lplan *h, lplan *best) {
+    if (lc_init()) return -1;
+    uint32_t (*hist)[HF_LIT_ALPHA] = (uint32_t (*)[HF_LIT_ALPHA])calloc((size_t)h->K * HF_LIT_ALPHA, sizeof(uint32_t));
+    if (!hist) return -1;
+    uint8_t cm[256];
+    uint16_t asg[LC_NCTX];
+    int ids[LC_MAXK];
+    uint64_t seen = UINT64_MAX;
+    lc_map(h->mode, cm);
+    for (uint32_t i = 0; i < n; i++) hist[h->cmap[lc_ctx(h->mode, cm, px[i])]][lit[i]]++;
+    for (int k = 0; k < h->K; k++) {
+        uint64_t t = 0;
+        for (int s = 0; s < HF_LIT_ALPHA; s++) t += hist[k][s];
+        if (!t) hist[k][0] = 1; /* unused table: a one-symbol stub */
+        ids[k] = k;
+    }
+    for (int c = 0; c < lc_nctx(h->mode); c++) asg[c] = h->cmap[c];
+    int r = plan_eval(best, (const uint32_t (*)[HF_LIT_ALPHA])hist, ids, asg, h->K, h->mode, best->cost, &seen);
+    free(hist);
+    return r < 0 ? -1 : 0;
+}
+
+/* Table index of every (first-of-run, top 4 bits of the byte before the previous, previous byte) for the parser's prices. */
+void lits_ctx_table(const lc_plan_t *pl, uint8_t *tab) {
+    uint8_t cm[256];
+    lc_map(pl->mode, cm);
+    for (unsigned f = 0; f < 2; f++) for (unsigned q = 0; q < 16; q++) for (unsigned p = 0; p < 256; p++)
+        tab[f << 12 | q << 8 | p] = pl->cmap[lc_ctx(pl->mode, cm, p | q << 8 | f << 16)];
+}
+
 /* K = 1 section: 4 interleaved streams. Returns 0 and sets *mode, or leaves *mode = LM_RAW when not smaller. */
 static int encode_one(buf_t *out, const uint8_t *lit, uint32_t n, const lplan *pl, unsigned *mode) {
     uint16_t codes[HF_LIT_ALPHA];
@@ -361,8 +392,9 @@ static int encode_ctx(buf_t *out, const uint8_t *lit, const uint32_t *px, uint32
     return rc ? -1 : 0;
 }
 
-int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode, const uint8_t *blk, size_t bpos, const hf_seq *seqs, uint32_t nseq, lc_plan_t *last) {
+int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode, const uint8_t *blk, size_t bpos, const hf_seq *seqs, uint32_t nseq, lc_plan_t *last, const lc_plan_t *hint, int level, lc_plan_t *used) {
     *mode = LM_RAW;
+    memset(used, 0, sizeof *used); used->mode = -1; used->K = 1;
     if (n == 0) return 0;
     uint32_t freq[HF_LIT_ALPHA] = { 0 };
     for (uint32_t i = 0; i < n; i++) freq[lit[i]]++;
@@ -396,7 +428,7 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode, cons
         }
         lplan base = pl;
         pl.cost = pl.cost - pl.cost * LC_MINGAIN / 1000; /* a context plan must beat one table clearly: it decodes slower */
-        if (plan_search(lit, px, n, &pl)) { free(px); return -1; }
+        if (level == 0 ? (hint && hint->K >= 2 && plan_refit(lit, px, n, hint, &pl)) : plan_search(lit, px, n, &pl)) { free(px); return -1; }
         if (pl.mode < 0) pl = base;
     }
     int rc = 0, reuse = 0;
@@ -418,6 +450,7 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode, cons
     } else rc = encode_one(out, lit, n, &pl, mode);
     free(px);
     if (rc) return -1;
+    if ((*mode & 3) == LM_CTX) *used = pl;
     if (*mode != LM_RAW) return 0;
     return buf_put(out, lit, n);
 }

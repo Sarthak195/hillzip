@@ -190,7 +190,10 @@ void seqs_state_get(void *dst);
 void seqs_state_set(const void *src);
 void seqs_reset(void); /* forget the previous block's tables; call at the start of a stream */
 /* blk = the block's input bytes, bpos = its offset in the whole input (the byte before it is the first context). */
-int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode, const uint8_t *blk, size_t bpos, const hf_seq *seqs, uint32_t nseq, lc_plan_t *last);
+int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode, const uint8_t *blk, size_t bpos, const hf_seq *seqs, uint32_t nseq, lc_plan_t *last,
+                const lc_plan_t *hint, int level, lc_plan_t *used);
+/* level 1: full plan search; level 0: refit the code lengths of hint's clustering. *used = the plan coded (mode < 0: one table). */
+void lits_ctx_table(const lc_plan_t *pl, uint8_t *tab); /* [first << 12 | (byte before previous) >> 4 << 8 | previous byte] -> table index */
 
 /* ---- parse.c / dec.c ---- */
 int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, size_t *out_n);
