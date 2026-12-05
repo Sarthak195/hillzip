@@ -206,8 +206,8 @@ static void price_init(void) {
     g_price[0] = g_price[1];
 }
 
-static inline uint32_t pbit(prob_t s, unsigned bit) {
-    uint32_t p = rc_p(s) >> (RC_PROB_BITS - PRICE_BITS);
+static inline uint32_t pbit(prob_t e, unsigned bit) {
+    uint32_t p = e >> (RC_PROB_BITS - PRICE_BITS);
     return g_price[bit ? PRICE_ONE - p : p];
 }
 
@@ -510,15 +510,13 @@ HZ_AI uint32_t rcf_matched_lit(rc_dec *d, prob_t *probs, unsigned mb) {
 #pragma GCC unroll 8
     for (int i = 0; i < 8; i++) {
         mb <<= 1;
-        uint32_t mbit = mb & offs, s = probs[offs + mbit + m];
-        uint32_t bound = (range >> RC_PROB_BITS) * rc_p(s);
+        uint32_t mbit = mb & offs;
+        prob_t *pp = &probs[offs + mbit + m];
+        uint32_t bound = (range >> RC_PROB_BITS) * rc_pr(pp);
         uint32_t bit = code >= bound, mask = 0u - bit;
         range = bound ^ ((bound ^ (range - bound)) & mask);
         code -= bound & mask;
-        {
-            uint32_t u0 = rc_up0(s), u1 = rc_up1(s);
-            probs[offs + mbit + m] = u0 ^ ((u0 ^ u1) & mask);
-        }
+        *pp = (prob_t)rc_upd(*pp, RC_T0 ^ ((RC_T0 ^ RC_T1) & mask));
         m = (m << 1) | bit;
         offs &= mbit ^ ~mask;
         if (range < RC_TOP) { range <<= 8; code = (code << 8) | *d->p++; }
