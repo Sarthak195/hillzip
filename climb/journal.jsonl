@@ -1,0 +1,1 @@
+{"iter": 0, "commit": "e88a113", "total_out": 55508642, "c_mbps": 3.39, "d_mbps": 105.97, "change": "seed v0: LZMA-style LZ77, hash-chain(depth64)+lazy parse, 4 reps, order-1(lc3) literals, 12-bit shift-5 binary range coder", "kept": true}
