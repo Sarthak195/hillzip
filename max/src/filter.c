@@ -1,6 +1,8 @@
 /* filter.c: per-block reversible pre-filters, chosen by cheap statistics.
  *  - x86 BCJ: rel32 targets of CALL/JMP (E8/E9) become absolute addresses.
- *  - sample transform (TD): byte-plane split at stride s, then a delta inside each plane.
+ *  - TD: byte-plane split at stride s, then a delta inside each plane.
+ *  - S16: 16-bit samples predicted from the left (or by the median edge detector for images),
+ *    residual zigzagged and split into byte planes.
  * All filters keep the length, so LZ positions stay the same. */
 #include <stdlib.h>
 #include <string.h>
@@ -12,29 +14,43 @@
 #define FLT_BLK ((size_t)1 << 18)
 #define FLT_SAMPLE ((size_t)1 << 15)
 #define FLT_TRIAL FLT_BLK
-enum { FM_NONE = 0, FM_BCJ = 1, FM_TD = 2 }; /* FM_TD + k: stride FLT_STRIDE[k] */
+enum { FM_NONE = 0, FM_BCJ = 1, FM_TD = 2, FM_S16 = 8, FM_S16_2D = 9, FM_S16_ST = 10 }; /* FM_TD + k: stride FLT_STRIDE[k]; FM_S16_2D carries a u16 row width */
 static const unsigned char FLT_STRIDE[] = { 1, 2, 3, 4, 6, 8 };
 #define FLT_NSTRIDE ((int)sizeof FLT_STRIDE)
 
-/* ---- x86 BCJ ---- */
-static void bcj_x86(uint8_t *p, size_t n, uint32_t base, int enc) {
-    if (n < 5) return;
-    /* A skipped E8/E9 looks at p[i+4]; a later conversion within 3 bytes would rewrite that byte
-     * between encoder and decoder, so conversions right after a visited opcode are blocked. */
+/* ---- x86 BCJ ----
+ * CALL/JMP (E8/E9 rel32); conditional jumps (0F 8x) were tried and are worse as absolute. When the top byte of the 32-bit displacement is 00 or FF,
+ * the displacement becomes an absolute address (low 25 bits, sign kept in the top byte).
+ * A skipped opcode looked at a byte that a later conversion could rewrite between encoder and decoder,
+ * so a conversion within 3 bytes after a visited opcode is blocked (both sides see the same opcodes).
+ * mode 0: statistics only (p is not modified), 1: encode, 2: decode. */
+static int bcj_scan(uint8_t *p, size_t n, uint32_t base, int mode, uint8_t *tab, unsigned *stat) {
+    unsigned c = 0, r_rel = 0, r_abs = 0;
     ptrdiff_t last = -10;
+    if (mode == 0) memset(tab, 0, 2 * 65536);
     for (size_t i = 0; i + 5 <= n;) {
-        if ((p[i] & 0xFE) == 0xE8 && (ptrdiff_t)i - last > 3 && (p[i + 4] == 0 || p[i + 4] == 0xFF)) {
-            uint32_t v = (uint32_t)p[i + 1] | (uint32_t)p[i + 2] << 8 | (uint32_t)p[i + 3] << 16 | (uint32_t)p[i + 4] << 24;
-            uint32_t off = base + (uint32_t)i + 5;
-            v = enc ? v + off : v - off;
-            p[i + 1] = (uint8_t)v; p[i + 2] = (uint8_t)(v >> 8); p[i + 3] = (uint8_t)(v >> 16);
-            p[i + 4] = (uint8_t)(0 - ((v >> 24) & 1));
-            i += 5;
+        size_t f = (p[i] & 0xFE) == 0xE8 ? i + 1 : 0; /* offset of the 32-bit field */
+        if (f && (ptrdiff_t)i - last > 3 && (p[f + 3] == 0 || p[f + 3] == 0xFF)) {
+            uint32_t v = (uint32_t)p[f] | (uint32_t)p[f + 1] << 8 | (uint32_t)p[f + 2] << 16 | (uint32_t)p[f + 3] << 24;
+            uint32_t off = base + (uint32_t)f + 4;
+            if (mode == 0) {
+                uint32_t rel = v & 0xFFFFFF, ab = (rel + off) & 0xFFFFFF;
+                uint32_t h1 = (rel * 2654435761u) >> 16, h2 = (ab * 2654435761u) >> 16;
+                c++; r_rel += tab[h1]; tab[h1] = 1; r_abs += tab[65536 + h2]; tab[65536 + h2] = 1;
+            } else {
+                v = mode == 1 ? v + off : v - off;
+                p[f] = (uint8_t)v; p[f + 1] = (uint8_t)(v >> 8); p[f + 2] = (uint8_t)(v >> 16);
+                p[f + 3] = (uint8_t)(0 - ((v >> 24) & 1));
+            }
+            i = f + 4;
         } else {
-            if ((p[i] & 0xFE) == 0xE8) last = (ptrdiff_t)i;
+            if (f) last = (ptrdiff_t)i;
             i++;
         }
     }
+    /* BCJ pays when targets repeat noticeably more often as absolute addresses than as displacements */
+    if (stat) *stat = r_abs >= r_rel + 32 + c / 8;
+    return 0;
 }
 
 /* ---- byte planes + delta ---- */
@@ -60,6 +76,64 @@ static void td_inv(uint8_t *p, size_t n, unsigned s, uint8_t *tmp) {
         for (size_t k = 0; k < r; k++) { acc = (uint8_t)(acc + src[k]); dst[k * s] = acc; }
     }
     memcpy(p, tmp, r * s);
+}
+
+/* ---- 16-bit samples: predict each little-endian word, zigzag the residual, split into byte planes ----
+ * w == 0 predicts from the left neighbour; w > 0 uses the median edge detector (left, above, above-left)
+ * with rows of w words (images). */
+static inline unsigned rd16(const uint8_t *p, size_t i) { return (unsigned)p[2 * i] | (unsigned)p[2 * i + 1] << 8; }
+
+static inline unsigned s16_pred(const uint8_t *x, size_t i, unsigned w, unsigned ch) {
+    unsigned a = i >= ch ? rd16(x, i - ch) : 0;
+    if (!w) return a;
+    unsigned b = i >= w ? rd16(x, i - w) : a;
+    unsigned c = i > w ? rd16(x, i - w - 1) : b;
+    unsigned mx = a > b ? a : b, mn = a < b ? a : b;
+    return c >= mx ? mn : c <= mn ? mx : a + b - c;
+}
+
+static void s16_fwd(uint8_t *p, size_t n, unsigned w, unsigned ch, uint8_t *tmp) {
+    size_t m = n / 2;
+    if (m < 2) return;
+    uint8_t *lo = tmp, *hi = tmp + m;
+    for (size_t i = 0; i < m; i++) {
+        uint16_t d = (uint16_t)(rd16(p, i) - s16_pred(p, i, w, ch));
+        uint16_t z = (uint16_t)((uint16_t)(d << 1) ^ (uint16_t)((int16_t)d >> 15));
+        lo[i] = (uint8_t)z; hi[i] = (uint8_t)(z >> 8);
+    }
+    memcpy(p, tmp, 2 * m);
+}
+
+static void s16_inv(uint8_t *p, size_t n, unsigned w, unsigned ch, uint8_t *tmp) {
+    size_t m = n / 2;
+    if (m < 2) return;
+    const uint8_t *lo = p, *hi = p + m;
+    for (size_t i = 0; i < m; i++) {
+        uint16_t z = (uint16_t)(lo[i] | hi[i] << 8);
+        uint16_t d = (uint16_t)((z >> 1) ^ (uint16_t)(0 - (z & 1)));
+        uint16_t x = (uint16_t)(s16_pred(tmp, i, w, ch) + d);
+        tmp[2 * i] = (uint8_t)x; tmp[2 * i + 1] = (uint8_t)(x >> 8);
+    }
+    memcpy(p, tmp, 2 * m);
+}
+
+/* row width (in words) that makes vertical neighbours closest, or 0 when none is convincing */
+#define FLT_WMAX 4096
+static unsigned find_width(const uint8_t *p, size_t n, uint16_t *wbuf /* 32768 */) {
+    size_t m = n / 2, cnt = m < 32768 ? m : 32768;
+    if (cnt < 4 * 64) return 0;
+    for (size_t i = 0; i < cnt; i++) wbuf[i] = (uint16_t)rd16(p, (m - cnt) / 2 + i);
+    uint64_t s1 = 0;
+    for (size_t i = 1; i < cnt; i++) s1 += (uint32_t)abs((int)wbuf[i] - (int)wbuf[i - 1]);
+    double m1 = (double)s1 / (double)(cnt - 1), bm = 1e30;
+    unsigned bw = 0, wmax = (unsigned)(cnt / 4 < FLT_WMAX ? cnt / 4 : FLT_WMAX);
+    for (unsigned w = 8; w <= wmax; w++) {
+        uint32_t s = 0;
+        for (size_t i = w; i < cnt; i++) { int d = (int)wbuf[i] - (int)wbuf[i - w]; s += (uint32_t)(d < 0 ? -d : d); }
+        double mw = (double)s / (double)(cnt - w);
+        if (mw < bm) { bm = mw; bw = w; }
+    }
+    return bm < 1.5 * m1 ? bw : 0;
 }
 
 /* ---- statistics ---- */
@@ -95,26 +169,6 @@ static double h0_lane(const uint8_t *p, size_t n, unsigned s, uint16_t *cnt /* 8
     return bits / (double)(n - s);
 }
 
-/* does BCJ pay? compare how often the 24-bit target repeats as absolute vs relative */
-static int bcj_pays(const uint8_t *p, size_t n, uint32_t base, uint8_t *tab /* 2 * 65536 */) {
-    memset(tab, 0, 2 * 65536);
-    unsigned c = 0, r_rel = 0, r_abs = 0;
-    ptrdiff_t last = -10;
-    for (size_t i = 0; i + 5 <= n;) {
-        if ((p[i] & 0xFE) == 0xE8 && (ptrdiff_t)i - last > 3 && (p[i + 4] == 0 || p[i + 4] == 0xFF)) {
-            uint32_t rel = (uint32_t)p[i + 1] | (uint32_t)p[i + 2] << 8 | (uint32_t)p[i + 3] << 16;
-            uint32_t ab = (rel + base + (uint32_t)i + 5) & 0xFFFFFF;
-            uint32_t h1 = (rel * 2654435761u) >> 16, h2 = (ab * 2654435761u) >> 16;
-            c++; r_rel += tab[h1]; tab[h1] = 1; r_abs += tab[65536 + h2]; tab[65536 + h2] = 1;
-            i += 5;
-        } else {
-            if ((p[i] & 0xFE) == 0xE8) last = (ptrdiff_t)i;
-            i++;
-        }
-    }
-    return r_abs >= r_rel + 32 + c / 8;
-}
-
 /* size of a quick LZ pass over a sample: the final test that a transform really pays */
 static size_t trial_size(const uint8_t *s, size_t n) {
     hz_params p = hz_params_default();
@@ -125,24 +179,56 @@ static size_t trial_size(const uint8_t *s, size_t n) {
     return on;
 }
 
+/* one block's filter: mode plus an argument (row width for FM_S16_2D) */
+static void apply_fwd(uint8_t *p, size_t L, unsigned mode, unsigned arg, uint32_t base, uint8_t *tmp) {
+    if (mode == FM_BCJ) bcj_scan(p, L, base, 1, NULL, NULL);
+    else if (mode == FM_S16) s16_fwd(p, L, 0, 1, tmp);
+    else if (mode == FM_S16_ST) s16_fwd(p, L, 0, 2, tmp);
+    else if (mode == FM_S16_2D) s16_fwd(p, L, arg, 1, tmp);
+    else if (mode >= FM_TD && mode < FM_TD + FLT_NSTRIDE) td_fwd(p, L, FLT_STRIDE[mode - FM_TD], tmp);
+}
+
+static void apply_inv(uint8_t *p, size_t L, unsigned mode, unsigned arg, uint32_t base, uint8_t *tmp) {
+    if (mode == FM_BCJ) bcj_scan(p, L, base, 2, NULL, NULL);
+    else if (mode == FM_S16) s16_inv(p, L, 0, 1, tmp);
+    else if (mode == FM_S16_ST) s16_inv(p, L, 0, 2, tmp);
+    else if (mode == FM_S16_2D) s16_inv(p, L, arg, 1, tmp);
+    else if (mode >= FM_TD && mode < FM_TD + FLT_NSTRIDE) td_inv(p, L, FLT_STRIDE[mode - FM_TD], tmp);
+}
+
+/* quick LZ size of the block after a candidate filter */
+static size_t trial_with(const uint8_t *p, size_t L, unsigned mode, unsigned arg, uint8_t *smp, uint8_t *tmp) {
+    memcpy(smp, p, L);
+    apply_fwd(smp, L, mode, arg, 0, tmp);
+    return trial_size(smp, L);
+}
+
 int filter_encode(uint8_t *buf, size_t n, uint8_t **side, size_t *side_n) {
     *side = NULL; *side_n = 0;
     size_t nb = (n + FLT_BLK - 1) / FLT_BLK;
     if (!nb) return 0;
     uint8_t *modes = (uint8_t *)calloc(nb, 1);
+    uint16_t *args = (uint16_t *)calloc(nb, sizeof *args);
     uint8_t *tmp = (uint8_t *)malloc(FLT_BLK);
     uint16_t *cnt = (uint16_t *)malloc(65536 * sizeof *cnt);
     uint8_t *tab = (uint8_t *)malloc(2 * 65536);
     uint8_t *smp = (uint8_t *)malloc(FLT_BLK);
-    if (!modes || !tmp || !cnt || !tab || !smp) { free(modes); free(tmp); free(cnt); free(tab); free(smp); return -1; }
-    int any = 0, hk = -1, hdec = 0, hage = 0;
+    uint16_t *wbuf = (uint16_t *)malloc(32768 * sizeof *wbuf);
+    int rc = -1, any = 0;
+    if (!modes || !args || !tmp || !cnt || !tab || !smp || !wbuf) goto done;
+    int hk = -1, hage = 0;           /* stride that last won/lost a trial, and how many blocks reused it */
+    unsigned hmode = FM_NONE, harg = 0;
     for (size_t b = 0; b < nb; b++) {
         uint8_t *p = buf + b * FLT_BLK;
         size_t L = n - b * FLT_BLK < FLT_BLK ? n - b * FLT_BLK : FLT_BLK;
+        uint32_t base = (uint32_t)(b * FLT_BLK);
         if (L < 4096) continue;
-        if (bcj_pays(p, L, (uint32_t)(b * FLT_BLK), tab)) {
-            bcj_x86(p, L, (uint32_t)(b * FLT_BLK), 1);
+        unsigned pay = 0;
+        bcj_scan(p, L, base, 0, tab, &pay);
+        if (pay) {
+            bcj_scan(p, L, base, 1, NULL, NULL);
             modes[b] = FM_BCJ; any = 1;
+            hk = -1;
             continue;
         }
         size_t S = L < FLT_SAMPLE ? L : FLT_SAMPLE;
@@ -152,43 +238,70 @@ int filter_encode(uint8_t *buf, size_t n, uint8_t **side, size_t *side_n) {
             double h = h0_lane(sp, S, FLT_STRIDE[k], cnt);
             if (h < best) { best = h; bk = k; }
         }
-        if (bk < 0 || best >= 0.88 * h1) { hk = -1; continue; }
+        if (bk < 0 || best >= 0.93 * h1) { hk = -1; continue; }
         /* the statistics only nominate a stride; a quick LZ pass over the whole block decides.
          * The verdict carries over to the following blocks that nominate the same stride. */
-        int take;
-        if (hk == bk && hage < 16) { take = hdec; hage++; }
-        else {
-            memcpy(smp, p, L);
-            size_t raw = trial_size(smp, L);
-            td_fwd(smp, L, FLT_STRIDE[bk], tmp);
-            size_t td = trial_size(smp, L);
-            take = raw != (size_t)-1 && td != (size_t)-1 && (double)td < 0.97 * (double)raw;
-            hk = bk; hdec = take; hage = 0;
-        }
-        if (take) {
-            td_fwd(p, L, FLT_STRIDE[bk], tmp);
-            modes[b] = (uint8_t)(FM_TD + bk); any = 1;
+        if (!(hk == bk && hage < 16)) {
+            size_t raw = trial_with(p, L, FM_NONE, 0, smp, tmp), bsz = raw;
+            unsigned cm[4], ca[4], nc = 0;
+            if (FLT_STRIDE[bk] == 2 || FLT_STRIDE[bk] == 4) {
+                /* 16-bit samples: mono, interleaved stereo, and (mono) images with a detected row width */
+                cm[nc] = FM_S16; ca[nc++] = 0;
+                cm[nc] = FM_S16_ST; ca[nc++] = 0;
+                unsigned w = FLT_STRIDE[bk] == 2 ? find_width(p, L, wbuf) : 0;
+                if (w) { cm[nc] = FM_S16_2D; ca[nc++] = w; }
+                if (FLT_STRIDE[bk] == 4) { cm[nc] = (unsigned)(FM_TD + bk); ca[nc++] = 0; }
+            } else { cm[nc] = (unsigned)(FM_TD + bk); ca[nc++] = 0; }
+            hmode = FM_NONE; harg = 0; hk = bk; hage = 0;
+            for (unsigned c = 0; c < nc; c++) {
+                size_t sz = trial_with(p, L, cm[c], ca[c], smp, tmp);
+                if (sz != (size_t)-1 && raw != (size_t)-1 && (double)sz < 0.97 * (double)raw && sz < bsz) {
+                    bsz = sz; hmode = cm[c]; harg = ca[c];
+                }
+            }
+        } else hage++;
+        if (hmode != FM_NONE) {
+            apply_fwd(p, L, hmode, harg, base, tmp);
+            modes[b] = (uint8_t)hmode; args[b] = (uint16_t)harg; any = 1;
         }
     }
-    free(tmp); free(cnt); free(tab); free(smp);
-    if (!any) { free(modes); return 0; }
-    *side = modes; *side_n = nb;
-    return 0;
+    if (any) {
+        size_t sn = nb;
+        for (size_t b = 0; b < nb; b++) if (modes[b] == FM_S16_2D) sn += 2;
+        uint8_t *s = (uint8_t *)malloc(sn);
+        if (!s) goto done;
+        size_t o = 0;
+        for (size_t b = 0; b < nb; b++) {
+            s[o++] = modes[b];
+            if (modes[b] == FM_S16_2D) { s[o++] = (uint8_t)args[b]; s[o++] = (uint8_t)(args[b] >> 8); }
+        }
+        *side = s; *side_n = sn;
+    }
+    rc = 0;
+done:
+    free(modes); free(args); free(tmp); free(cnt); free(tab); free(smp); free(wbuf);
+    return rc;
 }
 
 int filter_decode(uint8_t *buf, size_t n, const uint8_t *side, size_t side_n) {
     if (side_n == 0) return 0;
     size_t nb = (n + FLT_BLK - 1) / FLT_BLK;
-    if (side_n != nb) return -1;
-    for (size_t b = 0; b < nb; b++) if (side[b] >= FM_TD + FLT_NSTRIDE) return -1;
     uint8_t *tmp = (uint8_t *)malloc(FLT_BLK);
     if (!tmp) return -1;
+    size_t o = 0;
+    int rc = -1;
     for (size_t b = 0; b < nb; b++) {
-        uint8_t *p = buf + b * FLT_BLK;
+        if (o >= side_n) goto done;
+        unsigned mode = side[o++], arg = 0;
+        if (mode == FM_S16_2D) {
+            if (side_n - o < 2) goto done;
+            arg = (unsigned)side[o] | (unsigned)side[o + 1] << 8; o += 2;
+        } else if (mode != FM_NONE && mode != FM_BCJ && mode != FM_S16 && mode != FM_S16_ST && !(mode >= FM_TD && mode < FM_TD + FLT_NSTRIDE)) goto done;
         size_t L = n - b * FLT_BLK < FLT_BLK ? n - b * FLT_BLK : FLT_BLK;
-        if (side[b] == FM_BCJ) bcj_x86(p, L, (uint32_t)(b * FLT_BLK), 0);
-        else if (side[b] >= FM_TD) td_inv(p, L, FLT_STRIDE[side[b] - FM_TD], tmp);
+        apply_inv(buf + b * FLT_BLK, L, mode, arg, (uint32_t)(b * FLT_BLK), tmp);
     }
+    rc = o == side_n ? 0 : -1;
+done:
     free(tmp);
-    return 0;
+    return rc;
 }
