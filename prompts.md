@@ -150,6 +150,12 @@ The agent reported the round's status and proposed a repo design (name, descript
 **Me (while the final checks ran):**
 > try to finish off faster, also current benchmarkresults?
 
+With everything committed, the agent asked (my email address is elided here):
+
+| Question | Options | My answer |
+|---|---|---|
+| Everything is committed (README with the final results, prompts.md, results). Publish now? This creates the public repo Sarthak195/hillzip and pushes main plus the 29 climb/* branches. Note: all 146 commits carry your git email [elided], which becomes publicly visible. Hiding it would mean rewriting every commit, which changes the commit IDs that the climb journals cite. | Publish now (Recommended): Create the public repo, push main + climb/*, set description and topics, then stop the 3 VMs (stop only, no deletes). / I'll review first: Nothing is pushed yet; you read README.md and prompts.md locally and tell me when to publish. | **I'll review first** |
+
 ## 3b. Round plans I approved
 
 Before each round the agent proposes concrete jobs from the per-file gaps against the competitors. I keep, drop, add or reword jobs, and only then does it launch.
