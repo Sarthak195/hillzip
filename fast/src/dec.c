@@ -185,6 +185,13 @@ int hf_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n) {
         if (ip >= iend) goto done;
         unsigned hb = *ip++;
         uint32_t nlits, nseq;
+        if (hb == HF_BLOCK_RAW) {
+            uint32_t rn;
+            if (get_varint(&ip, iend, &rn) || rn == 0 || rn > (size_t)(s.oend - s.op) || rn > (size_t)(iend - ip)) goto done;
+            memcpy(s.op, ip, rn);
+            s.op += rn; ip += rn;
+            continue;
+        }
         if (hb & ~7u) goto done;
         if (get_varint(&ip, iend, &nlits) || nlits > HF_BLOCK) goto done;
         if (lits_decode(&ip, iend, hb & 3, nlits, litbuf, &s.lp)) goto done;

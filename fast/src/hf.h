@@ -34,6 +34,8 @@
 #define HF_ML_ALPHA 30                /* ... match length - 3 */
 #define HF_OF_ALPHA 39                /* ... offset value (<= 2^26 + 2) */
 
+#define HF_BLOCK_RAW 8 /* block header byte of a stored run: varint byte count, then that many raw bytes (no model state changes) */
+
 enum { LM_RAW = 0, LM_HUFF = 1, LM_RLE = 2 };
 enum { SM_RAW = 0, SM_HUFF = 1 };
 

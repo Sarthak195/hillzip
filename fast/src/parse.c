@@ -221,6 +221,13 @@ static int emit_block(buf_t *ob, const uint8_t *lits, uint32_t nlits, const hf_s
     return 0;
 }
 
+/* A run of stored blocks: header byte HF_BLOCK_RAW, varint byte count, the bytes. */
+static int flush_raw(buf_t *ob, const uint8_t *in, size_t at, size_t len) {
+    if (!len) return 0;
+    if (buf_byte(ob, HF_BLOCK_RAW) || buf_varint(ob, (uint32_t)len)) return -1;
+    return buf_put(ob, in + at, len);
+}
+
 int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, size_t *out_n) {
     buf_t ob = { 0, 0, 0 }, trial = { 0, 0, 0 }, best = { 0, 0, 0 };
     *out = NULL; *out_n = 0;
@@ -241,6 +248,7 @@ int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, 
     void *sst0 = malloc(seqs_state_size()), *sst1 = malloc(seqs_state_size());
     if (!sst0 || !sst1 || !e.m || !e.nd || !e.stk || !e.ms || !e.mc || !seqs || !lits || !pr || !st) goto fail;
     int have_seq_prices = 0;
+    size_t raw_at = 0, raw_n = 0; /* pending run of stored blocks: [raw_at, raw_at + raw_n) */
     for (size_t bs = 0; bs < n;) {
         size_t be = n - bs > F_SPAN ? bs + F_SPAN : n;
         uint32_t L = (uint32_t)(be - bs), best_rep[HF_NREP], rep_try[HF_NREP];
@@ -272,11 +280,20 @@ int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, 
             set_seq_prices(pr, st);
             have_seq_prices = 1;
         }
-        if (buf_put(&ob, best.p, best.n)) goto fail;
-        seqs_state_set(sst1);
-        memcpy(e.rep, best_rep, sizeof e.rep);
+        if (best.n + L / 128 + 8 >= L) { /* coding saves next to nothing: store the block raw, tables and repeat offsets stay as they were */
+            seqs_state_set(sst0);
+            if (!raw_n) raw_at = bs;
+            raw_n += L;
+        } else {
+            if (flush_raw(&ob, in, raw_at, raw_n)) goto fail;
+            raw_n = 0;
+            if (buf_put(&ob, best.p, best.n)) goto fail;
+            seqs_state_set(sst1);
+            memcpy(e.rep, best_rep, sizeof e.rep);
+        }
         bs = be;
     }
+    if (flush_raw(&ob, in, raw_at, raw_n)) goto fail;
     mf_free(e.m); free(e.nd); free(e.stk); free(e.ms); free(e.mc); free(seqs); free(lits); free(pr); free(st); free(sst0); free(sst1);
     free(trial.p); free(best.p);
     *out = ob.p; *out_n = ob.n;
