@@ -1,0 +1,4 @@
+total 146496
+-rw-r--r-- 1 root root 50000000 Dec  5 13:43 linux-6.12-tar-at1000M
+-rw-r--r-- 1 root root 50000000 Dec  5 13:43 mingw-w64-gcc-tar-at100M
+-rw-r--r-- 1 root root 50000000 Dec  5 13:43 wiki-enwik9-at900M

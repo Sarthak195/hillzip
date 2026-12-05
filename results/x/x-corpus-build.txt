@@ -1,0 +1,24 @@
+FAILED build_binaries FileNotFoundError Could not find libgio-2.0*.dylib in /opt/homebrew/Cellar/glib
+ok build_prose
+ok build_source_code
+ok build_structured_json
+ok build_tabular
+ok build_tensors
+ok build_web_html
+corpora/holdout:
+total 6264
+-rw-rw-r-- 1 hzext hzext  642871 Dec  5 13:43 prose.txt
+-rw-rw-r-- 1 hzext hzext 1050730 Dec  5 13:43 source.code
+-rw-rw-r-- 1 hzext hzext  524288 Dec  5 13:43 structured.json
+-rw-rw-r-- 1 hzext hzext 2097152 Dec  5 13:43 tabular.csv
+-rw-rw-r-- 1 hzext hzext 2097152 Dec  5 13:43 tensors.bin
+-rw-rw-r-- 1 hzext hzext       0 Dec  5 13:43 web.html
+
+corpora/train:
+total 6268
+-rw-rw-r-- 1 hzext hzext  631638 Dec  5 13:43 prose.txt
+-rw-rw-r-- 1 hzext hzext 1061228 Dec  5 13:43 source.code
+-rw-rw-r-- 1 hzext hzext  524288 Dec  5 13:43 structured.json
+-rw-rw-r-- 1 hzext hzext 2097152 Dec  5 13:43 tabular.csv
+-rw-rw-r-- 1 hzext hzext 2097152 Dec  5 13:43 tensors.bin
+-rw-rw-r-- 1 hzext hzext       0 Dec  5 13:43 web.html

@@ -31,9 +31,43 @@ After the first publish I asked for one more round aimed at paca -9, Runable's o
 | Blind set bytes | 17,242,646 | 19,333,387 (one file corrupted) | **15,959,881** |
 | Blind set compress / decompress, MB/s | 2.47 / **863** | **4.46** / 622 | 0.74 / 672 |
 
-**fast now beats paca on two of the three counts:** it is smaller (0.25% on Silesia, 10.8% on the blind set) and decompresses faster (18% and 39%), but paca compresses 1.4 to 1.8 times faster. Reaching paca's compression speed needs a cheaper match finder, which did not fit in the time left. max is smaller than paca on every data set (5.7% on Silesia, 17.5% on the blind set) but decompresses about 4 times slower. paca also corrupted the MinGW slice without an error (below).
+**fast now beats paca on two of the three counts:** it is smaller (0.25% on Silesia, 10.8% on the blind set) and decompresses faster (18% and 39%), but paca compresses 1.4 to 1.8 times faster. Reaching paca's compression speed needs a cheaper match finder, which did not fit in the time left. max is smaller than paca on Silesia (5.7%) and the blind set (17.5%) but decompresses about 4 times slower; on paca's own corpus paca is smaller than both tracks (below). paca also corrupted the MinGW slice without an error, and its newest commit still does (below).
 
 The record of how this was built is half the deliverable. [`prompts.md`](prompts.md) holds every prompt I typed (verbatim, typos included), every question the agent asked me with my answer, the round plans I approved, and a decision log that says who decided what.
+
+### More data sets, after round 4
+
+After round 4 I asked for more data sets and a re-test (decisions 48 to 52 in [`prompts.md`](prompts.md)). No code changed. Each VM ran every codec file by file as `hzext` under the scoring lock, with one compress run and three decompress runs per file (the tables above use three and five), so sizes are exact and speeds are rougher. The data:
+- paca's own benchmark data: Silesia (in the tables above; here only paca's newest commit ran on it), enwik8, and the corpus its `corpora/build_corpus.py` builds. On Linux that is CSV, float tensors, source code, prose and JSON: its binaries domain needs macOS, and its HTML domain came out empty.
+- The held-out folder, now head to head.
+- Three new 50 MB slices, cut like the blind set at other offsets: Wikipedia at 900 MB, the Linux tar at 1,000 MB and the MinGW tar at 100 MB.
+
+The scripts are in [`bench/x/`](bench/x/) and every row is in [`results/x/`](results/x/). "paca -9" is the 7253b5b build used everywhere above; paca's newest commit writes the same bytes on every file both builds finished. Bytes per data set, smallest in bold:
+
+| Data set | max | fast | paca -9 | xz -9e | brotli -11 |
+|---|---:|---:|---:|---:|---:|
+| enwik8 (paca benchmarks on it; 100 MB) | **24,589,989** | 25,255,273 | 24,911,168 | 24,831,648 | 25,742,001 |
+| paca's own corpus, train split (5 files, 6.4 MB) | 2,381,738 | 2,573,135 | **2,093,256** | 2,498,204 | 2,505,933 |
+| paca's own corpus, holdout split (5 files, 6.4 MB) | 2,352,508 | 2,546,055 | **2,006,970** | 2,477,912 | 2,475,071 |
+| Held-out folder without enwik8 (14 files, 61 MB) | **14,976,807** | 15,946,006 | 15,265,174 | 15,121,344 | 15,478,540 |
+| Three new 50 MB slices, cut like the blind set at other offsets | **30,299,806** | 32,275,917 | did not finish mingw-w64-gcc-tar-at100M | 31,330,836 | 31,958,013 |
+
+Compress / decompress, MB/s of CPU time (one compress run, best of three decompress runs):
+
+| Data set | max | fast | paca -9 | xz -9e | brotli -11 |
+|---|---:|---:|---:|---:|---:|
+| enwik8 (paca benchmarks on it; 100 MB) | 2.62 / 103 | 1.32 / 551 | 1.86 / 340 | 1.32 / 96 | 0.58 / 384 |
+| paca's own corpus, train split (5 files, 6.4 MB) | 1.78 / 66 | 4.13 / 308 | 8.46 / 373 | 3.45 / 57 | 0.88 / 181 |
+| paca's own corpus, holdout split (5 files, 6.4 MB) | 1.72 / 69 | 4.13 / 345 | 8.67 / 369 | 2.96 / 58 | 0.84 / 182 |
+| Held-out folder without enwik8 (14 files, 61 MB) | 3.20 / 93 | 3.10 / 414 | 3.23 / 330 | 3.17 / 90 | 0.65 / 299 |
+| Three new 50 MB slices, cut like the blind set at other offsets | 2.91 / 117 | 2.02 / 527 | n/a | 2.12 / 104 | 0.61 / 371 |
+
+- **paca's newest commit changes nothing measured here.** Commit 93e6b64 was pushed on 2026-12-05 ("cross-OS/cross-arch portability"). It writes byte-identical output to 7253b5b on every file both builds finished, including Silesia (48,882,035 bytes) and the blind set. It still corrupts the blind MinGW slice: both builds exit with code 0 both ways, and the output differs from the input in 100 bytes, the first at byte 349,380.
+- **On its own corpus, paca wins clearly.** It is 16 to 19% smaller than xz -9e and brotli -11, and 12 to 15% smaller than max. Nearly all of that comes from the CSV (29 to 48% smaller than xz) and the float tensors (17% smaller). On the source, prose and JSON files brotli is smallest.
+- **enwik8, paca's other benchmark file.** max is smallest: 0.97% under xz -9e and 1.3% under paca. fast is 1.9% under brotli -11 but 1.4% over paca, and it decompresses fastest (551 MB/s against paca's 340).
+- **The held-out folder** (14 files, enwik8 left out). max is again smallest: 0.96% under xz -9e and 1.9% under paca. Then come xz, paca and brotli. fast is 3.0% over brotli and 4.5% over paca, but decompresses fastest. paca is smallest on the ARM64 binary.
+- **The three new slices.** max is smallest on all three, 3.3% under xz -9e in total; on the blind set it was 3.0% bigger. fast is bigger than brotli -11 on all three, but by 1.0% in total against 8.0% on the blind set; it compresses 3.3 times as fast and decompresses 42% faster. On the two slices paca finished, max is smaller than paca (1.7% and 3.3%) and fast is bigger (1.5% and 1.7%).
+- **paca stalled on the new MinGW slice.** Neither build finished compressing it. The old one was stopped after 400 s of CPU and the new one after 155 s; paca compresses each of the other 50 MB slices in 5 to 20 s. A watchdog added during the run stopped them (`bench/x/x-paca-watchdog.sh`), so paca has no size for that file.
 
 ### Blind set, per file (the one blind measurement; fast as of round 3)
 
@@ -46,7 +80,7 @@ Bytes, then compress / decompress speed in MB/s. One VM per file, all five codec
 | MinGW-w64 gcc 16.2.0 package, first 50 MB | 10,479,402 (2.88 / 114) | 11,179,743 (1.32 / 365) | **9,972,360** (3.02 / 105) | 10,263,260 (0.67 / 394) | 13,300,808 (2.38 / 412), **round trip failed** |
 | **Total** (150,000,000 B) | 15,951,634 (2.65 / 198) | 17,076,490 (1.38 / 552) | **15,482,124** (2.36 / 173) | 15,959,881 (0.73 / 657) | 19,333,387 |
 
-**paca -9 corrupted the MinGW slice without an error.** It compressed and decompressed it with exit code 0 both times, but the output differs from the input in 100 bytes, the first at byte 349,380. A separate re-run reproduced this (`bench/final/paca-mingw.sh`). paca checks a CRC32C of the compressed stream; it also stores a CRC32C of the original data but never checks it (`codec/paca_codec.c:1180`, see `results/paca/NOTES.md`), so nothing reported the error. This is paca at commit 7253b5b, built with clang and a local patch so it builds on Linux (decision 26), so the published build may behave differently.
+**paca -9 corrupted the MinGW slice without an error.** It compressed and decompressed it with exit code 0 both times, but the output differs from the input in 100 bytes, the first at byte 349,380. A separate re-run reproduced this (`bench/final/paca-mingw.sh`). paca checks a CRC32C of the compressed stream; it also stores a CRC32C of the original data but never checks it (`codec/paca_codec.c:1180`, see `results/paca/NOTES.md`), so nothing reported the error. This is paca at commit 7253b5b, built with clang and a local patch so it builds on Linux (decision 26). paca's newest commit, 93e6b64 (pushed on 2026-12-05), built with only `-D_GNU_SOURCE` added, writes the same bytes and fails the same way (`results/x/x-paca-detail.txt`).
 
 ### Silesia
 
@@ -75,6 +109,8 @@ Brotli's 2015 comparison used the 11 Canterbury files and the geometric mean of 
 max is the smallest in total, but brotli wins brotli's own score: it is the smallest on 8 of the 11 files (the four plain-text files and the HTML, C, Lisp and man-page files). max is the smallest on the spreadsheet and the fax image, xz on the SPARC binary.
 
 ### Held-out set, sizes only
+
+The head-to-head on this folder, with paca and speeds, is in "More data sets, after round 4" above.
 
 15 files the climbing agents could never read: enwik8, Canterbury as one file, the three files of the large Canterbury corpus, a CSV, a JSON file, six JavaScript and CSS files, an HTML page and an ARM64 binary. It is not blind (its file list was readable, and it was used once to diagnose a regression), so it backs no claim on its own. Sizes of the final code, which round-trips every file:
 
@@ -189,6 +225,7 @@ Then `bench/score max .` (or `fast`) from the checkout scores a tree, and `bench
 - **Tuned on Silesia.** The blind set shows the gains do not all carry over; see Results.
 - **Round 4 came after the blind run.** It was planned after the blind results were in, so fast's blind numbers after round 4 are a second measurement, not a blind one. max did not change.
 - **One check traded for speed.** Round 4's decoder speed-up removed a check added in round 3: a malformed fast stream that selects an unused table now decodes to garbage within bounds, which the checksum then rejects.
+- **The extra data sets were run once.** Their sizes are exact, but each speed there comes from one compress run, against three in the main tables.
 - **Speeds come from cloud VMs.** Two VMs of the same type differed by up to about 6%, and one VM drifted 5 to 7% between runs, so compare numbers within one table only. Every head-to-head here interleaves the codecs file by file on one VM.
 - **Whole-file compressors.** They read the whole input into memory: no streaming, inputs under 4 GiB, one thread.
 - **No stable format.** The stream formats changed every round.

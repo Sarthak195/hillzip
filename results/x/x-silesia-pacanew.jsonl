@@ -1,0 +1,12 @@
+{"who":"pacanew-9","file":"mozilla","in":51220480,"out":15815192,"c_cpu":31.861417,"d_cpu":0.102792,"ok":true}
+{"who":"pacanew-9","file":"webster","in":41458703,"out":8218527,"c_cpu":7.392938,"d_cpu":0.090374,"ok":true}
+{"who":"pacanew-9","file":"nci","in":33553445,"out":1611460,"c_cpu":3.091189,"d_cpu":0.029163,"ok":true}
+{"who":"pacanew-9","file":"samba","in":21606400,"out":4076403,"c_cpu":6.264740,"d_cpu":0.042477,"ok":true}
+{"who":"pacanew-9","file":"dickens","in":10192446,"out":2683447,"c_cpu":1.303086,"d_cpu":0.027415,"ok":true}
+{"who":"pacanew-9","file":"osdb","in":10085684,"out":2947532,"c_cpu":2.722624,"d_cpu":0.033078,"ok":true}
+{"who":"pacanew-9","file":"mr","in":9970564,"out":2216701,"c_cpu":0.106878,"d_cpu":0.018015,"ok":true}
+{"who":"pacanew-9","file":"x-ray","in":8474240,"out":3613222,"c_cpu":0.108852,"d_cpu":0.017742,"ok":true}
+{"who":"pacanew-9","file":"sao","in":7251944,"out":3807096,"c_cpu":1.058668,"d_cpu":0.010217,"ok":true}
+{"who":"pacanew-9","file":"reymont","in":6627202,"out":1192229,"c_cpu":0.698135,"d_cpu":0.014239,"ok":true}
+{"who":"pacanew-9","file":"ooffice","in":6152192,"out":2238342,"c_cpu":2.579357,"d_cpu":0.020575,"ok":true}
+{"who":"pacanew-9","file":"xml","in":5345280,"out":461884,"c_cpu":0.784399,"d_cpu":0.009079,"ok":true}

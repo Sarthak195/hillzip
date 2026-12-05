@@ -1,0 +1,6 @@
+{"who":"hz-max","file":"enwik8","in":100000000,"out":24589989,"c_cpu":38.190629,"d_cpu":0.967735,"ok":true}
+{"who":"hz-fast","file":"enwik8","in":100000000,"out":25255273,"c_cpu":76.042112,"d_cpu":0.181507,"ok":true}
+{"who":"paca-9","file":"enwik8","in":100000000,"out":24911168,"c_cpu":53.782840,"d_cpu":0.294548,"ok":true}
+{"who":"pacanew-9","file":"enwik8","in":100000000,"out":24911168,"c_cpu":53.633851,"d_cpu":0.288205,"ok":true}
+{"who":"xz-9e","file":"enwik8","in":100000000,"out":24831648,"c_cpu":75.586144,"d_cpu":1.041217,"ok":true}
+{"who":"brotli-11","file":"enwik8","in":100000000,"out":25742001,"c_cpu":173.608394,"d_cpu":0.260375,"ok":true}

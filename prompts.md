@@ -112,6 +112,11 @@ GCP refused the second 8-core VM, and the agent asked:
 |---|---|---|
 | GCP caps this project at 12 vCPUs in total, and the bench VM already uses 8, so a second 8-core VM is refused by quota. I've started copying the bench VM's disk, which any second VM needs. How should I add capacity? | 4-core VM now (recommended) / Raise quota, then 8-core / Both / No second VM | **Raise quota, then 8-core** |
 
+Around that question I also asked a side question with `/btw` (14:32 IST; see the note after my last prompt):
+> /btw why is quota 12 core
+
+The record's answer is in the agent's question above: GCP caps the project at 12 vCPUs in total and Axion VMs at 8 per region.
+
 Before the agent acted on that answer, I changed it:
 > only use 3 4 core vms, honor the 12 core limit
 
@@ -184,6 +189,11 @@ The agent answered that beating paca -9 on size and both speeds was out of reach
 |---|---|---|
 | Beating paca -9 on size AND both speeds isn't reachable before 20:00 (max decodes 4.4x slower by design; fast would need 2.3x faster packing and 24% faster unpacking without growing). What should I do with the remaining time? | Add a 'vs paca' section (Recommended): About 10 minutes: an honest README paragraph: max beats paca on size on every data set and never corrupted data; paca wins on speed. Push it. / Try one round aimed at paca: Restart the 3 VMs, run a 60-minute round on fast (faster packing and unpacking at paca's size), merge by about 19:15. Silesia-only result (the blind set is used up); it may not land. / Leave it as is: No changes; the repo stays as published. | **Try one round aimed at paca** |
 
+While round 4 was being set up, I asked on the side (17:53 IST):
+> /btw do we beat brotli at everything atleast?
+
+The record's answer is in the README's Results: on Silesia fast beats brotli -11 on size and both speeds; on the blind set it is faster both ways but bigger.
+
 After round 4 and its checks (section 3b), the agent asked before pushing again:
 
 | Question | Options | My answer |
@@ -194,6 +204,27 @@ After round 4 and its checks (section 3b), the agent asked before pushing again:
 > push to github
 
 Everything was already on GitHub (all 35 branches matched), so the agent logged this message and pushed that commit.
+
+**Me (after that push, 40 minutes before the deadline):**
+> add in more datasets to test all, and retest the proposed algos, might get a different result now, maybe paca doesnt corrupts files now, try to mimic paca's dataset too
+
+The agent asked no questions, given the time left, and ran one more measurement pass on the three VMs with no code change (section 3b, "Extra data sets"). The pass covered:
+- paca's newest upstream commit, built the same way as the old one, on the blind MinGW slice;
+- the data paca benchmarks itself on: Silesia, enwik8, and the corpus its own `corpora/build_corpus.py` builds;
+- the held-out folder, head to head;
+- three new 50 MB slices cut like the blind set, at other offsets.
+
+While that pass ran, I asked two more side questions (19:09 and 19:15 IST):
+> /btw tell me why paca failed once
+
+> /btw current comparison wrt brotli
+
+The README answers both: "paca -9 corrupted the MinGW slice without an error" (in "Blind set, per file") and the Results and "More data sets" sections.
+
+**Me (during the same pass):**
+> add in all 3 btw questions in prompts.md
+
+Claude Code answers a `/btw` question beside the main conversation, so the agent doing the work never saw these questions, and they are not in the session transcript. The agent found them in Claude Code's local prompt history: four from this session, not three, plus an empty `/btw` at 19:18. It logged all four above, each where it was asked, with its time. Their answers were not in the transcript either, so only the questions are logged, each with a pointer to where the record answers it.
 
 
 ## 3b. Round plans I approved
@@ -415,6 +446,13 @@ The integrator merged P2, then P1, and left out P3 and P4. Its own notes: of pac
 
 The main agent's checks: its re-score of main on hzb3 matched (48,760,783 B, 2.43 / 590). With fast, paca -9 and brotli -11 interleaved file by file (`results/r4/summary.md`): on Silesia, fast is 0.25% smaller than paca at 2.60 / 583 against paca's 3.53 / 495; on the blind set, measured a second time, fast is 10.8% smaller than paca at 2.47 / 863 against 4.46 / 622, and 8.0% bigger than brotli (0.74 / 672). So fast beats paca on size and decompression speed, not on compression speed; against brotli it now decompresses 28% faster on the blind set, where round 3's fast was 16% slower. The fuzz of the new decoder (4,320 corrupted streams under ASan and UBSan) ended every case in a clean accept after the CRC32C check or a clean reject, with no crash, sanitizer report or hang, and the x86-64 build writes byte-identical streams for all 9 inputs. Scope: nothing outside `fast/` and the climb journal changed, and the integrator made no commits of its own.
 
+**Extra data sets** (after round 4, at my request in section 3). No code changed and no sub-agent ran. The main agent ran this pass itself on the three VMs (`bench/x/`), with one compress run and three decompress runs per codec and file. What it found (`results/x/summary.md`; tables in the README's "More data sets, after round 4"):
+- paca's newest commit, 93e6b64, writes the same bytes as 7253b5b on every file both builds finished. It still corrupts the blind MinGW slice: exit code 0 both ways, 100 bytes differ.
+- On paca's own corpus, paca is 12 to 15% smaller than max and 16 to 19% smaller than xz -9e and brotli -11, from its CSV and float-tensor files.
+- On enwik8 and the held-out folder, max is the smallest of the five codecs. fast beats brotli -11 on enwik8 but not on the held-out folder.
+- On three new 50 MB slices cut like the blind set, max is smaller than xz -9e on all three, 3.3% in total (on the blind set it was 3.0% bigger). fast is 1.0% bigger than brotli -11 (8.0% on the blind set).
+- Neither paca build finished compressing the new MinGW slice. They were stopped after 400 s and 155 s of CPU; paca needs 5 to 20 s for 50 MB elsewhere.
+
 ## 4. Decision log
 
 | # | Decision | Made by | Why |
@@ -466,6 +504,11 @@ The main agent's checks: its re-score of main on hzb3 matched (48,760,783 B, 2.4
 | 45 | One more round, round 4, aimed at paca -9 on Silesia: fast track only, all four offered jobs, time-boxed to the submission | Me ("I wanted to beat paca", then the round-4 jobs) | See sections 3 and 3b |
 | 46 | Round 4's acceptance rule: stay under paca's size; raise one speed without lowering the other, or get smaller with both speeds held | Agent | The usual rule only rewards smaller output, and this round trades the size margin under paca for speed |
 | 47 | Round 4, fast: the integrator merged P2 and P1 and left out P3 and P4 | Agent (round-4 fast integrator) | 48,760,783 bytes at 2.42 / 589 MB/s on hzb3: smaller than paca -9 and 23% faster to decompress, 28% slower to compress |
+| 48 | One more measurement pass after round 4, on more data: paca's own data sets (Silesia, enwik8, the output of its corpus builder), the held-out folder head to head, and three new slices at other offsets | Me (the request), agent (the data sets) | See sections 3 and 3b |
+| 49 | Build paca's newest commit (93e6b64, pushed on 2026-12-05) with only `-D_GNU_SOURCE` added, as for the old build | Agent | Without the flag, `-std=c11` on glibc hides `posix_memalign` and the build stops; anything more would be our patch, not paca |
+| 50 | In this pass, one compress run and three decompress runs per codec and file, against three and five in the main tables | Agent | To finish before 20:00. Sizes are exact; speeds are rougher |
+| 51 | Run paca's corpus builder one domain at a time, as `hzext` | Agent | Its binaries domain needs macOS libraries and failed on Linux, and its HTML domain found no manuals and wrote an empty file. The other five domains built |
+| 52 | Log all four `/btw` side questions, each where it was asked | Me ("all 3 btw questions"), agent (it found four) | The questions came from Claude Code's prompt history, since `/btw` keeps them out of the transcript |
 
 ## 5. Agent-written briefs for sub-agents
 

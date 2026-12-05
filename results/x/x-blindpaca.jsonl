@@ -1,0 +1,6 @@
+{"who":"paca-9","file":"linux-6.12-tar-at500M","in":50000000,"out":1000699,"c_cpu":4.929640,"d_cpu":0.042210,"ok":true}
+{"who":"pacanew-9","file":"linux-6.12-tar-at500M","in":50000000,"out":1000699,"c_cpu":4.947530,"d_cpu":0.044902,"ok":true}
+{"who":"paca-9","file":"mingw-w64-gcc-tar-first50M","in":50000000,"out":13300808,"c_cpu":19.819603,"d_cpu":0.120114,"ok":false}
+{"who":"pacanew-9","file":"mingw-w64-gcc-tar-first50M","in":50000000,"out":13300808,"c_cpu":20.186855,"d_cpu":0.114242,"ok":false}
+{"who":"paca-9","file":"wiki-enwik9-at500M","in":50000000,"out":5031880,"c_cpu":8.302913,"d_cpu":0.074546,"ok":true}
+{"who":"pacanew-9","file":"wiki-enwik9-at500M","in":50000000,"out":5031880,"c_cpu":8.614734,"d_cpu":0.074997,"ok":true}

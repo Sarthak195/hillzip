@@ -1,0 +1,2 @@
+2026-12-05T13:53:47Z stopped pid 2900 after 400s: /tmp/tmp.qAzZKsUmzr/paca -9 c
+2026-12-05T13:56:22Z stopped pid 4373 after 155s: /tmp/tmp.qAzZKsUmzr/pacanew -9 c
