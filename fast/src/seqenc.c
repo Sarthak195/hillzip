@@ -250,6 +250,15 @@ int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode) {
 /* Read-only cost export for the parser: bit cost (times unit, rounded) of every symbol of every table as chosen by
  * the last seqs_encode call, out[t * FSE_MAXALPHA + s] = log2(2^tlog / norm). A symbol a table lacks is priced from
  * the pooled distribution of its stream; a context without a table uses the pooled price. Returns -1 before any call. */
+#ifndef PR_NONE
+#define PR_NONE 4.0
+#endif
+#ifndef PR_UNA
+#define PR_UNA 4.0
+#endif
+#ifndef PR_UNB
+#define PR_UNB 2.0
+#endif
 int seqs_export_costs(uint16_t *out, int unit) {
     if (!g_lvalid) return -1;
     for (int k = 0; k < NS; k++) {
@@ -267,9 +276,9 @@ int seqs_export_costs(uint16_t *out, int unit) {
         for (int t = t0; t < t1; t++) {
             for (int s = 0; s < alpha; s++) {
                 double c;
-                if (g_lkind[t] == TK_NONE) c = pool[s] + 1.0;
+                if (g_lkind[t] == TK_NONE) c = pool[s] + PR_NONE;
                 else if (g_lcur[t].norm[s]) c = slog - log2((double)g_lcur[t].norm[s]);
-                else { c = pool[s] + 4.0; if (c > slog + 2.0) c = slog + 2.0; }
+                else { c = pool[s] + PR_UNA; if (c > slog + PR_UNB) c = slog + PR_UNB; }
                 int v = (int)(c * unit + 0.5);
                 out[t * FSE_MAXALPHA + s] = (uint16_t)(v < 0 ? 0 : v > 30 * unit ? 30 * unit : v);
             }
