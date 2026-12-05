@@ -66,6 +66,27 @@ static inline uint32_t bt_step(mf *m, size_t pos, uint32_t maxlen, mf_match *out
     uint32_t i4 = (v * 0x85EBCA6Bu) >> (32 - m->hash_bits);
     uint32_t c3 = m->h3[i3], c4 = m->h4[i4];
     m->h3[i3] = (uint32_t)pos; m->h4[i4] = (uint32_t)pos;
+    {
+        /* hints only (no effect on the output): warm what the next positions will touch.
+         * h4 line three ahead, first candidate two ahead, children of the first candidate one ahead. */
+        const unsigned sh = 32 - m->hash_bits;
+        const size_t wm = m->wmask;
+        uint32_t v1, v2, v3;
+        memcpy(&v1, cur + 1, 4); memcpy(&v2, cur + 2, 4); memcpy(&v3, cur + 3, 4);
+        __builtin_prefetch(m->h4 + ((v3 * 0x85EBCA6Bu) >> sh));
+        uint32_t n2 = m->h4[(v2 * 0x85EBCA6Bu) >> sh];
+        if (n2 != NIL && pos - n2 < m->wsize) {
+            __builtin_prefetch(m->son + 2 * ((size_t)n2 & wm));
+            __builtin_prefetch(buf + n2);
+        }
+        uint32_t n1 = m->h4[(v1 * 0x85EBCA6Bu) >> sh];
+        if (n1 != NIL && pos - n1 < m->wsize) {
+            const uint32_t *pr = m->son + 2 * ((size_t)n1 & wm);
+            uint32_t k0 = pr[0], k1 = pr[1];
+            if (k0 != NIL) { __builtin_prefetch(m->son + 2 * ((size_t)k0 & wm)); __builtin_prefetch(buf + k0); }
+            if (k1 != NIL) { __builtin_prefetch(m->son + 2 * ((size_t)k1 & wm)); __builtin_prefetch(buf + k1); }
+        }
+    }
 
     uint32_t limit = maxlen < m->nice ? maxlen : m->nice;
     uint32_t count = 0, best = MF_MIN_LEN - 1;
@@ -92,20 +113,40 @@ static inline uint32_t bt_step(mf *m, size_t pos, uint32_t maxlen, mf_match *out
     int depth = m->depth;
     for (;;) {
         if (cand == NIL || pos - cand >= wsize || depth-- <= 0) { *ptr0 = NIL; *ptr1 = NIL; break; }
-        uint32_t *pair = son + 2 * ((size_t)cand & m->wmask);
-        uint32_t len = len0 < len1 ? len0 : len1;
+        const uint32_t *pair = son + 2 * ((size_t)cand & m->wmask);
         const uint8_t *pb = buf + cand;
-        if (pb[len] == cur[len]) {
-            len += 1;
-            len = len + mf_match_len(cur + len, pb + len, limit - len);
-            if (out && len > best) {
-                best = len;
-                out[count].len = len; out[count].dist = (uint32_t)(pos - cand); count++;
-            }
-            if (len >= limit) { *ptr1 = pair[0]; *ptr0 = pair[1]; break; }
+        /* both children are read up front, alongside the data, so the walk's critical path is
+         * one load plus a compare per level (the buffer has MF_PAD bytes of padding for the 8-byte loads) */
+        const uint32_t c0 = pair[0], c1 = pair[1];
+        uint32_t len = len0 < len1 ? len0 : len1;
+        uint64_t pw, cw;
+        memcpy(&pw, pb + len, 8);
+        memcpy(&cw, cur + len, 8);
+        const uint64_t x = pw ^ cw;
+        unsigned gt = 0;
+        if (x) {
+            len += (uint32_t)(__builtin_ctzll(x) >> 3);
+            gt = __builtin_bswap64(pw) < __builtin_bswap64(cw);
+        } else {
+            len += 8;
+            if (len < limit) len += mf_match_len(cur + len, pb + len, limit - len);
         }
-        if (pb[len] < cur[len]) { *ptr1 = cand; ptr1 = pair + 1; cand = *ptr1; len1 = len; }
-        else { *ptr0 = cand; ptr0 = pair; cand = *ptr0; len0 = len; }
+        if (len > limit) len = limit;
+        if (out && len > best) {
+            best = len;
+            out[count].len = len; out[count].dist = (uint32_t)(pos - cand); count++;
+        }
+        if (len >= limit) { *ptr1 = c0; *ptr0 = c1; break; }
+        if (!x) gt = pb[len] < cur[len];
+        /* descend without a data-dependent branch: the compare outcome is a coin flip */
+        uint32_t *wr = gt ? ptr1 : ptr0;
+        uint32_t *nx = (uint32_t *)pair + gt;
+        *wr = cand;
+        ptr1 = gt ? nx : ptr1;
+        ptr0 = gt ? ptr0 : nx;
+        len1 = gt ? len : len1;
+        len0 = gt ? len0 : len;
+        cand = gt ? c1 : c0;
     }
     if (count && best >= m->nice && maxlen > best) {
         /* the walk was capped at the nice length: extend the longest entry */

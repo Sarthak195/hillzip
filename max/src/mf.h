@@ -13,6 +13,7 @@
 #define MF_MIN_LEN 3 /* shortest match mf_find returns (shorter ones only come from rep distances) */
 #define MF_MAX_LEN 273 /* longest match the format codes */
 #define MF_MAX_MATCHES 288
+#define MF_PAD 16 /* mf_new needs this many readable bytes after buf[n-1] */
 
 typedef struct { uint32_t len, dist; } mf_match; /* dist: 1 = previous byte */
 

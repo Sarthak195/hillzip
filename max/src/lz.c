@@ -297,9 +297,10 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
     lz_ctx c;
     if (ctx_init(&c, p) < 0) return -1;
     /* parse from a huge-page copy of the input: the match finder reads it at random */
-    uint8_t *copy = (uint8_t *)mf_big_alloc(n);
+    uint8_t *copy = (uint8_t *)mf_big_alloc(n + MF_PAD);
     if (!copy) { free(c.m); return -1; }
     memcpy(copy, in, n);
+    memset(copy + n, 0, MF_PAD);
     in = copy;
     mf *mf = mf_new(in, n, p);
     prices *pr = (prices *)malloc(sizeof *pr);
