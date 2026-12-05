@@ -13,7 +13,6 @@ const A = args
 const REPO = 'C:/Users/Sarthak/Documents/hillzip'
 const WT = 'C:/Users/Sarthak/Documents/hillzip-wt'
 const R = A.round
-const SC = A.refHost ? `HZ_HOST=${A.refHost} bench/score` : 'bench/score'   // the integrator's scorer: one fixed VM
 
 const RESULT = {
   type: 'object',
@@ -59,7 +58,7 @@ function bestLine(track) {
 
 function proposerPrompt(job) {
   const wt = `${WT}/r${R}-${job.id}`
-  const setup = `Setup: \`git -C ${REPO} worktree add -b climb/r${R}-${job.id} ${wt} main\` (if git reports a lock, wait 5 s and retry). Work only inside ${wt}.`
+  const setup = `Setup: \`git -C ${REPO} worktree add -b climb/r${R}-${job.id} ${wt} main\` (if git reports a lock, wait 5 s and retry). Work only inside ${wt}.${A.timeLimit ? ' ' + A.timeLimit : ''}`
   const ret = `Return: id ("${job.id}"), track ("${job.track}"), branch, commit (full sha of your branch tip), ok, total_out, c_mbps, d_mbps (all from your last score of that tip), score_runs, summary (at most 3 sentences: what you changed, what moved, what you learned), per_file ("file:bytes" for all 12 files from that score, comma-separated).`
   if (job.kind === 'feature') {
     return `${COMMON}
@@ -96,14 +95,16 @@ ${ret}`
 
 function integratorPrompt(track, cands) {
   const b = A.best[track]
+  const host = A.refHost && (typeof A.refHost === 'object' ? A.refHost[track] : A.refHost)
+  const SC = host ? `HZ_HOST=${host} bench/score` : 'bench/score'   // this integrator's scorer: one fixed VM
   const cur = b ? `The current best on main: total_out ${b.total_out}, c ${b.c_mbps} MB/s, d ${b.d_mbps} MB/s, ok ${b.ok} (main ${b.commit}).` :
     `There is no ${track} code on main yet. The current best is "none": any verified ok candidate improves on it. Record whether it reaches the seed's own target: ${A.seedTarget || 'n/a'}.`
   return `${COMMON}
 
 You integrate round ${R} for track "${track}". ${cur}
 Candidate results from this round's jobs follow. They are claims: only scores you run yourself count.
-${A.refHost ? `Measure everything on one VM, so every comparison shares a machine: every score you run, in every step below, is \`${SC} ...\`. If that VM cannot be reached, do not switch VMs: stop, and report it in notes with improved false.
-` : ''}${A.refHost && b ? `Before step 1, score main's ${track} code on that VM: \`${SC} ${track} ${REPO}\`. Its total_out must equal ${b.total_out}; if it does not, stop, and report it in notes with improved false. Use its ok, c_mbps and d_mbps as the current best's in the rule below.
+${A.integratorTimeLimit ? A.integratorTimeLimit + '\n' : ''}${host ? `Measure everything on one VM, so every comparison shares a machine: every score you run, in every step below, is \`${SC} ...\`. If that VM cannot be reached, do not switch VMs: stop, and report it in notes with improved false.
+` : ''}${host && b ? `Before step 1, score main's ${track} code on that VM: \`${SC} ${track} ${REPO}\`. Its total_out must equal ${b.total_out}; if it does not, stop, and report it in notes with improved false. Use its ok, c_mbps and d_mbps as the current best's in the rule below. If its ok is false, or its c_mbps or d_mbps is more than 6% below the values above, that VM is not measuring normally: stop, and report it in notes with improved false.
 ` : ''}${JSON.stringify(cands, null, 1)}
 Acceptance rule (apply it exactly). A verified result V improves on X when V.ok is true and one of these holds:
 - V.total_out < X.total_out;
@@ -116,9 +117,9 @@ Steps:
 Candidates with kind "feature" are owner-approved features, not size improvements. Apply each one last, on top of the combined candidate; if no candidate improved, start the merge branch at main and apply the feature alone. Keep it if the re-score is ok and total_out grew by at most the feature's maxGrowth (in its candidate entry; 48 bytes if absent) over the candidate it was applied to. A feature that fixes code another job also changed or ported (for example a fix in max/src/filter.c when fast gained a port of that file) should be applied to that port too: that counts as porting an approved job. A kept feature counts as an improvement for step 3, so it is merged even when it is the only change. A feature whose track is "both" changed max/ and fast/ on one branch: take only your track's half, as a patch: \`git diff $(git merge-base HEAD <branch>) <branch> -- ${track}/ | git apply --3way\`, resolve any conflicts so that the feature and the merged jobs both work, then commit. Never use \`git checkout <branch> -- <dir>\`: it replaces the whole directory with the branch's older files and silently drops the merged jobs.
 ${(A.integratorNotes || {})[track] ? 'Merge order and speed budget for this round, from the main agent: ' + A.integratorNotes[track] : ''}
 Scope: combine only the approved jobs above. Porting an approved job's idea onto the merged base counts as combining when a plain merge does not apply. Do not add ideas of your own, however small; list them in notes as suggestions for the owner's next plan.
-3. If the final candidate improves on the current best, merge it into main from ${REPO} (the main worktree): \`git merge --no-ff climb/r${R}-${track}-merge -m "climb(${track}): round ${R}: <short summary>"\`. Main may have moved because another track was integrated first. That is fine: the tracks touch different directories. Never force, and never rewrite history.
-4. Append one JSON line per candidate to ${REPO}/climb/${track}.jsonl: {"round":${R},"id":...,"branch":...,"commit":...,"idea":...,"claimed_total_out":...,"verified_total_out":<number or null>,"c_mbps":...,"d_mbps":...,"ok":...,"kept":<bool>,"note":"<one line>"}. Then add one line {"round":${R},"id":"merge","commit":"<sha of the merged code>","total_out":...,"c_mbps":...,"d_mbps":...,"ok":...,"merged":[ids]}. Create the file if it is missing. Commit it on main with \`git add climb/${track}.jsonl\`.
-5. Remove this round's worktrees for your track: \`git -C ${REPO} worktree remove --force <path>\`. The branches stay.
+3. If the final candidate improves on the current best, merge it into main from ${REPO} (the main worktree): \`git merge --no-ff climb/r${R}-${track}-merge -m "climb(${track}): round ${R}: <short summary>"\`. The other track's integrator works at the same time and also merges into main from ${REPO}; main may have moved. That is fine: the tracks touch different directories. If a git command in ${REPO} reports index.lock or a merge in progress, wait 10 s and retry. Never force, and never rewrite history.
+4. Append one JSON line per candidate to ${REPO}/climb/${track}.jsonl: {"round":${R},"id":...,"branch":...,"commit":...,"idea":...,"claimed_total_out":...,"verified_total_out":<number or null>,"c_mbps":...,"d_mbps":...,"ok":...,"kept":<bool>,"note":"<one line>"}. Then add one line {"round":${R},"id":"merge","commit":"<sha of the merged code>","total_out":...,"c_mbps":...,"d_mbps":...,"ok":...,"merged":[ids]}. Create the file if it is missing. Commit it on main with \`git add climb/${track}.jsonl && git commit -m "journal(${track}): round ${R}" -- climb/${track}.jsonl\`, so the commit holds only your journal.
+5. Remove this round's worktrees for your track's own jobs and your merge worktree: \`git -C ${REPO} worktree remove --force <path>\`. Leave the worktrees of jobs whose track is "both": the other integrator may still use them, and the main agent removes them. The branches stay.
 Return:
 - track; main_commit (main HEAD after your journal commit); improved; accepted (ids); rejected ("id: reason").
 - ok, total_out, c_mbps, d_mbps for the ${track} code now on main, from your own final score; per_file ("file:bytes", comma-separated).
@@ -126,21 +127,25 @@ Return:
 }
 
 phase('Propose')
-log(`Round ${R}: ${A.jobs.length} approved jobs: ${A.jobs.map(j => j.id).join(', ')}`)
-const results = (await parallel(A.jobs.map(job => () =>
+// A workflow runs at most 6 agents at once. To run more jobs at once, start several runs with proposeOnly (each with
+// a subset of the jobs), then one run with every job and priorResults (their results joined) to integrate.
+log(`Round ${R}: ${A.priorResults ? 'integrating the results of' : 'proposing'} ${A.jobs.length} approved jobs: ${A.jobs.map(j => j.id).join(', ')}`)
+const results = A.priorResults || (await parallel(A.jobs.map(job => () =>
   agent(proposerPrompt(job), { ...(job.tier === 'hard' ? HARD : STANDARD), label: `r${R}:${job.id}`, phase: 'Propose', schema: RESULT })
 ))).filter(Boolean)
 const dropped = A.jobs.filter(j => !results.find(r => r.id === j.id)).map(j => j.id)
 if (dropped.length) log(`No result from: ${dropped.join(', ')}`)
+if (A.proposeOnly) return { round: R, results, dropped }
 
 phase('Integrate')
 const integration = {}
-for (const track of ['max', 'fast']) {
+// Both tracks integrate at the same time (they touch different directories); the prompt covers git contention on main.
+await parallel(['max', 'fast'].map(track => async () => {
   const cands = results.filter(r => r.track === track || r.track === 'both')
     .map(r => { const j = A.jobs.find(x => x.id === r.id) || {}; return { ...r, kind: j.kind || 'propose', maxGrowth: j.maxGrowth || 48 } })
-  if (!cands.length) continue
+  if (!cands.length) return
   integration[track] = await agent(integratorPrompt(track, cands), { ...((A.integratorTier || {})[track] === 'hard' ? HARD : STANDARD), label: `r${R}:integrate-${track}`, phase: 'Integrate', schema: INTEG })
   const it = integration[track]
   if (it) log(`${track}: improved=${it.improved} total_out=${it.total_out} c=${it.c_mbps} d=${it.d_mbps} accepted=[${it.accepted.join(',')}]`)
-}
+}))
 return { round: R, results, dropped, integration }
