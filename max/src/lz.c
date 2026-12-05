@@ -10,6 +10,9 @@
 #define LZ_MIN_LEN 2
 #define LZ_MAX_LEN 273 /* 2 + 8 + 8 + 256 - 1 */
 #define LZ_LC_MAX 8
+#define LZ_LP_MAX 4
+#define LZ_LIT_BITS 8 /* lc + lp <= 8 */
+#define LZ_LIT_SIZE 0x300 /* plain tree (0x100) + two matched-bit trees */
 #define LZ_PB_MAX 4
 #define LZ_SLOTS 64
 #define LZ_SPEC_SLOTS 14 /* slots < 14 code all footer bits with a reverse bit-tree */
@@ -19,7 +22,7 @@ enum { K_LIT = 0, K_MATCH = 1, K_REP = 2 };
 
 hz_params hz_params_default(void) {
     hz_params p = {
-        .lc = 3, .pb = 2,
+        .lc = 5, .lp = 2, .pb = 2,
         .chain_depth = 64, .nice_len = 128, .lazy_max = 64,
         .hash_bits = 22, .window_log = 26,
     };
@@ -38,7 +41,7 @@ typedef struct {
     prob_t is_match[LZ_NSTATE][1 << LZ_PB_MAX];
     prob_t is_rep[LZ_NSTATE];
     prob_t rep_sel[LZ_NSTATE][LZ_NREP - 1];
-    prob_t lit[1 << LZ_LC_MAX][256];
+    prob_t lit[1 << LZ_LIT_BITS][LZ_LIT_SIZE];
     len_model len, rep_len;
     prob_t dist_slot[4][LZ_SLOTS];          /* by min(len-2, 3) */
     prob_t dist_spec[LZ_SPEC_SLOTS][32];
@@ -49,11 +52,12 @@ typedef struct {
     lz_model *m;
     unsigned st;              /* history of last 3 symbol kinds, base 3 */
     uint32_t rep[LZ_NREP];    /* 0-based distances, most recent first */
-    unsigned lc, pmask;
+    unsigned lc, lmask, pmask; /* lmask: position mask for literal context */
 } lz_ctx;
 
 static int ctx_init(lz_ctx *c, const hz_params *p) {
-    if (p->lc < 0 || p->lc > LZ_LC_MAX || p->pb < 0 || p->pb > LZ_PB_MAX) return -1;
+    if (p->lc < 0 || p->lc > LZ_LC_MAX || p->lp < 0 || p->lp > LZ_LP_MAX || p->lc + p->lp > LZ_LIT_BITS ||
+        p->pb < 0 || p->pb > LZ_PB_MAX) return -1;
     c->m = (lz_model *)malloc(sizeof(lz_model));
     if (!c->m) return -1;
     prob_t *a = (prob_t *)c->m;
@@ -61,6 +65,7 @@ static int ctx_init(lz_ctx *c, const hz_params *p) {
     c->st = 0;
     for (int i = 0; i < LZ_NREP; i++) c->rep[i] = 0;
     c->lc = (unsigned)p->lc;
+    c->lmask = (1u << p->lp) - 1;
     c->pmask = (1u << p->pb) - 1;
     return 0;
 }
@@ -113,11 +118,46 @@ static void enc_dist(rc_enc *e, lz_model *m, uint32_t d, uint32_t len) {
     }
 }
 
+/* literal context: top lc bits of the previous byte, below lp low position bits */
+static inline unsigned lit_ctx(const lz_ctx *c, size_t pos, unsigned prev) {
+    return (((unsigned)pos & c->lmask) << c->lc) + (prev >> (8 - c->lc));
+}
+
+/* Literal right after a match or rep (LZMA's matched literal): the byte at the
+ * rep0 distance is the likeliest value, so while the coded bits agree with it
+ * they are coded under that byte's bit as extra context (0x100 / 0x200 trees).
+ * After the first disagreeing bit the plain tree (offs == 0) takes over. */
+static void enc_matched_lit(rc_enc *e, prob_t *probs, unsigned sym, unsigned mb) {
+    unsigned m = 1, offs = 0x100;
+    for (int i = 7; i >= 0; i--) {
+        unsigned bit = (sym >> i) & 1;
+        mb <<= 1;
+        unsigned mbit = mb & offs;
+        rc_enc_bit(e, &probs[offs + mbit + m], bit);
+        m = (m << 1) | bit;
+        offs &= bit ? mbit : ~mbit;
+    }
+}
+
+static inline uint32_t dec_matched_lit(rc_dec *d, prob_t *probs, unsigned mb) {
+    unsigned m = 1, offs = 0x100;
+    do {
+        mb <<= 1;
+        unsigned mbit = mb & offs;
+        unsigned bit = rc_dec_bit(d, &probs[offs + mbit + m]);
+        m = (m << 1) | bit;
+        offs &= bit ? mbit : ~mbit;
+    } while (m < 0x100);
+    return m & 0xFF;
+}
+
 static void put_lit(rc_enc *e, lz_ctx *c, const uint8_t *in, size_t pos) {
     lz_model *m = c->m;
     rc_enc_bit(e, &m->is_match[c->st][pos & c->pmask], 0);
     unsigned prev = pos ? in[pos - 1] : 0;
-    rc_enc_tree(e, m->lit[prev >> (8 - c->lc)], 8, in[pos]);
+    prob_t *probs = m->lit[lit_ctx(c, pos, prev)];
+    if (c->st % 3 != K_LIT) enc_matched_lit(e, probs, in[pos], in[pos - c->rep[0] - 1]);
+    else rc_enc_tree(e, probs, 8, in[pos]);
     hist_push(c, K_LIT);
 }
 
@@ -186,6 +226,8 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
     if (!mf) { free(c.m); return -1; }
     rc_enc e;
     rc_enc_init(&e);
+    rc_enc_put(&e, (uint8_t)(p->lc | (p->lp << 4))); /* model parameters travel in the stream */
+    rc_enc_put(&e, (uint8_t)p->pb);
 
     size_t pos = 0;
     while (pos < n) {
@@ -233,19 +275,26 @@ static inline uint32_t dec_dist(rc_dec *d, lz_model *m, uint32_t len) {
 
 int lz_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n, const hz_params *p) {
     if (out_n == 0) return 0;
+    (void)p;
+    if (in_n < 2) return -1;
+    hz_params sp = hz_params_default();
+    sp.lc = in[0] & 15; sp.lp = in[0] >> 4; sp.pb = in[1];
     lz_ctx c;
-    if (ctx_init(&c, p) < 0) return -1;
+    if (ctx_init(&c, &sp) < 0) return -1;
     lz_model *m = c.m;
     rc_dec d;
     int rc = -1;
-    if (rc_dec_init(&d, in, in_n) < 0) goto done;
+    if (rc_dec_init(&d, in + 2, in_n - 2) < 0) goto done;
 
     size_t pos = 0;
     while (pos < out_n) {
         unsigned pctx = (unsigned)pos & c.pmask;
         if (!rc_dec_bit(&d, &m->is_match[c.st][pctx])) {
             unsigned prev = pos ? out[pos - 1] : 0;
-            out[pos++] = (uint8_t)rc_dec_tree(&d, m->lit[prev >> (8 - c.lc)], 8);
+            prob_t *probs = m->lit[lit_ctx(&c, pos, prev)];
+            if (c.st % 3 != K_LIT) out[pos] = (uint8_t)dec_matched_lit(&d, probs, out[pos - c.rep[0] - 1]);
+            else out[pos] = (uint8_t)rc_dec_tree(&d, probs, 8);
+            pos++;
             hist_push(&c, K_LIT);
         } else {
             uint32_t len, dist;
