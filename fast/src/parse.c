@@ -58,6 +58,7 @@ int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, 
     if (n > 0xFFFFFFF0u) return -1;
     enc_t e = { in, NULL, { 1, 4, 8 }, p->nice_len, p->lazy };
     e.m = mf_new(in, n, p);
+    seqs_reset();
     hf_seq *seqs = (hf_seq *)malloc(sizeof(hf_seq) * (HF_BLOCK / HF_MINMATCH + 2));
     uint8_t *lits = (uint8_t *)malloc(HF_BLOCK);
     if (!e.m || !seqs || !lits) goto fail;

@@ -143,6 +143,7 @@ int lits_decode(const uint8_t **pp, const uint8_t *end, unsigned mode, uint32_t 
 /* ---- seqenc.c: sequences section payload (caller writes nseq and the mode) ---- */
 typedef struct { uint32_t ll, ml, ofv; } hf_seq; /* ml is length - HF_MINMATCH */
 int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode);
+void seqs_reset(void); /* forget the previous block's tables; call at the start of a stream */
 
 /* ---- parse.c / dec.c ---- */
 int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, size_t *out_n);
