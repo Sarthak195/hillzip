@@ -3,7 +3,11 @@
 # bench/fuzz-paca-vm.sh: every level in LEVELS (default 1 6 8 9 10: Turbo, Fast, Fast-DP, v3, Ultra), a tenth seed
 # from the blind MinGW slice when SEED_MINGW points to it, a frame with no block table (Ultra) also gets the fix family,
 # and the levels in PORT (default 1 6 8) also go through an ASan build of the portable C path, because ASan cannot see
-# inside paca's hand-written Turbo assembly or its JIT-generated decoders. Two families of cases per seed and level:
+# inside paca's hand-written Turbo assembly or its JIT-generated decoders. Round 2 (after round 1's report): crcfix also
+# repairs Turbo (-1, "PTB5") frames, whose CRC32C covers the 16 header bytes plus the payload and sits at bytes 16..19,
+# so -1 gets the fix family too; and the UBSan build uses -fno-sanitize=function, because clang's function-type check
+# made that build fail to decode valid -6/-8/-9 streams (paca's JIT copies compiled code), which hid those levels from
+# UBSan in round 1. Two families of cases per seed and level:
 #   raw: the same 6 mutation kinds as fuzz-vm.sh with format-agnostic offsets. PACA checks a CRC32C
 #        of the whole compressed payload before any block decoder runs, so these mostly test that check.
 #   fix: mutations inside the blocks (or a forged original size), then both PACA CRCs recomputed, so
@@ -33,7 +37,7 @@ build() { # <flags> <output> <with_asm 0|1>
 COMMON="-O1 -g -mcpu=native -std=gnu11 -fno-omit-frame-pointer"
 build "$COMMON -fsanitize=address" "$W/paca-asan" 1 2> "$W/build.log" || { echo "asan build failed"; tail -20 "$W/build.log"; exit 1; }
 build "$COMMON -fsanitize=address -DPACA_PORTABLE_C=1" "$W/paca-asan-port" 0 2> "$W/build.log" || { echo "portable asan build failed"; tail -20 "$W/build.log"; exit 1; }
-build "$COMMON -fsanitize=undefined -fsanitize-recover=all" "$W/paca-ubsan" 1 2> "$W/build.log" || { echo "ubsan build failed"; tail -20 "$W/build.log"; exit 1; }
+build "$COMMON -fsanitize=undefined -fno-sanitize=function -fsanitize-recover=all" "$W/paca-ubsan" 1 2> "$W/build.log" || { echo "ubsan build failed"; tail -20 "$W/build.log"; exit 1; }
 cat > "$W/crcfix.c" <<'CEOF'
 /* Recompute PACA's payload CRC32C (bytes 24..27, over everything after the 32-byte header) and
    header CRC32C (bytes 28..31, over bytes 0..27) in place. */
@@ -59,7 +63,14 @@ int main(int argc, char **argv) {
         fseek(f, 0, SEEK_END); long n = ftell(f); rewind(f);
         uint8_t *b = malloc(n > 0 ? (size_t)n : 1u);
         if (!b || fread(b, 1, (size_t)n, f) != (size_t)n) return 1;
-        if (n >= 32) {
+        if (n >= 20 && b[0] == 'P' && b[1] == 'T' && b[2] == 'B' && b[3] == '5') {
+            /* Turbo frame: CRC32C over header bytes 0..15, then the payload after byte 20, stored at 16..19. */
+            uint32_t c = 0xFFFFFFFFu;
+            for (size_t i = 0; i < 16; i++) c = T[(c ^ b[i]) & 0xFFu] ^ (c >> 8);
+            for (size_t i = 20; i < (size_t)n; i++) c = T[(c ^ b[i]) & 0xFFu] ^ (c >> 8);
+            put32(b + 16, ~c);
+            rewind(f); fwrite(b, 1, 20, f);
+        } else if (n >= 32) {
             put32(b + 24, crc32c(b + 32, (size_t)n - 32u));
             put32(b + 28, crc32c(b, 28));
             rewind(f); fwrite(b, 1, 32, f);
@@ -122,11 +133,14 @@ for z_name in sorted(f for f in os.listdir(w) if f.endswith('.z')):
             p = random.randrange(0, min(len(b), 64) - 3)
             b[p:p + 4] = struct.pack('<I', random.choice([0, 1, 4, 255, len(b), len(b) * 4, 2**31, 2**32 - 1, random.getrandbits(32)]))
         save(b, f'raw{kind}', lvl, seed)
-    nb = struct.unpack_from('<I', z, 20)[0]
-    body = 32 + 4 * nb
+    turbo = z[:4] == b'PTB5'
+    nb = 0 if turbo else struct.unpack_from('<I', z, 20)[0]
+    body = 20 if turbo else 32 + 4 * nb
     if z_name not in fixok or len(z) <= body:
         continue
-    if nb == 0:                                  # Ultra frame: one payload after the header, no block table
+    if turbo:                                    # Turbo frame: one payload after the 20-byte header
+        starts = [20]
+    elif nb == 0:                                # Ultra frame: one payload after the header, no block table
         starts = [32]
     else:
         starts, p = [], body

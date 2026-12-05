@@ -1,0 +1,23 @@
+seed sm: first 1 MiB of /home/hzext/v4fuzz/seed-mingw
+ASan positive control: heap overflow caught (exit 99)
+crcfix reproduces the CRCs of 10 of 10 valid streams
+undefined behaviour on VALID streams (count, site):
+12000 cases
+crcfix applied to 6000 fix cases
+findings in /home/hzext/fuzz-findings/run-20261205-181913
+paca-asan L1 fix WRONG: 2071 cases
+paca-asan L1 fix reject-block: 3498 cases
+paca-asan L1 fix reject-frame: 358 cases
+paca-asan L1 fix same: 73 cases
+paca-asan L1 raw reject-block: 4549 cases
+paca-asan L1 raw reject-frame: 1434 cases
+paca-asan L1 raw same: 17 cases
+paca-asan-port L1 fix WRONG: 2071 cases
+paca-asan-port L1 fix reject-block: 3498 cases
+paca-asan-port L1 fix reject-frame: 358 cases
+paca-asan-port L1 fix same: 73 cases
+paca-asan-port L1 raw reject-block: 4549 cases
+paca-asan-port L1 raw reject-frame: 1434 cases
+paca-asan-port L1 raw same: 17 cases
+distinct ASan reports (count, summary):
+undefined behaviour on MALFORMED cases at sites never hit by valid streams (count, family and site):

@@ -11,6 +11,8 @@ Runable's own compressor, tested on the same machines and with the same harness 
   - defines `MAP_JIT` as 0 where it is missing.
 
   The codec only uses the JIT under `__APPLE__ && __aarch64__` (`codec/paca_tans.c:6-10`), so on Linux paca runs its plain-C tANS decode loops plus its NEON code. Its published speeds are from an Apple M4 with the JIT, measured in-process.
+
+  Correction (after the submission, from the v4 review in `results/v4/`): this holds for 7253b5b only. From 93e6b64 on, the JIT is compiled in on Linux ARM64 as well (`compiler/arm64_emit.h:8-14`), so the 93e6b64 runs in `results/x/` may have used it. Whether it ran there is unknown, because the code falls back to plain C without saying so. The v4 build in `results/v4/` has the JIT linked in.
 - **Compiler.** paca's Makefile uses `cc`, which is gcc 13 on this VM. With clang the build also needs `-D_GNU_SOURCE`, because `posix_memalign` is otherwise undeclared under `-std=c11`. The build used here is `make -j8 all CC=clang CPU_FLAGS="-mcpu=native -D_GNU_SOURCE"`. On five Silesia files (mozilla, webster, x-ray, sao, dickens), compression speed was the same with either compiler. Decompression with clang was:
   - 13% faster in total at -9, and 19% faster at -6;
   - faster on mozilla, webster and dickens;

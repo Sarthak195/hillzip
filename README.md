@@ -31,7 +31,7 @@ After the first publish I asked for one more round aimed at paca -9, Runable's o
 | Blind set bytes | 17,242,646 | 19,333,387 (one file corrupted) | **15,959,881** |
 | Blind set compress / decompress, MB/s | 2.47 / **863** | **4.46** / 622 | 0.74 / 672 |
 
-**fast now beats paca on two of the three counts:** it is smaller (0.25% on Silesia, 10.8% on the blind set) and decompresses faster (18% and 39%), but paca compresses 1.4 to 1.8 times faster. Reaching paca's compression speed needs a cheaper match finder, which did not fit in the time left. max is smaller than paca on Silesia (5.7%) and the blind set (17.5%) but decompresses about 4 times slower; on paca's own corpus paca is smaller than both tracks (below). paca also corrupted the MinGW slice without an error, and its newest commit still does (below).
+**fast now beats paca on two of the three counts:** it is smaller (0.25% on Silesia, 10.8% on the blind set) and decompresses faster (18% and 39%), but paca compresses 1.4 to 1.8 times faster. Reaching paca's compression speed needs a cheaper match finder, which did not fit in the time left. max is smaller than paca on Silesia (5.7%) and the blind set (17.5%) but decompresses about 4 times slower; on paca's own corpus paca is smaller than both tracks (below). paca also corrupted the MinGW slice without an error, and its newest commit still does (below). paca v4, pushed after the deadline, adds a level -10 that is smaller than max on most data sets but decompresses up to 3 times slower. v4 still corrupts the MinGW slice, now at -6 and -8 too, and the cause is a reversed test in paca's x86 filter ("paca v4, pushed after the submission", below).
 
 The record of how this was built is half the deliverable. [`prompts.md`](prompts.md) holds every prompt I typed (verbatim, typos included), every question the agent asked me with my answer, the round plans I approved, and a decision log that says who decided what.
 
@@ -69,6 +69,42 @@ Compress / decompress, MB/s of CPU time (one compress run, best of three decompr
 - **The three new slices.** max is smallest on all three, 3.3% under xz -9e in total; on the blind set it was 3.0% bigger. fast is bigger than brotli -11 on all three, but by 1.0% in total against 8.0% on the blind set; it compresses 3.3 times as fast and decompresses 42% faster. On the two slices paca finished, max is smaller than paca (1.7% and 3.3%) and fast is bigger (1.5% and 1.7%).
 - **paca stalled on the new MinGW slice.** Neither build finished compressing it. The old one was stopped after 400 s of CPU and the new one after 155 s; paca compresses each of the other 50 MB slices in 5 to 20 s. A watchdog added during the run stopped them (`bench/x/x-paca-watchdog.sh`), so paca has no size for that file.
 
+### paca v4, pushed after the submission
+
+paca's authors pushed v4 (commit d49c133, "PACA v4: 100% 4-Arena Pareto Sweep") at 19:35 IST on 2026-12-05, after the deadline and after the checks above. It adds levels -1 to -10 and four new engines; -9 is still the default and runs the same encoder as before. At 22:46 I asked for it to be checked (section 3 of [`prompts.md`](prompts.md), decisions 53 to 61). The agent did four things:
+- a read-only code review by a workflow of readers, skeptics and judges (`prompts/workflows/paca-v4-review.js`, `results/v4/review.json`);
+- a build on the same VMs, as `hzext`, with `make all CC=clang` and no other change. paca's default `make` (gcc 13) fails on Linux because its new Turbo assembly uses Apple-only syntax (`tbl.16b`). This build runs paca's ARM64 JIT;
+- every codec on seven data sets, file by file as in the section above;
+- a malformed-input fuzz of all the new decoders.
+
+Scripts are in [`bench/v4/`](bench/v4/), and every row is in [`results/v4/`](results/v4/) (`summary.md` has the per-file tables). There is one compress run and three decompress runs per file, so speeds are rougher than in the main tables. Bytes, smallest in bold:
+
+| Data set | max | fast | paca -10 | paca -9 | paca -8 | xz -9e | brotli -11 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Silesia (12 files, 212 MB) | 46,108,996 | 48,760,783 | **43,872,026** | 48,882,035 | 50,928,725 | 48,456,004 | 49,564,563 |
+| Held-out folder (15 files with enwik8, 161 MB) | 39,566,796 | 41,201,279 | **38,042,572** | 40,176,342 | 44,274,190 | 39,952,992 | 41,220,541 |
+| Blind set (3 slices, 150 MB) | 15,951,634 | 17,242,646 | **14,931,886** | corrupted one file | corrupted one file | 15,482,124 | 15,959,881 |
+| Wikipedia and Linux slices at 900 / 1,000 MB | 17,855,837 | 18,566,714 | **17,628,046** | 18,272,404 | 19,445,600 | 18,072,652 | 18,317,530 |
+| MinGW slice at 100 MB | **12,443,969** | 13,709,203 | 12,714,531 | stopped at 300 s | stopped at 300 s | 13,258,184 | 13,640,483 |
+| paca's own corpus, train split | 2,381,738 | 2,573,135 | **2,070,856** | 2,093,256 | 2,124,336 | 2,498,204 | 2,505,933 |
+| paca's own corpus, holdout split | 2,352,508 | 2,546,055 | **1,993,764** | 2,006,970 | 2,024,284 | 2,477,912 | 2,475,071 |
+
+Compress / decompress, MB/s of CPU time:
+
+| Data set | max | fast | paca -10 | paca -9 | paca -8 | xz -9e | brotli -11 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Silesia | 2.72 / 107 | 2.31 / 561 | 2.45 / 67 | 3.19 / 477 | 2.29 / 660 | 2.08 / 93 | 0.63 / 337 |
+| Held-out folder | 2.90 / 104 | 1.78 / 492 | 4.28 / 48 | 2.35 / 355 | 1.87 / 586 | 1.80 / 97 | 0.62 / 349 |
+| Blind set | 2.60 / 193 | 2.35 / 807 | 2.88 / 73 | n/a | n/a | 2.24 / 172 | 0.72 / 634 |
+| Wikipedia and Linux slices | 2.96 / 135 | 1.84 / 632 | 11.29 / 45 | 3.13 / 403 | 1.80 / 705 | 1.83 / 121 | 0.68 / 439 |
+| MinGW slice at 100 MB | 2.93 / 94 | 2.36 / 388 | 1.27 / 86 | n/a | n/a | 2.84 / 83 | 0.52 / 289 |
+
+- **paca -10 is now smaller than max on most data.** It is 4.85% smaller on Silesia, 3.85% on the held-out folder, 6.39% on the blind set and 1.28% on the two slices. Over the five data sets that are not paca's own, -10 is 3.6% smaller than max, and max is 2.4% smaller than xz -9e. max decompresses 1.1 to 3.0 times faster than -10. max is still smaller on the MinGW slice at 100 MB (by 2.2%), on both Linux source slices (-10 is twice max's size on one), on 5 of the 12 Silesia files (mozilla, mr, ooffice, samba, xml) and on 8 of the 15 held-out files.
+- **fast against v4.** fast is smaller than paca -8 (4.3 to 6.9%), the new level paca's README pitches against zstd -19, on Silesia, the held-out folder, the blind set and the two slices, at about the same compression speed; -8 decompresses 7 to 19% faster. On paca's own corpus -8 is smaller. Against -9, the level round 4 aimed at, nothing changed: v4 -9 writes the same bytes as 7253b5b at the same speeds (3.19 / 477 against 3.20 / 463 on Silesia in the same run), so the comparison in "Against paca" still holds.
+- **The MinGW bug is still there in v4, now at more levels, and the cause is found.** -9, and the new Fast engine at -6 and -8, decode the blind MinGW slice to wrong output with exit code 0 (100, 90 and 91 bytes differ). None of them finishes compressing the MinGW slice at 100 MB in 300 s. -1 and -10 round-trip both slices. The first wrong byte is inside `mingw64/bin/c++.exe`, and a 64 KiB window around it is enough to reproduce the error (`results/v4/v4-detail.txt`). The code review traced it to paca's x86 branch filter. `codec/paca_transforms.c:724` skips a call when the checked byte is *not* 0x00 or 0xFF, the reverse of the LZMA SDK filter it is modelled on. So the decoder skips calls the encoder converted, and the encoder's retry loop can cycle forever. A build with only that test flipped round-trips both MinGW slices at -6, -8 and -9 and compresses the 100 MB slice in 3 to 26 s (`bench/v4/bcjfix-test.sh`, `results/v4/v4-bcjfix.txt`). The same test is in all three paca commits we tested. paca still never checks the stored CRC32C of the original data, so nothing reports the error.
+- **Malformed input.** 51,000 corrupted v4 streams over the five levels (two rounds; 24,000 of them with paca's checksums recomputed so they reach the block decoders) gave no AddressSanitizer report, crash or hang, through the normal build and, for -1, -6 and -8, an ASan build of paca's portable C path, which ASan can fully see (`results/v4/v4-fuzz-*.txt`, `bench/v4/fuzz-paca-v4-vm.sh`). UndefinedBehaviorSanitizer found only misaligned struct accesses and one null-pointer offset on valid streams, as in the older builds, and nothing new on corrupted ones. Many repaired cases decode to wrong output with exit code 0, which is expected: paca does not check the decoded data.
+- **paca's own corpus and its holdout claim.** -10 wins on paca's corpus, as -9 did, from the generated CSV and float-tensor files. The review recomputed paca's published holdout arena: 99.5% of the bytes -10 saves against xz -6 there come from those two generated files. On the other five files -10 is level with xz -6 and brotli -11.
+
 ### Blind set, per file (the one blind measurement; fast as of round 3)
 
 Bytes, then compress / decompress speed in MB/s. One VM per file, all five codecs interleaved on it:
@@ -80,7 +116,7 @@ Bytes, then compress / decompress speed in MB/s. One VM per file, all five codec
 | MinGW-w64 gcc 16.2.0 package, first 50 MB | 10,479,402 (2.88 / 114) | 11,179,743 (1.32 / 365) | **9,972,360** (3.02 / 105) | 10,263,260 (0.67 / 394) | 13,300,808 (2.38 / 412), **round trip failed** |
 | **Total** (150,000,000 B) | 15,951,634 (2.65 / 198) | 17,076,490 (1.38 / 552) | **15,482,124** (2.36 / 173) | 15,959,881 (0.73 / 657) | 19,333,387 |
 
-**paca -9 corrupted the MinGW slice without an error.** It compressed and decompressed it with exit code 0 both times, but the output differs from the input in 100 bytes, the first at byte 349,380. A separate re-run reproduced this (`bench/final/paca-mingw.sh`). paca checks a CRC32C of the compressed stream; it also stores a CRC32C of the original data but never checks it (`codec/paca_codec.c:1180`, see `results/paca/NOTES.md`), so nothing reported the error. This is paca at commit 7253b5b, built with clang and a local patch so it builds on Linux (decision 26). paca's newest commit, 93e6b64 (pushed on 2026-12-05), built with only `-D_GNU_SOURCE` added, writes the same bytes and fails the same way (`results/x/x-paca-detail.txt`).
+**paca -9 corrupted the MinGW slice without an error.** It compressed and decompressed it with exit code 0 both times, but the output differs from the input in 100 bytes, the first at byte 349,380. A separate re-run reproduced this (`bench/final/paca-mingw.sh`). paca checks a CRC32C of the compressed stream; it also stores a CRC32C of the original data but never checks it (`codec/paca_codec.c:1180`, see `results/paca/NOTES.md`), so nothing reported the error. This is paca at commit 7253b5b, built with clang and a local patch so it builds on Linux (decision 26). paca's newest commit, 93e6b64 (pushed on 2026-12-05), built with only `-D_GNU_SOURCE` added, writes the same bytes and fails the same way (`results/x/x-paca-detail.txt`). The cause, found after the submission, is a reversed test in paca's x86 branch filter; see "paca v4, pushed after the submission".
 
 ### Silesia
 
@@ -123,7 +159,7 @@ I worked with one main agent, Claude Opus in Claude Code. It ran sub-agents for 
 
 - **The goal.** I would not fix a size target (*"i cant stick to a target"*) and asked for *"best of both world- good speed and low time and greater compression"*. That became two tracks, each gated on its competitor's own measured speeds, so no candidate can win on size by being slower (decisions 7 and 9 in `prompts.md`).
 - **Every round's plan.** Planner sub-agents proposed jobs from the per-file gaps against the competitor; I picked which ran (decisions 10, 13, 18 and 23). When an integrator added an idea nobody approved, I decided whether to keep it (decision 17).
-- **Questions that changed the work.** *"have we tested against the dataset used by brotli themselves"* led to a research workflow on brotli's own benchmark data, then to Canterbury measured file by file. *"test it against ours https://github.com/runablehq/paca"* led to a code review, head-to-heads and a sanitizer fuzz of Runable's own compressor, and *"I wanted to beat paca, can we do that"* led to round 4, which made fast smaller than paca and faster to decompress.
+- **Questions that changed the work.** *"have we tested against the dataset used by brotli themselves"* led to a research workflow on brotli's own benchmark data, then to Canterbury measured file by file. *"test it against ours https://github.com/runablehq/paca"* led to a code review, head-to-heads and a sanitizer fuzz of Runable's own compressor, and *"I wanted to beat paca, can we do that"* led to round 4, which made fast smaller than paca and faster to decompress. After the deadline, *"paca seems to have an update, check that"* led to the v4 review, benchmarks and fuzz, and to the one-line cause of paca's MinGW corruption.
 - **The final test.** When I asked to wrap up (*"try to start wrap up"*), I chose one more full round and then a fresh blind test set over reusing the held-out data. That set is what showed the overfit above.
 - **Limits.** The machines (a Google Cloud ARM VM, later *"only use 3 4 core vms, honor the 12 core limit"*) and the deadline (*"Submission is 8 pm today"*).
 
@@ -225,7 +261,7 @@ Then `bench/score max .` (or `fast`) from the checkout scores a tree, and `bench
 - **Tuned on Silesia.** The blind set shows the gains do not all carry over; see Results.
 - **Round 4 came after the blind run.** It was planned after the blind results were in, so fast's blind numbers after round 4 are a second measurement, not a blind one. max did not change.
 - **One check traded for speed.** Round 4's decoder speed-up removed a check added in round 3: a malformed fast stream that selects an unused table now decodes to garbage within bounds, which the checksum then rejects.
-- **The extra data sets were run once.** Their sizes are exact, but each speed there comes from one compress run, against three in the main tables.
+- **The extra data sets and the paca v4 check were run once.** Their sizes are exact, but each speed there comes from one compress run, against three in the main tables.
 - **Speeds come from cloud VMs.** Two VMs of the same type differed by up to about 6%, and one VM drifted 5 to 7% between runs, so compare numbers within one table only. Every head-to-head here interleaves the codecs file by file on one VM.
 - **Whole-file compressors.** They read the whole input into memory: no streaming, inputs under 4 GiB, one thread.
 - **No stable format.** The stream formats changed every round.
