@@ -7,24 +7,31 @@ typedef struct {
     uint8_t *op, *oend;
     const uint8_t *obase, *lp, *lend;
     uint32_t rep[HF_NREP];
+    lctx_t *lc;        /* context-coded literals (cx mode) */
+    uint32_t lleft;    /* literals left in the block (cx mode) */
 } dec_t;
 
 /* Run one sequence with its distance already resolved (rep_apply); ml is length - HF_MINMATCH. Returns -1 on any violation. */
-static inline __attribute__((always_inline)) int exec_d(dec_t *s, uint32_t ll, uint32_t ml, uint32_t d) {
+static inline __attribute__((always_inline)) int exec_d(dec_t *s, uint32_t ll, uint32_t ml, uint32_t d, const int cx) {
     uint8_t *op = s->op;
     const uint8_t *lp = s->lp;
     size_t mlen = (size_t)ml + HF_MINMATCH;
-    if (UNLIKELY(ll > (size_t)(s->lend - lp))) return -1;
+    if (UNLIKELY(ll > (cx ? (size_t)s->lleft : (size_t)(s->lend - lp)))) return -1;
     if (UNLIKELY(ll + mlen > (size_t)(s->oend - op))) return -1;
     if (UNLIKELY(d > (size_t)(op + ll - s->obase))) return -1;
-    memcpy(op, lp, 16);
-    if (UNLIKELY(ll > 16)) {
-        uint8_t *t = op + 16, *te = op + ll;
-        const uint8_t *q = lp + 16;
-        do { memcpy(t, q, 16); t += 16; q += 16; } while (t < te);
+    if (cx) {
+        lc_run(s->lc, op, s->obase, ll);
+        s->lleft -= ll;
+    } else {
+        memcpy(op, lp, 16);
+        if (UNLIKELY(ll > 16)) {
+            uint8_t *t = op + 16, *te = op + ll;
+            const uint8_t *q = lp + 16;
+            do { memcpy(t, q, 16); t += 16; q += 16; } while (t < te);
+        }
+        s->lp = lp + ll;
     }
     op += ll;
-    s->lp = lp + ll;
     uint8_t *t = op, *te = op + mlen;
     const uint8_t *q = op - d;
     if (LIKELY(d >= 16)) {
@@ -51,8 +58,8 @@ static inline __attribute__((always_inline)) uint32_t rep_sel(uint32_t rep[HF_NR
     return d;
 }
 
-static inline __attribute__((always_inline)) int exec_seq(dec_t *s, uint32_t ll, uint32_t ml, uint32_t ofv) {
-    return exec_d(s, ll, ml, rep_apply(s->rep, ofv));
+static inline __attribute__((always_inline)) int exec_seq(dec_t *s, uint32_t ll, uint32_t ml, uint32_t ofv, const int cx) {
+    return exec_d(s, ll, ml, rep_apply(s->rep, ofv), cx);
 }
 
 typedef struct { int valid[NTAB], tlog[NTAB]; fd_t dt[NTAB][1 << FSE_MAXLOG]; } dtab_t;
@@ -110,13 +117,13 @@ static int read_norm(br_t *b, uint16_t *norm, int alpha, int tlog) {
     return rem ? -1 : 0;
 }
 
-static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *end, unsigned mode, uint32_t nseq) {
+static inline __attribute__((always_inline)) int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *end, unsigned mode, uint32_t nseq, const int cx) {
     const uint8_t *p = *pp;
     if (mode == SM_RAW) {
         for (uint32_t i = 0; i < nseq; i++) {
             uint32_t ll, ml, ofv;
             if (get_varint(&p, end, &ll) || get_varint(&p, end, &ml) || get_varint(&p, end, &ofv)) return -1;
-            if (exec_seq(s, ll, ml, ofv)) return -1;
+            if (exec_seq(s, ll, ml, ofv, cx)) return -1;
         }
         *pp = p;
         return 0;
@@ -196,7 +203,7 @@ static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *e
         if (last) m--;
         for (uint32_t j = 0; j < m; j++) SEQ(0, j);
         if (last) SEQ(1, m);
-        for (uint32_t j = 0; j < n; j++) if (exec_d(s, q[j].ll, q[j].ml, q[j].d)) return -1;
+        for (uint32_t j = 0; j < n; j++) if (exec_d(s, q[j].ll, q[j].ml, q[j].d, cx)) return -1;
         done += n;
     }
 #undef SEQ
@@ -206,30 +213,38 @@ static int seqs_run(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *e
     return 0;
 }
 
+static int seqs_run_lit(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *end, unsigned mode, uint32_t nseq) { return seqs_run(s, tabs, pp, end, mode, nseq, 0); }
+static int seqs_run_ctx(dec_t *s, dtab_t *tabs, const uint8_t **pp, const uint8_t *end, unsigned mode, uint32_t nseq) { return seqs_run(s, tabs, pp, end, mode, nseq, 1); }
+
 int hf_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n) {
     const uint8_t *ip = in, *iend = in + in_n;
-    dec_t s = { out, out + out_n, out, NULL, NULL, { 1, 4, 8 } };
+    dec_t s = { out, out + out_n, out, NULL, NULL, { 1, 4, 8 }, NULL, 0 };
     int rc = -1;
     uint8_t *litbuf = (uint8_t *)malloc(HF_BLOCK + HF_SLACK);
     dtab_t *tabs = (dtab_t *)calloc(1, sizeof *tabs);
-    if (!litbuf || !tabs) { free(litbuf); free(tabs); return -1; }
+    s.lc = (lctx_t *)malloc(sizeof(lctx_t));
+    if (!litbuf || !tabs || !s.lc) { free(litbuf); free(tabs); free(s.lc); return -1; }
+    s.lc->valid = 0;
     while (s.op < s.oend) {
         if (ip >= iend) goto done;
         unsigned hb = *ip++;
         uint32_t nlits, nseq;
-        if (hb & ~7u) goto done;
+        if (hb & ~15u) goto done;
+        if ((hb & 8) && (hb & 3) != LM_CTX) goto done;
         if (get_varint(&ip, iend, &nlits) || nlits > HF_BLOCK) goto done;
-        if (lits_decode(&ip, iend, hb & 3, nlits, litbuf, &s.lp)) goto done;
-        s.lend = s.lp + nlits;
+        const int cx = (hb & 3) == LM_CTX;
+        if (cx) { if (lits_ctx_init(s.lc, &ip, iend, nlits, (hb >> 3) & 1)) goto done; s.lleft = nlits; }
+        else { if (lits_decode(&ip, iend, hb & 3, nlits, litbuf, &s.lp)) goto done; s.lend = s.lp + nlits; }
         if (get_varint(&ip, iend, &nseq) || nseq > HF_BLOCK) goto done;
-        if (nseq && seqs_run(&s, tabs, &ip, iend, (hb >> 2) & 1, nseq)) goto done;
-        size_t rem = (size_t)(s.lend - s.lp);
+        if (nseq && (cx ? seqs_run_ctx : seqs_run_lit)(&s, tabs, &ip, iend, (hb >> 2) & 1, nseq)) goto done;
+        size_t rem = cx ? (size_t)s.lleft : (size_t)(s.lend - s.lp);
         if (rem > (size_t)(s.oend - s.op)) goto done;
-        memcpy(s.op, s.lp, rem);
+        if (cx) { lc_run(s.lc, s.op, s.obase, (uint32_t)rem); if (br_overrun(&s.lc->b)) goto done; }
+        else memcpy(s.op, s.lp, rem);
         s.op += rem;
     }
     rc = ip == iend ? 0 : -1;
 done:
-    free(litbuf); free(tabs);
+    free(litbuf); free(tabs); free(s.lc);
     return rc;
 }

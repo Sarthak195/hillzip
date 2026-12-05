@@ -37,6 +37,9 @@ hf_params hf_params_default(void) {
 
 typedef struct {
     uint16_t lit[HF_LIT_ALPHA], ll[HF_LL_ALPHA], ml[HF_ML_ALPHA], of[HF_OF_ALPHA]; /* code price, extra bits excluded */
+    int cx;                                 /* literals priced by the context tables clit (the decoder's tables), else by lit */
+    uint16_t clit[LC_MAXK][HF_LIT_ALPHA];
+    uint8_t ctab[2 * 16 * 256];
 } prices_t;
 
 typedef struct {
@@ -57,6 +60,22 @@ static void set_table(uint16_t *dst, const uint32_t *freq, int nsym, int maxlen,
         if (n == 1 && seq && lens[s]) l = 0; /* a one-symbol sequence table costs no bits */
         dst[s] = (uint16_t)(l * PS);
     }
+}
+
+/* Price literals with the tables of a literal plan: the DP knows the context of every literal exactly. */
+static void set_ctx_lit_prices(prices_t *pr, const lc_plan_t *pl) {
+    pr->cx = pl->mode >= 0 && pl->K >= 2;
+    if (!pr->cx) return;
+    for (int k = 0; k < pl->K; k++) {
+        int mx = 0, used = 0;
+        for (int s = 0; s < HF_LIT_ALPHA; s++) { if (pl->lens[k][s] > mx) mx = pl->lens[k][s]; used += pl->lens[k][s] != 0; }
+        for (int s = 0; s < HF_LIT_ALPHA; s++) {
+            int l = pl->lens[k][s] ? pl->lens[k][s] : mx + F_UNUSED;
+            if (used == 1 && pl->lens[k][s]) l = 0;
+            pr->clit[k][s] = (uint16_t)(l * PS);
+        }
+    }
+    lits_ctx_table(pl, pr->ctab);
 }
 
 static void set_seq_prices(prices_t *pr, const stats_t *st) {
@@ -153,7 +172,12 @@ static void run_dp(enc_t *e, size_t bs, uint32_t L, const prices_t *pr, const ui
         }
         {
             uint32_t ll = n->ll;
-            uint32_t p = base + pr->lit[cur[0]] + pr_ll(pr, ll + 1) - pr_ll(pr, ll);
+            uint32_t lp = pr->lit[cur[0]];
+            if (pr->cx) {
+                unsigned p1 = ap >= 1 ? in[(ptrdiff_t)i - 1] : 0, p2 = ap >= 2 ? in[(ptrdiff_t)i - 2] : 0;
+                lp = pr->clit[pr->ctab[(ll == 0 ? 4096u : 0u) | (p2 >> 4) << 8 | p1]][cur[0]];
+            }
+            uint32_t p = base + lp + pr_ll(pr, ll + 1) - pr_ll(pr, ll);
             node_t *t = &nd[i + 1];
             if (p < t->price) { t->price = p; t->len = 1; t->dist = 0; }
         }
@@ -211,10 +235,10 @@ static void collect(stats_t *st, const uint8_t *lits, uint32_t nlits, const hf_s
     for (uint32_t i = 0; i < nseq; i++) { st->ll[vcode(seqs[i].ll)]++; st->ml[vcode(seqs[i].ml)]++; st->of[vcode(seqs[i].ofv)]++; }
 }
 
-static int emit_block(buf_t *ob, const uint8_t *lits, uint32_t nlits, const hf_seq *seqs, uint32_t nseq) {
+static int emit_block(buf_t *ob, lc_plan_t *last, const uint8_t *blk, size_t bpos, const uint8_t *lits, uint32_t nlits, const hf_seq *seqs, uint32_t nseq, const lc_plan_t *hint, int level, lc_plan_t *used) {
     size_t h = ob->n;
     unsigned lm, sm = 0;
-    if (buf_byte(ob, 0) || buf_varint(ob, nlits) || lits_encode(ob, lits, nlits, &lm)) return -1;
+    if (buf_byte(ob, 0) || buf_varint(ob, nlits) || lits_encode(ob, lits, nlits, &lm, blk, bpos, seqs, nseq, last, hint, level, used)) return -1;
     if (buf_varint(ob, nseq)) return -1;
     if (nseq && seqs_encode(ob, seqs, nseq, &sm)) return -1;
     ob->p[h] = (uint8_t)(lm | sm << 2);
@@ -223,6 +247,9 @@ static int emit_block(buf_t *ob, const uint8_t *lits, uint32_t nlits, const hf_s
 
 int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, size_t *out_n) {
     buf_t ob = { 0, 0, 0 }, trial = { 0, 0, 0 }, best = { 0, 0, 0 };
+    lc_plan_t lastplan, plan0, plan1, used; /* literal table plan carried between blocks */
+    memset(&lastplan, 0, sizeof lastplan);
+    memset(&used, 0, sizeof used);
     *out = NULL; *out_n = 0;
     if (n == 0) { *out = (uint8_t *)malloc(1); *out_n = 0; return *out ? 0 : -1; }
     if (n > 0xFFFFFFF0u) return -1;
@@ -249,31 +276,34 @@ int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, 
         memset(st, 0, sizeof *st);
         for (uint32_t i = 0; i < L; i++) st->lit[in[bs + i]]++;
         set_table(pr->lit, st->lit, HF_LIT_ALPHA, HF_LIT_MAXLEN, 0);
+        set_ctx_lit_prices(pr, &lastplan); /* the previous block's context tables, when it had any */
         if (!have_seq_prices) {
             for (int i = 0; i < HF_LL_ALPHA; i++) pr->ll[i] = 6 * PS;
             for (int i = 0; i < HF_ML_ALPHA; i++) pr->ml[i] = 6 * PS;
             for (int i = 0; i < HF_OF_ALPHA; i++) pr->of[i] = (i < HF_NREP ? 3 : 7) * PS;
         }
         best.n = 0;
-        seqs_state_get(sst0); /* every trial starts from the tables the previous block left */
+        seqs_state_get(sst0); plan0 = lastplan; /* every trial starts from the tables the previous block left */
         for (int pass = 0; pass < F_PASSES; pass++) {
             run_dp(&e, bs, L, pr, e.rep);
             uint32_t nlits, nseq = extract(&e, bs, L, e.rep, seqs, lits, &nlits, rep_try);
             trial.n = 0;
-            seqs_state_set(sst0);
-            if (emit_block(&trial, lits, nlits, seqs, nseq)) goto fail;
+            seqs_state_set(sst0); lastplan = plan0;
+            /* literal plan: refit the previous plan, one full search in pass 1, then refit that */
+            if (emit_block(&trial, &lastplan, in + bs, bs, lits, nlits, seqs, nseq, pass == 0 ? &plan0 : &used, pass == 1 || F_PASSES == 1, &used)) goto fail;
             if (best.n == 0 || trial.n < best.n) {
                 buf_t t = best; best = trial; trial = t;
-                seqs_state_get(sst1);
+                seqs_state_get(sst1); plan1 = lastplan;
                 memcpy(best_rep, rep_try, sizeof best_rep);
             }
             collect(st, lits, nlits, seqs, nseq);
             set_table(pr->lit, st->lit, HF_LIT_ALPHA, HF_LIT_MAXLEN, 0);
+            set_ctx_lit_prices(pr, &used);
             set_seq_prices(pr, st);
             have_seq_prices = 1;
         }
         if (buf_put(&ob, best.p, best.n)) goto fail;
-        seqs_state_set(sst1);
+        seqs_state_set(sst1); lastplan = plan1;
         memcpy(e.rep, best_rep, sizeof e.rep);
         bs = be;
     }
