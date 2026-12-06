@@ -35,6 +35,12 @@ static double tt[8]; static inline double now(void){struct timespec t;clock_gett
 #ifndef F_PASSES
 #define F_PASSES 2
 #endif
+#ifndef F_KMASK
+#define F_KMASK 7 /* a block without a context plan searches for one every F_KMASK + 1 blocks */
+#endif
+#ifndef F_GAP
+#define F_GAP 30 /* permille: a pass whose parse the real tables code at most this much (relative) below the DP's price is the last */
+#endif
 #ifndef F_SEARCH
 #define F_SEARCH 8 /* full literal-plan search every F_SEARCH blocks (more often while the previous block had no context plan); other blocks refit the previous plan */
 #endif
@@ -326,15 +332,22 @@ int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, 
         if (!have_seq_prices) flat_seq_prices(pr);
         best.n = 0;
         seqs_state_get(sst0); plan0 = lastplan; /* every trial starts from the tables the previous block left */
-        const int search_now = bno % F_SEARCH == 0 || (plan0.K < 2 && (bno & 1) == 0);
+        const int search_now = bno % F_SEARCH == 0 || (plan0.K < 2 && (bno & F_KMASK) == 0);
         bno++;
         for (int pass = 0; pass < F_PASSES; pass++) {
             TM(1, run_dp(&e, bs, L, pr, e.rep));
             uint32_t nlits, nseq; TM(2, nseq = extract(&e, bs, L, e.rep, seqs, lits, &nlits, rep_try));
             trial.n = 0;
             seqs_state_set(sst0); lastplan = plan0;
-            /* literal plan: refit the previous plan, one full search in pass 1, then refit that */
-            int eb; TM(3+(pass>0), eb = emit_block(&trial, &lastplan, in + bs, bs, lits, nlits, seqs, nseq, pass == 0 ? &plan0 : &used, (pass == 1 && search_now) || F_PASSES == 1, &used)); if (eb) goto fail;
+            /* a pass that is going to be the last one gets the full literal-plan search; the earlier ones refit the previous plan */
+            int eb; TM(3+(pass>0), eb = emit_block(&trial, &lastplan, in + bs, bs, lits, nlits, seqs, nseq, pass == 0 ? &plan0 : &used, pass == F_PASSES - 1 && search_now, &used)); if (eb) goto fail;
+            /* the DP priced this parse with the tables of the previous pass (or block); when the real tables code it at about that
+             * price, a second pass would find next to nothing: this was the last pass */
+            int last = pass == F_PASSES - 1 || (nseq && ((int64_t)(e.nd[L].price / (PS * 8)) - (int64_t)trial.n) * 1000 < (int64_t)F_GAP * (int64_t)trial.n);
+            if (last && pass < F_PASSES - 1 && search_now) { /* the full literal-plan search the skipped pass would have done, on this parse */
+                trial.n = 0; seqs_state_set(sst0); lastplan = plan0;
+                TM(4, eb = emit_block(&trial, &lastplan, in + bs, bs, lits, nlits, seqs, nseq, &plan0, 1, &used)); if (eb) goto fail;
+            }
             if (best.n == 0 || trial.n < best.n) {
                 buf_t t = best; best = trial; trial = t;
                 seqs_state_get(sst1); plan1 = lastplan;
@@ -344,6 +357,7 @@ int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, 
             set_lit_table(pr->lit, st);
             set_ctx_lit_prices(pr, &used);
             if (nseq && !seqs_export_costs(&pr->t[0][0], PS)) have_seq_prices = 1;
+            if (last) break;
         }
         if (best.n + 32 >= L) { /* coding saves next to nothing: store the block raw, tables and repeat offsets stay as they were */
             seqs_state_set(sst0); lastplan = plan0;
