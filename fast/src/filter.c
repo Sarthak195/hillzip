@@ -40,6 +40,15 @@ static int bcj_scan(uint8_t *p, size_t n, uint32_t base, int mode, uint8_t *tab,
     unsigned pm = 0; /* bit k: position i-1-k was a visited, unconverted opcode */
     if (mode == 0) memset(tab, 0, 2 * 65536);
     for (size_t i = 0; i + 5 <= n;) {
+        if (n - i >= 13) { /* jump over up to 8 bytes that are not E8/E9 at once (a zero byte of (v & 0xFE) ^ 0xE8 marks the first opcode) */
+            uint64_t v;
+            memcpy(&v, p + i, 8);
+            uint64_t y = (v & 0xFEFEFEFEFEFEFEFEull) ^ 0xE8E8E8E8E8E8E8E8ull;
+            uint64_t t = (y - 0x0101010101010101ull) & ~y & 0x8080808080808080ull;
+            if (!t) { i += 8; pm = 0; continue; }
+            unsigned k = (unsigned)__builtin_ctzll(t) >> 3;
+            i += k; pm = (pm << k) & 7;
+        }
         if ((p[i] & 0xFE) == 0xE8) {
             if (p[i + 4] == 0 || p[i + 4] == 0xFF) {
                 uint32_t v = (uint32_t)p[i + 1] | (uint32_t)p[i + 2] << 8 | (uint32_t)p[i + 3] << 16 | (uint32_t)p[i + 4] << 24;
@@ -114,9 +123,10 @@ static inline unsigned pl_pred(unsigned a, unsigned b, unsigned c, int k) {
 /* k < 0: median edge detector, else the pl_pred family */
 static inline unsigned s16_pred(const uint8_t *x, size_t i, unsigned w, unsigned ch, int k) {
     unsigned a = i >= ch ? rd16(x, i - ch) : 0;
-    if (!w) return a;
-    unsigned b = i >= w ? rd16(x, i - w) : a;
-    unsigned c = i > w ? rd16(x, i - w - 1) : b;
+    if (!w || i < w) return a;
+    unsigned b = rd16(x, i - w);
+    if (i % w == 0) return b; /* first word of a row: no left neighbour, predict from above (independent rows decode in parallel) */
+    unsigned c = rd16(x, i - w - 1);
     if (k >= 0) return pl_pred(a, b, c, k);
     unsigned mx = a > b ? a : b, mn = a < b ? a : b;
     return c >= mx ? mn : c <= mn ? mx : a + b - c;
@@ -134,11 +144,57 @@ static void s16_fwd(uint8_t *p, size_t n, unsigned w, unsigned ch, int k, uint8_
     memcpy(p, tmp, 2 * m);
 }
 
-/* Interior of the plane-family inverse: dependency chain through the left neighbour a. */
-static inline __attribute__((always_inline)) void pl_run(uint16_t *o, const uint8_t *lo, const uint8_t *hi, size_t i, size_t m, size_t w, size_t ch, int k) {
-    unsigned a = o[i - ch];
+static inline unsigned unzz(unsigned z) { return (z >> 1) ^ (0u - (z & 1)); }
+/* median edge detector: clamp(a + b - c, min(a, b), max(a, b)), a short dependency chain through a */
+static inline unsigned med_pred(unsigned a, unsigned b, unsigned c) {
+    int ia = (int)a, ib = (int)b, mn = ia < ib ? ia : ib, mx = ia > ib ? ia : ib, g = ia + ib - (int)c;
+    g = g < mn ? mn : g;
+    g = g > mx ? mx : g;
+    return (unsigned)g;
+}
+
+/* Samples [i, end) of an image with rows of w words, i >= w, one after the other. */
+static void s16_rows_seq(uint16_t *o, const uint8_t *lo, const uint8_t *hi, size_t w, size_t i, size_t end) {
+    size_t col = i % w;
+    unsigned a = col ? o[i - 1] : 0;
+    for (; i < end; i++) {
+        unsigned d = unzz((unsigned)(lo[i] | hi[i] << 8)), b = o[i - w];
+        a = (uint16_t)((col ? med_pred(a, b, o[i - w - 1]) : b) + d);
+        o[i] = (uint16_t)a;
+        if (++col == w) col = 0;
+    }
+}
+
+/* Four rows R..R+3 at once: the median predictor makes each row a serial chain through its left neighbour, but a row only needs
+ * the row above up to the column it is on, so lane t works on column s - 2t at step s and the four chains overlap. */
+static void s16_rows4(uint16_t *o, const uint8_t *lo, const uint8_t *hi, size_t w, size_t R) {
+    unsigned a[4] = { 0, 0, 0, 0 };
+#define LANE(T, COL) do {         size_t i_ = (R + (T)) * w + (size_t)(COL);         unsigned d_ = unzz((unsigned)(lo[i_] | hi[i_] << 8));         a[T] = (uint16_t)(med_pred(a[T], o[i_ - w], o[i_ - w - 1]) + d_);         o[i_] = (uint16_t)a[T];     } while (0)
+#define LANE0(T) do {         size_t i_ = (R + (T)) * w;         unsigned d_ = unzz((unsigned)(lo[i_] | hi[i_] << 8));         a[T] = (uint16_t)(o[i_ - w] + d_);         o[i_] = (uint16_t)a[T];     } while (0)
+    long W = (long)w, s = 0;
+    for (; s < 7 && s < W + 6; s++)
+        for (int t = 0; t < 4; t++) {
+            long col = s - 2 * t;
+            if (col < 0 || col >= W) continue;
+            if (col == 0) { if (t == 0) LANE0(0); else if (t == 1) LANE0(1); else if (t == 2) LANE0(2); else LANE0(3); }
+            else if (t == 0) LANE(0, col); else if (t == 1) LANE(1, col); else if (t == 2) LANE(2, col); else LANE(3, col);
+        }
+    for (; s < W; s++) { LANE(0, s); LANE(1, s - 2); LANE(2, s - 4); LANE(3, s - 6); }
+    for (; s < W + 6; s++)
+        for (int t = 0; t < 4; t++) {
+            long col = s - 2 * t;
+            if (col < 0 || col >= W) continue;
+            if (t == 0) LANE(0, col); else if (t == 1) LANE(1, col); else if (t == 2) LANE(2, col); else LANE(3, col);
+        }
+#undef LANE
+#undef LANE0
+}
+
+/* Row r >= 1 of a plane-family image, columns 1..end-1 (dependency chain through the left neighbour a). */
+static inline __attribute__((always_inline)) void pl_run(uint16_t *o, const uint8_t *lo, const uint8_t *hi, size_t i, size_t m, size_t w, int k) {
+    unsigned a = o[i - 1];
     for (; i < m; i++) {
-        unsigned z = (unsigned)(lo[i] | hi[i] << 8), d = (z >> 1) ^ (0u - (z & 1));
+        unsigned d = unzz((unsigned)(lo[i] | hi[i] << 8));
         /* ((4 + k)(a + b) - 2kc) >> 3 == a + (((k - 4) a + (4 + k) b - 2kc) >> 3): the part that does not depend on a is off the chain */
         int t = (4 + k) * (int)o[i - w] - 2 * k * (int)o[i - w - 1];
         int v = k == 0 ? (int)(a + o[i - w]) >> 1 : (int)a + (((k - 4) * (int)a + t) >> 3);
@@ -152,40 +208,45 @@ static void s16_inv(uint8_t *p, size_t n, unsigned w, unsigned ch, int k, uint8_
     size_t m = n / 2;
     if (m < 2) return;
     const uint8_t *lo = p, *hi = p + m;
-    size_t pre = w ? (size_t)w + 2 : ch; /* the edges (no left / above / above-left neighbour yet) go through the generic predictor */
-    if (pre > m) pre = m;
-    size_t i = 0;
-    for (; i < pre; i++) {
-        uint16_t z = (uint16_t)(lo[i] | hi[i] << 8);
-        uint16_t d = (uint16_t)((z >> 1) ^ (uint16_t)(0 - (z & 1)));
-        uint16_t x = (uint16_t)(s16_pred(tmp, i, w, ch, k) + d);
-        tmp[2 * i] = (uint8_t)x; tmp[2 * i + 1] = (uint8_t)(x >> 8);
-    }
-    /* Interior: no edge tests. The median edge detector is clamp(a + b - c, min(a, b), max(a, b)), a short dependency chain through a. */
     uint16_t *o = (uint16_t *)tmp;
-    if (!w) {
-        for (; i < m; i++) {
-            unsigned z = (unsigned)(lo[i] | hi[i] << 8), d = (z >> 1) ^ (0u - (z & 1));
-            o[i] = (uint16_t)(o[i - ch] + d);
+    if (!w && ch == 1) {
+        unsigned a = 0;
+        for (size_t i = 0; i < m; i++) { a = (uint16_t)(a + unzz((unsigned)(lo[i] | hi[i] << 8))); o[i] = (uint16_t)a; }
+    } else if (!w && ch == 2) {
+        unsigned a0 = 0, a1 = 0;
+        size_t i = 0;
+        for (; i + 1 < m; i += 2) {
+            a0 = (uint16_t)(a0 + unzz((unsigned)(lo[i] | hi[i] << 8))); o[i] = (uint16_t)a0;
+            a1 = (uint16_t)(a1 + unzz((unsigned)(lo[i + 1] | hi[i + 1] << 8))); o[i + 1] = (uint16_t)a1;
         }
-    } else if (k >= 0) {
-        switch (k) { /* one copy of the loop per k, so the weights are constants */
-        case 0: pl_run(o, lo, hi, i, m, w, ch, 0); break;
-        case 1: pl_run(o, lo, hi, i, m, w, ch, 1); break;
-        case 2: pl_run(o, lo, hi, i, m, w, ch, 2); break;
-        case 3: pl_run(o, lo, hi, i, m, w, ch, 3); break;
-        default: pl_run(o, lo, hi, i, m, w, ch, 4); break;
+        if (i < m) { a0 = (uint16_t)(a0 + unzz((unsigned)(lo[i] | hi[i] << 8))); o[i] = (uint16_t)a0; }
+    } else if (w && ch == 1 && k < 0) {
+        size_t first = w < m ? w : m, i = 0;
+        unsigned a = 0;
+        for (; i < first; i++) { a = (uint16_t)(a + unzz((unsigned)(lo[i] | hi[i] << 8))); o[i] = (uint16_t)a; }
+        size_t R = 1, rows = m / w;
+        for (; R + 4 <= rows; R += 4) s16_rows4(o, lo, hi, w, R);
+        if (R * w < m) s16_rows_seq(o, lo, hi, w, R * w, m);
+    } else if (w && ch == 1) {
+        size_t first = w < m ? w : m, i = 0;
+        unsigned a = 0;
+        for (; i < first; i++) { a = (uint16_t)(a + unzz((unsigned)(lo[i] | hi[i] << 8))); o[i] = (uint16_t)a; }
+        for (; i < m; i += w) {
+            size_t end = i + w < m ? i + w : m;
+            o[i] = (uint16_t)(o[i - w] + unzz((unsigned)(lo[i] | hi[i] << 8)));
+            switch (k) { /* one copy of the loop per k, so the weights are constants */
+            case 0: pl_run(o, lo, hi, i + 1, end, w, 0); break;
+            case 1: pl_run(o, lo, hi, i + 1, end, w, 1); break;
+            case 2: pl_run(o, lo, hi, i + 1, end, w, 2); break;
+            case 3: pl_run(o, lo, hi, i + 1, end, w, 3); break;
+            default: pl_run(o, lo, hi, i + 1, end, w, 4); break;
+            }
         }
     } else {
-        unsigned a = o[i - ch];
-        for (; i < m; i++) {
-            unsigned z = (unsigned)(lo[i] | hi[i] << 8), d = (z >> 1) ^ (0u - (z & 1));
-            int b = o[i - w], c = o[i - w - 1], ia = (int)a;
-            int mn = ia < b ? ia : b, mx = ia > b ? ia : b, g = ia + b - c;
-            g = g < mn ? mn : g;
-            g = g > mx ? mx : g;
-            a = (uint16_t)((unsigned)g + d);
-            o[i] = (uint16_t)a;
+        for (size_t i = 0; i < m; i++) {
+            unsigned z = (unsigned)(lo[i] | hi[i] << 8);
+            unsigned x = (uint16_t)(s16_pred(tmp, i, w, ch, k) + unzz(z));
+            tmp[2 * i] = (uint8_t)x; tmp[2 * i + 1] = (uint8_t)(x >> 8);
         }
     }
     memcpy(p, tmp, 2 * m);

@@ -1,0 +1,73 @@
+== 1. w64k decode (c with base encoder, d with each)
+-3 base d_exit=0 out=DIFF | patched d_exit=1 out=DIFF stderr='paca: decompression failed (corrupted payload or CRC mismatch)'
+-4 base d_exit=0 out=DIFF | patched d_exit=1 out=DIFF stderr='paca: decompression failed (corrupted payload or CRC mismatch)'
+-5 base d_exit=0 out=DIFF | patched d_exit=1 out=DIFF stderr='paca: decompression failed (corrupted payload or CRC mismatch)'
+-6 base d_exit=0 out=DIFF | patched d_exit=1 out=DIFF stderr='paca: decompression failed (corrupted payload or CRC mismatch)'
+-7 base d_exit=0 out=DIFF | patched d_exit=1 out=DIFF stderr='paca: decompression failed (corrupted payload or CRC mismatch)'
+-8 base d_exit=0 out=DIFF | patched d_exit=1 out=DIFF stderr='paca: decompression failed (corrupted payload or CRC mismatch)'
+-9 base d_exit=0 out=DIFF | patched d_exit=1 out=DIFF stderr='paca: decompression failed (corrupted payload or CRC mismatch)'
+-10 base d_exit=0 out=same | patched d_exit=0 out=same stderr=''
+== 2. tampered stored CRC (header re-signed), readme.md
+-2 base d_exit=0 | patched d_exit=1 stderr='paca: decompression failed (corrupted payload or CRC mismatch)'
+-3 base d_exit=0 | patched d_exit=1 stderr='paca: decompression failed (corrupted payload or CRC mismatch)'
+-6 base d_exit=0 | patched d_exit=1 stderr='paca: decompression failed (corrupted payload or CRC mismatch)'
+-8 base d_exit=0 | patched d_exit=1 stderr='paca: decompression failed (corrupted payload or CRC mismatch)'
+-9 base d_exit=0 | patched d_exit=1 stderr='paca: decompression failed (corrupted payload or CRC mismatch)'
+-10 base d_exit=0 | patched d_exit=1 stderr='paca: decompression failed (corrupted payload or CRC mismatch)'
+== 2b. tampered via paca d in out file mode, -9 tar chunk
+-3 base d_exit=0 | patched d_exit=1 stderr='paca: decompression failed (corrupted payload or CRC mismatch)'
+-9 base d_exit=0 | patched d_exit=1 stderr='paca: decompression failed (corrupted payload or CRC mismatch)'
+-10 base d_exit=0 | patched d_exit=1 stderr='paca: decompression failed (corrupted payload or CRC mismatch)'
+== 2c. -1 (PTB5): payload bit flip still rejected, no orig crc
+PTB5
+== 3. round trips (patched; base alongside), levels -1..-10
+readme.md -1 patched c=0 d=0 same | base d=0 same | storedcrc=na streams_identical
+readme.md -2 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+readme.md -3 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+readme.md -4 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+readme.md -5 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+readme.md -6 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+readme.md -7 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+readme.md -8 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+readme.md -9 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+readme.md -10 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+seq.txt -1 patched c=0 d=0 same | base d=0 same | storedcrc=na streams_identical
+seq.txt -2 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+seq.txt -3 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+seq.txt -4 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+seq.txt -5 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+seq.txt -6 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+seq.txt -7 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+seq.txt -8 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+seq.txt -9 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+seq.txt -10 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+cxx.exe -1 patched c=0 d=0 same | base d=0 same | storedcrc=na streams_identical
+cxx.exe -2 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+cxx.exe -3 patched c=0 d=1 same | base d=0 DIFF | storedcrc=ok streams_identical
+cxx.exe -4 patched c=0 d=1 same | base d=0 DIFF | storedcrc=ok streams_identical
+cxx.exe -5 patched c=0 d=1 same | base d=0 DIFF | storedcrc=ok streams_identical
+cxx.exe -6 patched c=0 d=1 same | base d=0 DIFF | storedcrc=ok streams_identical
+cxx.exe -7 patched c=0 d=1 same | base d=0 DIFF | storedcrc=ok streams_identical
+cxx.exe -8 patched c=0 d=1 same | base d=0 DIFF | storedcrc=ok streams_identical
+cxx.exe -9 patched c=0 d=1 same | base d=0 DIFF | storedcrc=ok streams_identical
+cxx.exe -10 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+empty -1 patched c=0 d=0 same | base d=0 same | storedcrc=na streams_identical
+empty -2 patched c=0 d=0 same | base d=0 same | storedcrc=na streams_identical
+empty -3 patched c=0 d=0 same | base d=0 same | storedcrc=na streams_identical
+empty -4 patched c=0 d=0 same | base d=0 same | storedcrc=na streams_identical
+empty -5 patched c=0 d=0 same | base d=0 same | storedcrc=na streams_identical
+empty -6 patched c=0 d=0 same | base d=0 same | storedcrc=na streams_identical
+empty -7 patched c=0 d=0 same | base d=0 same | storedcrc=na streams_identical
+empty -8 patched c=0 d=0 same | base d=0 same | storedcrc=na streams_identical
+empty -9 patched c=0 d=0 same | base d=0 same | storedcrc=na streams_identical
+empty -10 patched c=0 d=0 same | base d=0 same | storedcrc=na streams_identical
+one -1 patched c=0 d=0 same | base d=0 same | storedcrc=na streams_identical
+one -2 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+one -3 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+one -4 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+one -5 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+one -6 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+one -7 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+one -8 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+one -9 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical
+one -10 patched c=0 d=0 same | base d=0 same | storedcrc=ok streams_identical

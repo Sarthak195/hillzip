@@ -68,6 +68,13 @@ int huff_build(const uint32_t *freq, int nsym, int maxlen, uint8_t *lens) {
     return n;
 }
 
+static inline unsigned bitrev16(unsigned v) {
+    v = ((v & 0xAAAAu) >> 1) | ((v & 0x5555u) << 1);
+    v = ((v & 0xCCCCu) >> 2) | ((v & 0x3333u) << 2);
+    v = ((v & 0xF0F0u) >> 4) | ((v & 0x0F0Fu) << 4);
+    return ((v & 0xFF00u) >> 8) | ((v & 0x00FFu) << 8);
+}
+
 void huff_codes(const uint8_t *lens, int nsym, uint16_t *codes) {
     unsigned cnt[16] = { 0 }, next[16];
     for (int s = 0; s < nsym; s++) cnt[lens[s]]++;
@@ -75,11 +82,9 @@ void huff_codes(const uint8_t *lens, int nsym, uint16_t *codes) {
     unsigned code = 0;
     for (int l = 1; l < 16; l++) { code = (code + cnt[l - 1]) << 1; next[l] = code; }
     for (int s = 0; s < nsym; s++) {
-        unsigned l = lens[s], c = 0;
+        unsigned l = lens[s];
         if (!l) { codes[s] = 0; continue; }
-        unsigned v = next[l]++;
-        for (unsigned i = 0; i < l; i++) { c = (c << 1) | (v & 1); v >>= 1; }
-        codes[s] = (uint16_t)c;
+        codes[s] = (uint16_t)(bitrev16(next[l]++) >> (16 - l)); /* canonical code, bit-reversed for an LSB-first reader */
     }
 }
 

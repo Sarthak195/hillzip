@@ -9,8 +9,24 @@
 #include <stdint.h>
 
 #define FSE_MINLOG 5
-#define FSE_MAXLOG 11
+#ifndef FSE_MAXLOG
+#define FSE_MAXLOG 8 /* smaller tables build and look up faster; the size cost over 11 is about 0.03% */
+#endif
 #define FSE_MAXSTATE ((1u << FSE_MAXLOG) - 1)
+#ifndef CAP_LL
+#define CAP_LL 7 /* ll and ml tables are the cheapest to shrink: +13 KB on Silesia for 7 instead of 8 */
+#endif
+#ifndef CAP_ML
+#define CAP_ML 7
+#endif
+#ifndef CAP_OF
+#define CAP_OF FSE_MAXLOG
+#endif
+#ifndef CAP_LO
+#define CAP_LO FSE_MAXLOG
+#endif
+/* largest table log of stream k (ll, ml, of, lo) */
+static inline int fse_cap(int k) { return k == 0 ? CAP_LL : k == 1 ? CAP_ML : k == 2 ? CAP_OF : CAP_LO; }
 
 /* Offset value code: v < 16 is its own code; larger v keeps OF_MB mantissa bits in the symbol. */
 #define OF_MB 1

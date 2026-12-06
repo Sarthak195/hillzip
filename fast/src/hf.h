@@ -21,7 +21,7 @@
  *        sequence are the block's tail. Repeat offsets persist across blocks. */
 #define HF_MAGIC0 'H'
 #define HF_MAGIC1 'F'
-#define HF_VERSION 2
+#define HF_VERSION 3 /* 3: 2D 16-bit filter rows start from the pixel above, FSE table logs <= 8 */
 #define HF_HEADER_SIZE 15
 
 #define HF_BLOCK_LOG 17
@@ -174,14 +174,7 @@ static inline __attribute__((always_inline)) void lc_run(lctx_t *lc, br_t *bp, u
 #define LCSYM() do { hl_t e = tab[c + (b.bits & mask)]; *op++ = e.sym; b.bits >>= e.len; b.nb -= e.len; c = e.next; } while (0)
     br_refill(&b);
     while (UNLIKELY(ll > 5)) { LCSYM(); LCSYM(); LCSYM(); LCSYM(); LCSYM(); ll -= 5; br_refill(&b); }
-    switch (ll) {
-    case 5: LCSYM(); /* fallthrough */
-    case 4: LCSYM(); /* fallthrough */
-    case 3: LCSYM(); /* fallthrough */
-    case 2: LCSYM(); /* fallthrough */
-    case 1: LCSYM(); /* fallthrough */
-    default: break;
-    }
+    while (ll--) LCSYM();
 #undef LCSYM
     *bp = b;
 }
