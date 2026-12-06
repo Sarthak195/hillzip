@@ -379,7 +379,9 @@ int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, 
             int eb; TM(3+(pass>0), eb = emit_block(&trial, &lastplan, in + bs, bs, lits, nlits, seqs, nseq, pass == 0 ? &plan0 : &used, pass == npass - 1 && search_now, &used)); if (eb) goto fail;
             /* the DP priced this parse with the tables of the previous pass (or block); when the real tables code it at about that
              * price, a second pass would find next to nothing: this was the last pass */
-            int last = pass == npass - 1 || (nseq && ((int64_t)(e.nd[L].price / (PS * 8)) - (int64_t)trial.n) * 1000 < (int64_t)F_GAP * (int64_t)trial.n);
+            /* the decode-cost penalties (F_LAMBDA per sequence, F_LITPEN per literal) are not coded bits: take them out of the DP price */
+            int64_t dp_bits = (int64_t)e.nd[L].price - (int64_t)nseq * F_LAMBDA - (int64_t)nlits * F_LITPEN;
+            int last = pass == npass - 1 || (nseq && (dp_bits / (PS * 8) - (int64_t)trial.n) * 1000 < (int64_t)F_GAP * (int64_t)trial.n);
             if (last && pass < npass - 1 && search_now) { /* the full literal-plan search the skipped pass would have done, on this parse */
                 trial.n = 0; seqs_state_set(sst0); lastplan = plan0;
                 TM(4, eb = emit_block(&trial, &lastplan, in + bs, bs, lits, nlits, seqs, nseq, &plan0, 1, &used)); if (eb) goto fail;
