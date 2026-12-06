@@ -14,23 +14,31 @@ static void spread(const uint16_t *norm, int alpha, int tlog, uint8_t *tsym) {
  * context row without comparisons: ll entries hold ml_ctx(value base) in bits 11-13 and "literal length > 0" in bit 14; ml entries hold
  * the offset context part in bits 11-12 and "match length base >= 8" in bit 13. */
 void fse_build_dt(const uint16_t *norm, int alpha, int tlog, int k, fd_t *dt) {
+    /* per stream and symbol: value base, extra bit count and context bits, packed like the start of an fd_t (built once) */
+    static uint64_t base_tab[NS][FSE_MAXALPHA];
+    static int base_init;
+    if (!base_init) {
+        static const int alphas[NS] = { HF_LL_ALPHA, HF_ML_ALPHA, OF_ALPHA, LO_ALPHA };
+        for (int kk = 0; kk < NS; kk++)
+            for (int s = 0; s < alphas[kk]; s++) {
+                uint32_t vb, xb, aux = 0;
+                if (kk == 3) { vb = (uint32_t)s; xb = 0; }
+                else if (kk == 2) { vb = of_base((uint32_t)s); xb = of_xbits((uint32_t)s); }
+                else {
+                    vb = vcode_base((uint32_t)s); xb = vcode_xbits((uint32_t)s);
+                    if (kk == 0) aux = ml_ctx(vb) | (uint32_t)(vb != 0) << 3;
+                    else aux = (vb < 2 ? vb : vb < 4 ? 2u : 3u) | (uint32_t)(vb >= 8) << 2;
+                }
+                base_tab[kk][s] = (uint64_t)vb | (uint64_t)xb << 32 | (uint64_t)aux << 59;
+            }
+        base_init = 1;
+    }
+    const uint64_t *base = base_tab[k];
     uint8_t tsym[1 << FSE_MAXLOG];
     uint16_t next[FSE_MAXALPHA];
-    uint64_t base[FSE_MAXALPHA]; /* value base, extra bit count and context bits, packed like an fd_t */
     uint32_t L = 1u << tlog;
     spread(norm, alpha, tlog, tsym);
-    for (int s = 0; s < alpha; s++) {
-        next[s] = norm[s];
-        uint32_t vb, xb, aux = 0;
-        if (k == 3) { vb = (uint32_t)s; xb = 0; }
-        else if (k == 2) { vb = of_base((uint32_t)s); xb = of_xbits((uint32_t)s); }
-        else {
-            vb = vcode_base((uint32_t)s); xb = vcode_xbits((uint32_t)s);
-            if (k == 0) aux = ml_ctx(vb) | (uint32_t)(vb != 0) << 3;
-            else aux = (vb < 2 ? vb : vb < 4 ? 2u : 3u) | (uint32_t)(vb >= 8) << 2;
-        }
-        base[s] = (uint64_t)vb | (uint64_t)xb << 32 | (uint64_t)aux << 59;
-    }
+    memcpy(next, norm, (size_t)alpha * sizeof *norm);
     const int bias = tlog - 31;
     for (uint32_t u = 0; u < L; u++) {
         uint32_t s = tsym[u], n = next[s]++;

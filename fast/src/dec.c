@@ -85,6 +85,19 @@ static inline uint32_t hb_get(br_t *b, unsigned n) {
     b->bits >>= n; b->nb -= (int)n;
     return v;
 }
+/* The same without the refill: the caller has refilled and stays within the 56 bits that gives. */
+static inline uint32_t hb_get_nr(br_t *b, unsigned n) {
+    uint32_t v = (uint32_t)(b->bits & ((1u << n) - 1));
+    b->bits >>= n; b->nb -= (int)n;
+    return v;
+}
+static inline uint32_t get_tb_nr(br_t *b, uint32_t range) { /* truncated binary in [0, range), range <= 2^16 */
+    if (range <= 1) return 0;
+    int k = 31 - __builtin_clz(range);
+    uint32_t u = (2u << k) - range, v = hb_get_nr(b, (unsigned)k);
+    if (v >= u) v = ((v << 1) | hb_get_nr(b, 1)) - u;
+    return v;
+}
 static inline uint32_t get_tb(br_t *b, uint32_t range) { /* truncated binary in [0, range) */
     if (range <= 1) return 0;
     int k = 31 - __builtin_clz(range);
@@ -96,14 +109,15 @@ static int read_norm(br_t *b, uint16_t *norm, int alpha, int tlog) {
     uint32_t rem = 1u << tlog;
     memset(norm, 0, FSE_MAXALPHA * sizeof *norm);
     for (int s = 0; s < alpha && rem; s++) {
-        uint32_t maxe = 32u - (uint32_t)__builtin_clz(rem), e = get_tb(b, maxe + 1), v = 0;
+        br_refill(b); /* one refill covers the two fields below (at most 2 x 10 bits) */
+        uint32_t maxe = 32u - (uint32_t)__builtin_clz(rem), e = get_tb_nr(b, maxe + 1), v = 0;
         if (e > maxe) return -1;
         if (e == 1) v = 1;
         else if (e >= 2) {
             uint32_t lo = 1u << (e - 1), hi = (1u << e) - 1;
             if (hi > rem) hi = rem;
             if (lo > hi) return -1;
-            v = lo + get_tb(b, hi - lo + 1);
+            v = lo + get_tb_nr(b, hi - lo + 1);
             if (v > hi) return -1;
         }
         norm[s] = (uint16_t)v; rem -= v;
