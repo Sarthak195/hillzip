@@ -35,6 +35,15 @@ static int bcj_scan(uint8_t *p, size_t n, uint32_t base, int mode, uint8_t *tab,
     unsigned pm = 0; /* bit k: position i-1-k was a visited, unconverted opcode */
     if (mode == 0) memset(tab, 0, 2 * 65536);
     for (size_t i = 0; i + 5 <= n;) {
+        if (n - i >= 13) { /* jump over up to 8 bytes that are not E8/E9 at once (a zero byte of (v & 0xFE) ^ 0xE8 marks the first opcode) */
+            uint64_t v;
+            memcpy(&v, p + i, 8);
+            uint64_t y = (v & 0xFEFEFEFEFEFEFEFEull) ^ 0xE8E8E8E8E8E8E8E8ull;
+            uint64_t t = (y - 0x0101010101010101ull) & ~y & 0x8080808080808080ull;
+            if (!t) { i += 8; pm = 0; continue; }
+            unsigned k = (unsigned)__builtin_ctzll(t) >> 3;
+            i += k; pm = (pm << k) & 7;
+        }
         if ((p[i] & 0xFE) == 0xE8) {
             if (p[i + 4] == 0 || p[i + 4] == 0xFF) {
                 uint32_t v = (uint32_t)p[i + 1] | (uint32_t)p[i + 2] << 8 | (uint32_t)p[i + 3] << 16 | (uint32_t)p[i + 4] << 24;
