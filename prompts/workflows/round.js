@@ -35,7 +35,7 @@ const INTEG = {
   required: ['track', 'main_commit', 'improved', 'accepted', 'rejected', 'ok', 'total_out', 'c_mbps', 'd_mbps', 'notes'],
 }
 
-const COMMON = `Project: hillzip, a lossless compressor improved by an agent hill-climb. The project owner approves every job before it runs. Repo: ${REPO} (git; branch main holds the current best of both tracks; never push).
+const COMMON = `Project: hillzip, a lossless compressor improved by an agent hill-climb. The project owner approves every job before it runs. Repo: ${REPO} (git; branch main holds the current best of every track; never push).
 ${A.tracksText || `Two tracks live side by side, each in its own directory with src/ and a Makefile that builds build/hz:
 - max/: LZ77 + adaptive binary range coder. Goal: beat xz -9e, i.e. smaller than 48,456,004 bytes on Silesia while compressing at >= 2.28 MB/s and decompressing at >= 100 MB/s.
 - fast/: brotli/zstd-class design. Goal: beat brotli -11, i.e. smaller than 49,564,563 bytes while compressing at >= 0.67 MB/s and decompressing at >= 376 MB/s.
@@ -46,7 +46,7 @@ Rules:
 - Generic only: no detection of specific corpus files (no file sizes, hashes, magic strings or tables tuned on Silesia content). A held-out corpus you cannot see checks that gains generalise.
 - Output stays self-contained. The decoder stays bounds-checked on malformed input: it never crashes and never reads or writes out of bounds. Single-threaded C (gnu11), libc and libm only. ARM NEON intrinsics are allowed only with a portable #else path.
 - Do not modify bench/. Makefile changes are limited to the CFLAGS of your own track.
-- Keep speeds a few % above the gates: the three VMs differ by up to about 6% and timings jitter, and the integrator re-measures every claim ${A.scoreAll ? 'on all three VMs and uses the averages' : 'on one fixed VM'}.
+- Keep speeds a few % above the gates: ${A.vmNote || 'the three VMs differ by up to about 6% and timings jitter'}, and the integrator re-measures every claim ${A.scoreAll ? 'on all three VMs and uses the averages' : 'on one fixed VM'}.
 - Never touch main, other worktrees, or sudo. /srv on the VM holds the held-out corpus and is readable by root only: do not list or read it.
 - Never open or edit prompts.md, anything under prompts/, or results/: they hold the owner's notes and held-out data, which must stay unseen. Never edit README.md or bench/. If you have questions for the owner, or suggestions, put them in your returned summary or notes; the main agent asks the owner.
 - Git: stage explicit paths (never -A or .), use conventional commit messages, and commit after each working step. Do not use em-dashes in anything you write (code comments, commits).`

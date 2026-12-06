@@ -1,0 +1,181 @@
+{
+ "round": 5,
+ "baseCommit": "48f9932",
+ "vmCores": 2,
+ "scoreMinutes": "1.5-4",
+ "scoreAll": true,
+ "vmNote": "the VMs are not equally fast: hzb2 measures every codec 8 to 13% faster than hzb and hzb3 (the 2-core gate run), and timings jitter by a few %, so a single bench/score lands on whichever VM is free. When a speed is close to a gate or decides between two variants, score it pinned to a slower VM (HZ_HOST=hzb3 bench/score ...) or compare variants on the same VM",
+ "tracksText": "Three tracks live side by side, each in its own directory with src/ and a Makefile that builds build/hz. Speeds are single-thread CPU time over the whole corpus; every gate is the competitor's own speed, averaged over the three VMs (re-measured this round on the 2-core VMs, 3 passes per VM), plus 3%.\n- max/: LZ77 + adaptive binary range coder. Goal: beat xz -9e: smaller than 48,456,004 bytes on Silesia, compress >= 2.33 MB/s, decompress >= 99.2 MB/s.\n- ultra/: NEW this round. It starts as an exact copy of max/ (only its stream magic differs: \"HU\"). Goal: beat paca -10, the strongest level of paca (Runable's own compressor, github.com/runablehq/paca, v4 d49c133): smaller than 43,872,026 bytes on Silesia (paca -10's size; ultra starts at 46,108,996, so 4.85% must go), compress >= 2.6 MB/s, decompress >= 70.2 MB/s. ultra may spend decode speed for size down to that gate; it does not have to beat xz's speeds.\n- fast/: brotli/zstd-class design (Huffman literals, FSE sequences, optimal parse). Goal: beat brotli -11: smaller than 49,564,563 bytes, compress >= 0.68 MB/s, decompress >= 365.1 MB/s. This round fast also aims at paca -9 (see your job).",
+ "best": {
+  "max": {
+   "commit": "48f9932",
+   "total_out": 46108996,
+   "c_mbps": 2.859,
+   "d_mbps": 110.6,
+   "ok": true
+  },
+  "ultra": {
+   "commit": "48f9932",
+   "total_out": 46108996,
+   "c_mbps": 2.859,
+   "d_mbps": 110.6,
+   "ok": true
+  },
+  "fast": {
+   "commit": "48f9932",
+   "total_out": 48760783,
+   "c_mbps": 2.472,
+   "d_mbps": 575.2,
+   "ok": true
+  }
+ },
+ "jobs": [
+  {
+   "id": "U1",
+   "track": "ultra",
+   "kind": "propose",
+   "tier": "hard",
+   "maxRuns": 8,
+   "idea": "BWT text mode",
+   "detail": "This round's goal for ultra, approved by the owner: beat paca -10 on Silesia on all three counts: total_out < 43,872,026, c_mbps >= 2.6, d_mbps >= 70.2 (paca -10 averaged over the three 2-core VMs: compress 2.518 MB/s, decompress 68.1 MB/s, plus 3%). ultra today is max's code: 46,108,996 bytes, c 2.859, d 110.6, so it has decode speed to spend and 2,236,970 bytes (4.85%) to find. paca -10's lead comes mostly from text (webster, dickens, reymont: about 1.84 MB of the gap; its engine uses a word-replacement transform plus BWT), then sao (0.58 MB), osdb (0.41 MB) and nci (0.14 MB); ultra already wins on mozilla, samba, mr, ooffice and xml. Generic methods only: a held-out set and a blind set you cannot see check that the gain carries over. Several jobs work on ultra at the same time and will be combined, so keep your change focused and say in your summary how much decode speed it costs. Add a BWT block mode to ultra for text-like data, chosen per block by a trial against the existing LZ path (keep whichever codes smaller). Encoder: Burrows-Wheeler transform by suffix sorting, with a construction that stays fast on adversarial input (long runs, periodic data), for example SA-IS or a divsufsort-style algorithm, written yourself in C; blocks large enough to pay off on text (try 8 to 64 MiB; the VMs have 8 GB). Code the BWT output with a model fit for it, for example MTF plus run lengths with binary adaptive contexts (bzip2/bsc QLFC style) or direct adaptive coding of the BWT output with ultra's range coder (ultra/src/rc.h, 16-bit contexts with adaptive shifts). Decoder: inverse BWT (the LF-mapping walk is cache-miss bound; measure, and consider a combined table or a two-symbols-per-step walk), fully bounds-checked: a forged primary index, counts or lengths must never read or write out of bounds. Check the decode gate: about 30% of Silesia is text, so BWT blocks decoding at roughly 40 MB/s still fit if the rest stays near today's speed. Report total_out, c_mbps, d_mbps for each variant you scored and per-file bytes."
+  },
+  {
+   "id": "U2",
+   "track": "ultra",
+   "kind": "propose",
+   "maxRuns": 8,
+   "idea": "Word transform for text",
+   "detail": "This round's goal for ultra, approved by the owner: beat paca -10 on Silesia on all three counts: total_out < 43,872,026, c_mbps >= 2.6, d_mbps >= 70.2 (paca -10 averaged over the three 2-core VMs: compress 2.518 MB/s, decompress 68.1 MB/s, plus 3%). ultra today is max's code: 46,108,996 bytes, c 2.859, d 110.6, so it has decode speed to spend and 2,236,970 bytes (4.85%) to find. paca -10's lead comes mostly from text (webster, dickens, reymont: about 1.84 MB of the gap; its engine uses a word-replacement transform plus BWT), then sao (0.58 MB), osdb (0.41 MB) and nci (0.14 MB); ultra already wins on mozilla, samba, mr, ooffice and xml. Generic methods only: a held-out set and a blind set you cannot see check that the gain carries over. Several jobs work on ultra at the same time and will be combined, so keep your change focused and say in your summary how much decode speed it costs. Add a reversible word-level transform for text to ultra, applied before LZ when a trial on the block or file shows it wins (XWRT/WRT style). Parse the input into words (runs of letters), build a dictionary of the most frequent words from the input itself, store it compactly in the stream (sorted and front-coded, for example), and replace each dictionary word by a short code (one to three bytes, taken from byte values the text does not use or behind an escape), with capital-letter flags so that 'The' and 'the' share an entry. The LZ parser and the range coder then see shorter, more regular data; re-tune what needs it (the encoder already picks lc/lp from a menu per file). Decoding is a table lookup per code and should cost little decode speed. It must be safe and lossless on any input, including binary data that uses all 256 byte values (then the transform stays off), and the decoder must stay bounds-checked against a forged dictionary or codes. Report total_out, c_mbps, d_mbps per variant and per-file bytes."
+  },
+  {
+   "id": "U3",
+   "track": "ultra",
+   "kind": "propose",
+   "maxRuns": 8,
+   "idea": "Structured-data transform",
+   "detail": "This round's goal for ultra, approved by the owner: beat paca -10 on Silesia on all three counts: total_out < 43,872,026, c_mbps >= 2.6, d_mbps >= 70.2 (paca -10 averaged over the three 2-core VMs: compress 2.518 MB/s, decompress 68.1 MB/s, plus 3%). ultra today is max's code: 46,108,996 bytes, c 2.859, d 110.6, so it has decode speed to spend and 2,236,970 bytes (4.85%) to find. paca -10's lead comes mostly from text (webster, dickens, reymont: about 1.84 MB of the gap; its engine uses a word-replacement transform plus BWT), then sao (0.58 MB), osdb (0.41 MB) and nci (0.14 MB); ultra already wins on mozilla, samba, mr, ooffice and xml. Generic methods only: a held-out set and a blind set you cannot see check that the gain carries over. Several jobs work on ultra at the same time and will be combined, so keep your change focused and say in your summary how much decode speed it costs. Add transforms for structured data to ultra, chosen per block by trial like the existing filters in ultra/src/filter.c (x86 BCJ; byte planes plus delta, strides 1 to 8; 16-bit sample prediction). (a) Fixed-length records: find a record length L (say 2 to 1024 bytes) from how often bytes repeat at distance L, then transpose the block into L columns (byte i of every record together), optionally with a per-column delta or XOR against the previous record, and let LZ and the coder run on the columns. (b) Floating point: for 32- and 64-bit floats, split sign/exponent/mantissa bytes into planes (with delta where it helps). (c) Delimited text (CSV/TSV and similar): split fields into columns by delimiter position. The targets on Silesia are sao (a binary star catalogue: paca 3,807,096 bytes against ultra's 4,387,366), osdb (database records: 2,334,167 against 2,747,839) and x-ray; on data you cannot see, generated CSV and float-tensor files are where paca is strongest. Keep the decision cheap, keep the decoder bounds-checked, and store what the decoder needs in the filter side data. Report total_out, c_mbps, d_mbps per variant and per-file bytes."
+  },
+  {
+   "id": "U4",
+   "track": "ultra",
+   "kind": "propose",
+   "maxRuns": 8,
+   "idea": "Order-2 mixed literal model",
+   "detail": "This round's goal for ultra, approved by the owner: beat paca -10 on Silesia on all three counts: total_out < 43,872,026, c_mbps >= 2.6, d_mbps >= 70.2 (paca -10 averaged over the three 2-core VMs: compress 2.518 MB/s, decompress 68.1 MB/s, plus 3%). ultra today is max's code: 46,108,996 bytes, c 2.859, d 110.6, so it has decode speed to spend and 2,236,970 bytes (4.85%) to find. paca -10's lead comes mostly from text (webster, dickens, reymont: about 1.84 MB of the gap; its engine uses a word-replacement transform plus BWT), then sao (0.58 MB), osdb (0.41 MB) and nci (0.14 MB); ultra already wins on mozilla, samba, mr, ooffice and xml. Generic methods only: a held-out set and a blind set you cannot see check that the gain carries over. Several jobs work on ultra at the same time and will be combined, so keep your change focused and say in your summary how much decode speed it costs. Improve ultra's literal coding. Today a literal is coded bit by bit under one context: the top lc bits of the previous byte plus lp position bits (chosen per file from a menu), and after a match it is coded against the byte at rep0 (ultra/src/lz.c, ultra/src/litctx.h, ultra/src/rc.h). Add a second, higher-order context, for example a hashed order-2 or order-3 context of the previous bytes in a large table (try 2^20 to 2^24 entries), and mix the two predictions per bit: logistic mixing with weights selected by a small context, as in lpaq or lzma-cm, or a secondary estimation stage (SSE/APM) on top of today's probability. This costs decode time per literal bit, and ultra has room for that: its decode gate is far below today's speed. Sweep the main knobs (context order, table size, mixer contexts, learning rate) and report size and decode speed for each, plus per-file bytes for the best."
+  },
+  {
+   "id": "F1",
+   "track": "fast",
+   "kind": "propose",
+   "maxRuns": 8,
+   "idea": "Lockstep match finder",
+   "detail": "This round's goal for fast, approved by the owner: beat paca -9 on Silesia on all three counts. paca -9, averaged over the three 2-core VMs: 48,882,035 bytes, compress 3.392 MB/s, decompress 500.1 MB/s; with the usual 3% margin the target is total_out < 48,882,035, c_mbps >= 3.5 and d_mbps >= 515.2. fast today: 48,760,783 bytes at c 2.472 and d 575.2 (same measurement), so it is already smaller (by 0.25%) and decodes faster; it compresses about 42% too slowly. A stretch goal is paca -8's decode speed (704.7 MB/s, gate 725.9); fast is already 4.3% smaller than paca -8 on Silesia. The integrator keeps a change only if total_out stays under 48,882,035 and it raises decode speed by at least 3% (compress not more than 3% slower), or compress speed by at least 5% (decode not more than 2% slower), or makes the output smaller with both speeds held within 2%. The brotli gates still apply (ok must stay true). Port max's 8-lane lockstep binary-tree match finder to fast. max/src/mf.c got it in round 2 (job M4): it raised max's compression speed by 44% with byte-identical output. fast's finder (fast/src/mf.c, mf.h) is a binary tree over 3- and 4-byte hashes, depth 32, nice length 128, 64 MiB window, used by the optimal parser in fast/src/parse.c. Bring the same technique over (read max's version and the climb journal line for M4 first), aiming for identical or nearly identical output and a much faster encoder; then measure whether the freed time lets a deeper search or longer nice length win bytes back at the same speed. Report total_out, c_mbps, d_mbps for each variant."
+  },
+  {
+   "id": "F2",
+   "track": "fast",
+   "kind": "propose",
+   "maxRuns": 8,
+   "idea": "Encoder stage cuts",
+   "detail": "This round's goal for fast, approved by the owner: beat paca -9 on Silesia on all three counts. paca -9, averaged over the three 2-core VMs: 48,882,035 bytes, compress 3.392 MB/s, decompress 500.1 MB/s; with the usual 3% margin the target is total_out < 48,882,035, c_mbps >= 3.5 and d_mbps >= 515.2. fast today: 48,760,783 bytes at c 2.472 and d 575.2 (same measurement), so it is already smaller (by 0.25%) and decodes faster; it compresses about 42% too slowly. A stretch goal is paca -8's decode speed (704.7 MB/s, gate 725.9); fast is already 4.3% smaller than paca -8 on Silesia. The integrator keeps a change only if total_out stays under 48,882,035 and it raises decode speed by at least 3% (compress not more than 3% slower), or compress speed by at least 5% (decode not more than 2% slower), or makes the output smaller with both speeds held within 2%. The brotli gates still apply (ok must stay true). Make fast's encoder faster by cutting its biggest stage costs. perf is blocked on the VMs, so time the stages yourself (clock_gettime around the filter trial, the match finder, each parser pass, the literal-plan search, the FSE/Huffman table builds and the entropy coding, printed to stderr in a build you do not commit). Round 4 (job P1) already went from 3 parse passes to 2 and to match depth 32. Candidates now: decide filters on a sample of each block instead of a full trial compression; one DP pass priced with the previous block's real tables instead of two passes; skip or shrink the literal-plan search when the last plan still fits; cheaper price tables. Measure each knob's size and speed and keep the best point under the size line; report the curve in your summary."
+  },
+  {
+   "id": "F3",
+   "track": "fast",
+   "kind": "propose",
+   "maxRuns": 8,
+   "idea": "Win back size",
+   "detail": "This round's goal for fast, approved by the owner: beat paca -9 on Silesia on all three counts. paca -9, averaged over the three 2-core VMs: 48,882,035 bytes, compress 3.392 MB/s, decompress 500.1 MB/s; with the usual 3% margin the target is total_out < 48,882,035, c_mbps >= 3.5 and d_mbps >= 515.2. fast today: 48,760,783 bytes at c 2.472 and d 575.2 (same measurement), so it is already smaller (by 0.25%) and decodes faster; it compresses about 42% too slowly. A stretch goal is paca -8's decode speed (704.7 MB/s, gate 725.9); fast is already 4.3% smaller than paca -8 on Silesia. The integrator keeps a change only if total_out stays under 48,882,035 and it raises decode speed by at least 3% (compress not more than 3% slower), or compress speed by at least 5% (decode not more than 2% slower), or makes the output smaller with both speeds held within 2%. The brotli gates still apply (ok must stay true). Find size gains in fast that cost no speed, to widen the margin under paca -9's 48,882,035 bytes that the speed jobs will spend (fast is only 0.25% under it; round 4's speed-ups cost 0.41%). Ideas: price the DP's choices with the actual FSE and Huffman code lengths more exactly (literal-table costs, match-length and offset codes), add rep-match candidates at each position (rep1 and rep2 with their lengths), better block-level table reuse decisions, or a smarter literal plan. Every change must keep compress and decode speed within 2% of today's. Report total_out, c_mbps, d_mbps for each variant and per-file bytes."
+  },
+  {
+   "id": "F4",
+   "track": "fast",
+   "kind": "propose",
+   "maxRuns": 8,
+   "idea": "Faster decode vs paca -8",
+   "detail": "This round's goal for fast, approved by the owner: beat paca -9 on Silesia on all three counts. paca -9, averaged over the three 2-core VMs: 48,882,035 bytes, compress 3.392 MB/s, decompress 500.1 MB/s; with the usual 3% margin the target is total_out < 48,882,035, c_mbps >= 3.5 and d_mbps >= 515.2. fast today: 48,760,783 bytes at c 2.472 and d 575.2 (same measurement), so it is already smaller (by 0.25%) and decodes faster; it compresses about 42% too slowly. A stretch goal is paca -8's decode speed (704.7 MB/s, gate 725.9); fast is already 4.3% smaller than paca -8 on Silesia. The integrator keeps a change only if total_out stays under 48,882,035 and it raises decode speed by at least 3% (compress not more than 3% slower), or compress speed by at least 5% (decode not more than 2% slower), or makes the output smaller with both speeds held within 2%. The brotli gates still apply (ok must stay true). Raise fast's decode speed so it also beats paca -8 (decode 704.7 MB/s; gate 725.9) while total_out stays under 48,882,035 and compression speed stays within 3%. Round 4 (job P2) already added huge-page buffers, a register-resident literal bit reader and chunked sequence decoding. perf is blocked on the VMs, so time the decode stages yourself (literal decode with the context tables, FSE sequence decode, match copy, table builds, CRC32C, output) in a build you do not commit, then speed up the dominant ones: for example two symbols per table lookup, fewer table builds, wider copies, or a layout change. A format change is fine if the decoder stays bounds-checked. Report total_out, c_mbps, d_mbps for each variant."
+  }
+ ],
+ "perfile": {
+  "ultra": "file: ultra (= max today) bytes | paca -10 bytes (compress MB/s, decompress MB/s; averages over 3 passes on each of the 3 VMs)\nmozilla: 13,228,417 (3.16, 88) | 13,573,161 (1.13, 83)\nwebster: 8,256,965 (2.61, 129) | 7,023,452 (12.06, 48)\nnci: 1,442,778 (2.64, 362) | 1,298,102 (11.23, 50)\nsamba: 3,726,614 (2.80, 148) | 3,872,091 (1.06, 141)\ndickens: 2,799,339 (2.89, 110) | 2,432,876 (12.48, 47)\nosdb: 2,747,839 (3.08, 86) | 2,334,167 (7.76, 35)\nmr: 2,044,100 (3.35, 79) | 2,216,701 (91.07, 550)\nx-ray: 3,683,997 (2.82, 64) | 3,613,222 (76.13, 475)\nsao: 4,387,366 (2.93, 48) | 3,807,096 (7.34, 724)\nreymont: 1,302,530 (2.54, 138) | 1,057,831 (8.83, 44)\nooffice: 2,059,113 (2.65, 68) | 2,193,684 (1.80, 66)\nxml: 429,938 (3.56, 270) | 449,643 (1.16, 288)",
+  "fast": "file: fast bytes | paca -9 bytes | paca -8 bytes (compress MB/s, decompress MB/s; averages over 3 passes on each of the 3 VMs)\nmozilla: 14,276,232 (2.52, 433) | 15,815,192 (1.52, 482) | 16,512,624 (2.11, 639)\nwebster: 8,428,107 (1.65, 662) | 8,218,527 (4.87, 433) | 8,763,834 (1.65, 704)\nnci: 1,670,171 (2.85, 1323) | 1,611,460 (9.64, 1134) | 1,787,489 (3.11, 1259)\nsamba: 3,878,575 (3.45, 742) | 4,076,403 (3.26, 521) | 4,060,784 (3.34, 769)\ndickens: 2,833,242 (1.83, 517) | 2,683,447 (7.23, 370) | 2,927,631 (1.63, 622)\nosdb: 2,936,879 (2.31, 706) | 2,947,532 (3.31, 300) | 3,092,995 (2.37, 725)\nmr: 2,294,238 (3.93, 500) | 2,216,701 (90.98, 549) | 2,203,777 (90.28, 548)\nx-ray: 3,751,981 (7.16, 513) | 3,613,222 (75.59, 471) | 3,613,222 (76.26, 474)\nsao: 4,714,307 (3.56, 376) | 3,807,096 (6.71, 727) | 3,807,096 (7.04, 729)\nreymont: 1,315,551 (2.07, 564) | 1,192,229 (8.69, 464) | 1,385,734 (1.95, 679)\nooffice: 2,201,002 (2.59, 237) | 2,238,342 (2.09, 297) | 2,295,445 (2.37, 394)\nxml: 460,498 (4.18, 934) | 461,884 (6.44, 600) | 478,094 (3.92, 936)",
+  "max": "file: max bytes | paca -10 bytes | xz -9e bytes (compress MB/s, decompress MB/s; averages over 3 passes on each of the 3 VMs)\nmozilla: 13,228,417 (3.16, 88) | 13,573,161 (1.13, 83) | 13,376,240 (2.65, 83)\nwebster: 8,256,965 (2.61, 129) | 7,023,452 (12.06, 48) | 8,368,672 (1.60, 116)\nnci: 1,442,778 (2.64, 362) | 1,298,102 (11.23, 50) | 1,449,272 (2.04, 282)\nsamba: 3,726,614 (2.80, 148) | 3,872,091 (1.06, 141) | 3,739,524 (2.59, 123)\ndickens: 2,799,339 (2.89, 110) | 2,432,876 (12.48, 47) | 2,831,212 (1.90, 98)\nosdb: 2,747,839 (3.08, 86) | 2,334,167 (7.76, 35) | 2,844,556 (3.14, 81)\nmr: 2,044,100 (3.35, 79) | 2,216,701 (91.07, 550) | 2,751,892 (1.91, 78)\nx-ray: 3,683,997 (2.82, 64) | 3,613,222 (76.13, 475) | 4,491,264 (3.47, 42)\nsao: 4,387,366 (2.93, 48) | 3,807,096 (7.34, 724) | 4,425,664 (3.65, 39)\nreymont: 1,302,530 (2.54, 138) | 1,057,831 (8.83, 44) | 1,315,592 (2.06, 120)\nooffice: 2,059,113 (2.65, 68) | 2,193,684 (1.80, 66) | 2,427,224 (3.59, 59)\nxml: 429,938 (3.56, 270) | 449,643 (1.16, 288) | 434,892 (4.00, 211)"
+ },
+ "tracks": [
+  "ultra",
+  "fast"
+ ],
+ "journalOf": {
+  "ultra": "max"
+ },
+ "port": {
+  "from": "ultra",
+  "to": "max",
+  "note": "max keeps its own goal and gates (beat xz -9e: decode >= 99.2 MB/s, compress >= 2.33 MB/s, averages over the VMs), so a port that pushes max below either gate is not kept, however much smaller it is; BWT decoding is probably too slow for max, so try it last. Apply the acceptance rule exactly as written."
+ },
+ "integratorRuns": 10,
+ "integratorTier": {
+  "ultra": "hard",
+  "fast": "standard",
+  "max": "standard"
+ },
+ "acceptRule": {
+  "fast": "A verified result V improves on X when V.ok is true, V.total_out < 48882035, and one of these holds:\n- V.d_mbps >= 1.03 * X.d_mbps and V.c_mbps >= 0.97 * X.c_mbps;\n- V.c_mbps >= 1.05 * X.c_mbps and V.d_mbps >= 0.98 * X.d_mbps;\n- V.total_out < X.total_out and V.c_mbps >= 0.98 * X.c_mbps and V.d_mbps >= 0.98 * X.d_mbps.\nIf X.ok is false, any ok V under the size line improves on it. paca -9's targets: c_mbps >= 3.5, d_mbps >= 515.2 (and paca -8's decode 725.9 as a stretch). In notes, say for the final candidate which of paca -9's three numbers it beats."
+ },
+ "integratorNotes": {
+  "ultra": "The jobs spend one decode budget (gate 70.2 MB/s average) and several target text. Suggested order: start from the best verified improver; then add U3 (structured data: different files) and U2 (word transform: cheap to decode); then U4 (literal model: costs decode speed on every file); then U1 (BWT) last. U2 and U1 both target text: paca -10 itself runs a word transform before BWT, so if both verify, try the word transform feeding the BWT path as well as the LZ path. Re-check the decode gate after every addition. Report the per-file bytes of the final candidate against paca -10's.",
+  "fast": "Several jobs spend the same 0.25% size margin. Suggested order: F3 (size) first if it verifies, then F1 (match finder), then F2 (stage cuts), then F4 (decoder). Re-check the size line after every addition. Among combinations that pass the rule, prefer the one that beats more of paca -9's three numbers; if equal, the one with the higher min(c_mbps / paca -9 target c, d_mbps / paca -9 target d)."
+ },
+ "gates": {
+  "max": {
+   "c_mbps": 2.33,
+   "d_mbps": 99.2
+  },
+  "fast": {
+   "c_mbps": 0.68,
+   "d_mbps": 365.1
+  },
+  "ultra": {
+   "c_mbps": 2.6,
+   "d_mbps": 70.2
+  },
+  "p9": {
+   "c_mbps": 3.5,
+   "d_mbps": 515.2
+  },
+  "p8": {
+   "c_mbps": 2.56,
+   "d_mbps": 725.9
+  }
+ },
+ "measured_2core": {
+  "hz-max": [
+   2.859,
+   110.6
+  ],
+  "hz-fast": [
+   2.472,
+   575.2
+  ],
+  "pv4-10": [
+   2.518,
+   68.1
+  ],
+  "pv4-9": [
+   3.392,
+   500.1
+  ],
+  "pv4-8": [
+   2.483,
+   704.7
+  ],
+  "xz-9e": [
+   2.254,
+   96.2
+  ],
+  "brotli-11": [
+   0.652,
+   354.5
+  ]
+ }
+}
