@@ -213,7 +213,8 @@ static inline __attribute__((always_inline)) int seqs_run(dec_t *sp, dtab_t *tab
         if (r.consumed + el.xbits + em.xbits + eo.xbits > 64) rb_refill(&r); \
         q[J].ll = el.vbase; if (UNLIKELY(el.xbits)) q[J].ll += rb_get(&r, el.xbits); \
         q[J].ml = em.vbase; if (UNLIKELY(em.xbits)) q[J].ml += rb_get(&r, em.xbits); \
-        uint32_t d_ = rep_sel(rep, of_join(eo.vbase + rb_get(&r, eo.xbits), low)); \
+        uint32_t ov_ = eo.vbase; if (eo.xbits) ov_ += rb_get(&r, eo.xbits); \
+        uint32_t d_ = rep_sel(rep, of_join(ov_, low)); \
         q[J].d = d_; \
         ppos += q[J].ll; \
         __builtin_prefetch((const void *)(ppos - d_)); \
