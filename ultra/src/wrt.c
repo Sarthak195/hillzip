@@ -4,8 +4,8 @@
  * short codes built from byte values the input does not use, so no escape is needed and any input is safe:
  * with too few unused values the transform is simply off. A code is a lead byte of tier 1 (the lead byte is the
  * whole code), tier 2 (lead + 1 byte) or tier 3 (lead + 2 bytes). Flag bytes CAP and UP precede a code to give
- * the case form. With "elide" the code includes the space that follows the word, and a NOSP byte after the code
- * says there was none. The dictionary (lowercase words in rank order, each followed by a space) is stored as the
+ * the case form. With "elide" the code includes the byte that usually follows the word (its default follower, stored
+ * in the dictionary), and a NOSP byte after the code says the default did not follow. The dictionary (lowercase words in rank order, each followed by its default follower byte, a space without "elide") is stored as the
  * head of the transformed buffer, so the LZ coder compresses it too.
  * Side description (little endian): u8 flags (bit 0 elide), u32 tlen, u32 dictlen, u32 nwords, u8 k1 k2 k3,
  * u8 cap up nosp, then the k1 + k2 + k3 lead bytes (tier 1 first). */
@@ -44,7 +44,7 @@ static inline uint32_t word_hash(const uint8_t *s, size_t l) {
     return h;
 }
 
-typedef struct { uint32_t off, cnt, sp; int32_t rank; uint8_t len; } went;
+typedef struct { uint32_t off, cnt, votes; int32_t rank; uint8_t len, fol; } went; /* fol: likely byte after the word (majority vote) */
 typedef struct { went *e; size_t n, cap; int32_t *tab; size_t tsz; const uint8_t *in; double total; } wdict;
 
 static int wd_find(wdict *d, const uint8_t *s, size_t l, int create, uint32_t pos) {
@@ -85,7 +85,7 @@ static int wd_find(wdict *d, const uint8_t *s, size_t l, int create, uint32_t po
         while (d->tab[i] >= 0) i = (i + 1) & m;
     }
     went *w = &d->e[d->n];
-    w->off = pos; w->len = (uint8_t)l; w->cnt = 0; w->sp = 0; w->rank = -1;
+    w->off = pos; w->len = (uint8_t)l; w->cnt = 0; w->votes = 0; w->fol = ' '; w->rank = -1;
     d->tab[i] = (int32_t)d->n;
     return (int)d->n++;
 }
@@ -107,6 +107,7 @@ typedef struct {
     uint8_t cls[256], idx[256];
     uint8_t lead[256];
     unsigned elide, k1, k2, k3, cap, up, nosp;
+    unsigned spf; /* encoder only: every default follower is a space */
 } wplan;
 
 static int plan_from_side(wplan *pl, const uint8_t *side, size_t side_n) {
@@ -137,15 +138,15 @@ int wrt_decode(const uint8_t *t, size_t tn, const uint8_t *side, size_t side_n, 
     size_t dl = rd32(side + 5), nw = rd32(side + 9);
     if (dl > tn || nw > dl) return -1;
     uint32_t *wo = (uint32_t *)malloc((nw ? nw : 1) * sizeof *wo);
-    uint8_t *wl = (uint8_t *)malloc(nw ? nw : 1);
-    if (!wo || !wl) { free(wo); free(wl); return -1; }
+    uint8_t *wl = (uint8_t *)malloc(nw ? nw : 1), *wf = (uint8_t *)malloc(nw ? nw : 1);
+    if (!wo || !wl || !wf) { free(wo); free(wl); free(wf); return -1; }
     int rc = -1;
     size_t p = 0;
     for (size_t k = 0; k < nw; k++) {
         size_t s = p;
-        while (p < dl && t[p] != ' ') p++;
+        while (p < dl && is_let(t[p])) p++;
         if (p >= dl || p - s > 255) goto done;
-        wo[k] = (uint32_t)s; wl[k] = (uint8_t)(p - s);
+        wo[k] = (uint32_t)s; wl[k] = (uint8_t)(p - s); wf[k] = t[p]; /* the byte after the letters is the default follower */
         p++;
     }
     if (p != dl) goto done;
@@ -188,13 +189,13 @@ int wrt_decode(const uint8_t *t, size_t tn, const uint8_t *side, size_t side_n, 
             o += l; flag = 0;
             if (pl.elide) {
                 if (i < tn && t[i] == pl.nosp) i++;
-                else { if (o >= on) goto done; out[o++] = ' '; }
+                else { if (o >= on) goto done; out[o++] = wf[rank]; }
             }
         }
         rc = (o == on && !flag) ? 0 : -1;
     }
 done:
-    free(wo); free(wl);
+    free(wo); free(wl); free(wf);
     return rc;
 }
 
@@ -234,7 +235,7 @@ static size_t wrt_emit(wdict *d, const wplan *pl, size_t nsel, const uint8_t *in
         put_code(o, &q, pl, (size_t)d->e[k].rank);
         i = j;
         if (pl->elide) {
-            if (i < b && in[i] == ' ') i++;
+            if (i < b && in[i] == (pl->spf ? ' ' : d->e[k].fol)) i++;
             else o[q++] = (uint8_t)pl->nosp;
         }
     }
@@ -346,7 +347,12 @@ static int wrt_try(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n, ui
             int k = wd_find(&d, in + i, l, 1, (uint32_t)i);
             if (k == -2 || d.n > ((size_t)1 << 23)) goto done;
             d.e[k].cnt++; d.total += 1.0;
-            if (j < n && in[j] == ' ') d.e[k].sp++;
+            if (j < n) {
+                went *w = &d.e[k];
+                if (w->votes == 0) { w->fol = in[j]; w->votes = 1; }
+                else if (w->fol == in[j]) w->votes++;
+                else w->votes--;
+            }
         }
         i = j;
     }
@@ -377,9 +383,9 @@ static int wrt_try(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n, ui
     if (ne == 0) { rc = 0; goto done; }
     if (choose_plan(d.e, d.total, ord, ne, nfree, k, &N) < 0) goto done;
     if (N == 0) { rc = 0; goto done; }
-    for (unsigned el = 0; el < 2; el++) {
+    for (unsigned el = 0; el < 3; el++) { /* 0: no elision, 1: default follower per word, 2: the space is the follower of every word */
         wplan pl; memset(&pl, 0, sizeof pl);
-        pl.elide = el; pl.k1 = k[0]; pl.k2 = k[1]; pl.k3 = k[2];
+        pl.elide = el > 0; pl.spf = el == 2; pl.k1 = k[0]; pl.k2 = k[1]; pl.k3 = k[2];
         pl.cap = freeb[0]; pl.up = freeb[1]; pl.nosp = freeb[2];
         for (unsigned i = 0; i < k[0] + k[1] + k[2]; i++) pl.lead[i] = (uint8_t)freeb[3 + i];
         /* dictionary text */
@@ -391,7 +397,7 @@ static int wrt_try(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n, ui
         for (size_t r = 0; r < N; r++) {
             const went *w = &d.e[ord[r]];
             for (size_t j = 0; j < w->len; j++) dtext[q++] = (uint8_t)(in[w->off + j] | 32);
-            dtext[q++] = ' ';
+            dtext[q++] = el == 1 ? w->fol : ' ';
         }
         size_t tS = wrt_emit(&d, &pl, N, in, sa, sa + S, tmp, S + S / 4 + 4096);
         if (tS == (size_t)-1) continue;
@@ -410,7 +416,7 @@ static int wrt_try(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n, ui
         for (size_t r = 0; r < bN; r++) {
             const went *w = &d.e[ord[r]];
             for (size_t j = 0; j < w->len; j++) dtext[q++] = (uint8_t)(in[w->off + j] | 32);
-            dtext[q++] = ' ';
+            dtext[q++] = bpl.elide && !bpl.spf ? w->fol : ' ';
         }
         size_t body = wrt_emit(&d, &bpl, bN, in, 0, n, tb + bdl, tcap - bdl);
         if (body == (size_t)-1) { rc = 0; goto done; }
