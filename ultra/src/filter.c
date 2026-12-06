@@ -30,6 +30,8 @@ enum { FM_NONE = 0, FM_BCJ = 1, FM_TD = 2, FM_S16 = 8, FM_S16_2D = 9, FM_S16_ST 
 #define REC_ABOVE 1.6       /* and this much above the median rate over all lags */
 #define REC_GAIN 0.02       /* estimated saving of the column deltas that makes an LZ trial worth running */
 #define REC_TAIL 7.5        /* a column that no model gets below this many bits per byte goes to the end of the record */
+#define REC_MIN_RAW 0.25    /* trial size of the raw slice, as a fraction of it, at least */
+#define ND_MIN_RAW 0.55
 #define ND_SAMPLE 8192
 #define ND_FRAC 0.97        /* word delta planes need this fraction of the entropy of plain planes to be tried */
 #define REC_NEST 16384 /* records the flag choice looks at */
@@ -555,9 +557,9 @@ static double h0_lane(const uint8_t *p, size_t n, unsigned s, uint16_t *cnt /* 8
 }
 
 /* size of a quick LZ pass over a sample: the final test that a transform really pays */
-static size_t trial_size(const uint8_t *s, size_t n) {
+static size_t trial_size(const uint8_t *s, size_t n, int deep) {
     hz_params p = hz_params_default();
-    p.chain_depth = 4; p.nice_len = 24; p.hash_bits = 16;
+    p.chain_depth = deep ? 32 : 4; p.nice_len = deep ? 96 : 24; p.hash_bits = 16;
     uint8_t *o; size_t on;
     if (lz_compress(s, n, &p, &o, &on) < 0) return (size_t)-1;
     free(o);
@@ -587,12 +589,12 @@ static void apply_inv(uint8_t *p, size_t L, unsigned mode, unsigned arg, uint32_
 }
 
 /* quick LZ size of the block after a candidate filter */
-static size_t trial_with(const uint8_t *p, size_t L, unsigned mode, unsigned arg, uint32_t base, uint8_t *smp, uint8_t *tmp) {
+static size_t trial_with(const uint8_t *p, size_t L, unsigned mode, unsigned arg, uint32_t base, uint8_t *smp, uint8_t *tmp, int deep) {
     uint8_t fl[FLT_RMAX / 4];
     if (mode == FM_REC) rec_choose(p, L, base, arg, fl);
     memcpy(smp, p, L);
     apply_fwd(smp, L, mode, arg, base, tmp, fl);
-    return trial_size(smp, L);
+    return trial_size(smp, L, deep);
 }
 
 /* growable side description */
@@ -639,8 +641,8 @@ int filter_encode(uint8_t *buf, size_t n, uint8_t **side, size_t *side_n) {
                 bage = 0; bok = 0;
                 if (budget >= 2 * L) {
                     budget -= 2 * L;
-                    size_t raw = trial_with(p, L, FM_NONE, 0, base, smp, tmp);
-                    size_t bj = trial_with(p, L, FM_BCJ, 0, base, smp, tmp);
+                    size_t raw = trial_with(p, L, FM_NONE, 0, base, smp, tmp, 0);
+                    size_t bj = trial_with(p, L, FM_BCJ, 0, base, smp, tmp, 0);
                     bok = raw != (size_t)-1 && bj != (size_t)-1 && (double)bj < 0.99 * (double)raw;
                 } else bage = -1;
             } else bage++;
@@ -702,17 +704,20 @@ int filter_encode(uint8_t *buf, size_t n, uint8_t **side, size_t *side_n) {
             budget -= cost;
             double bratio = 1.0;
             if (nnew) {
-                size_t raw = trial_with(p, L, FM_NONE, 0, base, smp, tmp);
+                size_t raw = trial_with(p, L, FM_NONE, 0, base, smp, tmp, 0);
                 for (unsigned c = 0; c < nnew; c++) {
-                    size_t sz = trial_with(p, L, cm[c], ca[c], base, smp, tmp);
+                    size_t sz = trial_with(p, L, cm[c], ca[c], base, smp, tmp, 0);
                     if (sz != (size_t)-1 && raw != (size_t)-1 && (double)sz < 0.97 * (double)raw && (double)sz < bratio * (double)raw) { bratio = (double)sz / (double)raw; hmode = cm[c]; harg = ca[c]; }
                 }
             }
             if (nc > nnew) {
-                size_t raw = trial_with(p + so, SL, FM_NONE, 0, base + (uint32_t)so, smp, tmp);
+                size_t raw = trial_with(p + so, SL, FM_NONE, 0, base + (uint32_t)so, smp, tmp, 1);
                 for (unsigned c = nnew; c < nc; c++) {
-                    size_t sz = trial_with(p + so, SL, cm[c], ca[c], base + (uint32_t)so, smp, tmp);
-                    if (sz != (size_t)-1 && raw != (size_t)-1 && (double)sz < (cm[c] == FM_REC ? 0.99 : 0.97) * (double)raw && (double)sz < bratio * (double)raw) { bratio = (double)sz / (double)raw; hmode = cm[c]; harg = ca[c]; }
+                    size_t sz = trial_with(p + so, SL, cm[c], ca[c], base + (uint32_t)so, smp, tmp, 1);
+                    /* data the LZ pass already compresses well (repeats, zero runs) gains little in practice from a reordering
+                     * that also hides repeats from earlier blocks, whatever a trial on one slice says */
+                    double need = cm[c] == FM_REC ? REC_MIN_RAW : cm[c] == FM_CSV ? 0 : ND_MIN_RAW;
+                    if (sz != (size_t)-1 && raw != (size_t)-1 && (double)raw >= need * (double)SL && (double)sz < (cm[c] == FM_REC ? 0.99 : 0.97) * (double)raw && (double)sz < bratio * (double)raw) { bratio = (double)sz / (double)raw; hmode = cm[c]; harg = ca[c]; }
                 }
             }
             if (rl) { if (hmode == FM_REC) rfail = 0; else { if (rfail < 6) rfail++; rskip = (1u << rfail) - 1; } }
