@@ -32,6 +32,12 @@ static double tt[8]; static inline double now(void){struct timespec t;clock_gett
 #ifndef F_HBITS
 #define F_HBITS 22
 #endif
+#ifndef F_LAMBDA
+#define F_LAMBDA 16 /* decode-cost-aware parse: per-sequence penalty in 1/16 bit, so the DP prefers fewer, longer sequences */
+#endif
+#ifndef F_LITPEN
+#define F_LITPEN 8 /* per-literal penalty in 1/16 bit */
+#endif
 #ifndef F_PASSES
 #define F_PASSES 2
 #endif
@@ -169,7 +175,7 @@ static inline void relax(node_t *nd, uint32_t i, uint32_t bp, const prices_t *pr
     for (uint32_t c = 0; c < 4; c++) ofp[c] = pr_of(pr, c + (llnz ? 4u : 0u), ofv);
     for (uint32_t l = lo; l <= hi; l++) {
         uint32_t m = l - HF_MINMATCH, c = m < 2 ? m : m < 4 ? 2u : 3u;
-        uint32_t p = bp + ofp[c] + pr_ml(mt, m) + l0[m >= 8];
+        uint32_t p = bp + F_LAMBDA + ofp[c] + pr_ml(mt, m) + l0[m >= 8];
         node_t *t = &nd[i + l];
         if (p < t->price) { t->price = p; t->len = l; t->dist = d; }
     }
@@ -226,7 +232,7 @@ static void run_dp(enc_t *e, size_t bs, uint32_t L, const prices_t *pr, const ui
                 unsigned p1 = ap >= 1 ? in[(ptrdiff_t)i - 1] : 0, p2 = ap >= 2 ? in[(ptrdiff_t)i - 2] : 0;
                 lp = pr->clit[pr->ctab[(ll == 0 ? 4096u : 0u) | (p2 >> 4) << 8 | p1]][cur[0]];
             }
-            uint32_t p = base + lp + pr_ll(pr, n->cl, ll + 1) - pr_ll(pr, n->cl, ll);
+            uint32_t p = base + lp + F_LITPEN + pr_ll(pr, n->cl, ll + 1) - pr_ll(pr, n->cl, ll);
             node_t *t = &nd[i + 1];
             if (p < t->price) { t->price = p; t->len = 1; t->dist = 0; }
         }
