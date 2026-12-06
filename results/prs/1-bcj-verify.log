@@ -1,0 +1,78 @@
+build ok, warnings: 0
+== 1. patched round trips
+w64k -1 c=0 d=0 0.0s diff=0
+w64k -2 c=0 d=0 0.0s diff=0
+w64k -3 c=0 d=0 0.0s diff=0
+w64k -4 c=0 d=0 0.0s diff=0
+w64k -5 c=0 d=0 0.0s diff=0
+w64k -6 c=0 d=0 0.0s diff=0
+w64k -7 c=0 d=0 0.0s diff=0
+w64k -8 c=0 d=0 0.1s diff=0
+w64k -9 c=0 d=0 0.0s diff=0
+w64k -10 c=0 d=0 0.0s diff=0
+cxx.exe -1 c=0 d=0 0.0s diff=0
+cxx.exe -2 c=0 d=0 0.0s diff=0
+cxx.exe -3 c=0 d=0 0.2s diff=0
+cxx.exe -4 c=0 d=0 0.2s diff=0
+cxx.exe -5 c=0 d=0 0.2s diff=0
+cxx.exe -6 c=0 d=0 0.2s diff=0
+cxx.exe -7 c=0 d=0 1.1s diff=0
+cxx.exe -8 c=0 d=0 1.2s diff=0
+cxx.exe -9 c=0 d=0 1.6s diff=0
+cxx.exe -10 c=0 d=0 1.8s diff=0
+hang.bin -1 c=0 d=0 0.0s diff=0
+hang.bin -2 c=0 d=0 0.0s diff=0
+hang.bin -3 c=0 d=0 0.0s diff=0
+hang.bin -4 c=0 d=0 0.0s diff=0
+hang.bin -5 c=0 d=0 0.0s diff=0
+hang.bin -6 c=0 d=0 0.1s diff=0
+hang.bin -7 c=0 d=0 0.2s diff=0
+hang.bin -8 c=0 d=0 0.3s diff=0
+hang.bin -9 c=0 d=0 0.3s diff=0
+hang.bin -10 c=0 d=0 0.5s diff=0
+at100M -6 c=0 d=0 diff=0
+at100M -8 c=0 d=0 diff=0
+at100M -9 c=0 d=0 diff=0
+== 2. compat: base streams, base vs patched decoder
+readme.md -3 same_decode=yes base_vs_orig_diff=0
+readme.md -6 same_decode=yes base_vs_orig_diff=0
+readme.md -8 same_decode=yes base_vs_orig_diff=0
+readme.md -9 same_decode=yes base_vs_orig_diff=0
+readme.md -10 same_decode=yes base_vs_orig_diff=0
+seq.txt -3 same_decode=yes base_vs_orig_diff=0
+seq.txt -6 same_decode=yes base_vs_orig_diff=0
+seq.txt -8 same_decode=yes base_vs_orig_diff=0
+seq.txt -9 same_decode=yes base_vs_orig_diff=0
+seq.txt -10 same_decode=yes base_vs_orig_diff=0
+w64k -3 same_decode=yes base_vs_orig_diff=3
+w64k -6 same_decode=yes base_vs_orig_diff=3
+w64k -8 same_decode=yes base_vs_orig_diff=3
+w64k -9 same_decode=yes base_vs_orig_diff=3
+w64k -10 same_decode=yes base_vs_orig_diff=0
+cxx.exe -3 same_decode=yes base_vs_orig_diff=11
+cxx.exe -6 same_decode=yes base_vs_orig_diff=11
+cxx.exe -8 same_decode=yes base_vs_orig_diff=11
+cxx.exe -9 same_decode=yes base_vs_orig_diff=11
+cxx.exe -10 same_decode=yes base_vs_orig_diff=0
+== 3. new streams on base decoder
+w64k -3 base_d_exit=1 paca: decompression failed (corrupted payload or CRC mismatch)  diff=
+w64k -6 base_d_exit=1 paca: decompression failed (corrupted payload or CRC mismatch)  diff=
+w64k -8 base_d_exit=1 paca: decompression failed (corrupted payload or CRC mismatch)  diff=
+w64k -9 base_d_exit=1 paca: decompression failed (corrupted payload or CRC mismatch)  diff=
+w64k -10 base_d_exit=0  diff=0
+cxx.exe -3 base_d_exit=1 paca: decompression failed (corrupted payload or CRC mismatch)  diff=
+cxx.exe -6 base_d_exit=1 paca: decompression failed (corrupted payload or CRC mismatch)  diff=
+cxx.exe -8 base_d_exit=1 paca: decompression failed (corrupted payload or CRC mismatch)  diff=
+cxx.exe -9 base_d_exit=1 paca: decompression failed (corrupted payload or CRC mismatch)  diff=
+cxx.exe -10 base_d_exit=0  diff=0
+== 4. sizes and -9 time
+cxx.exe -6 base=1634279 patched=1633409
+cxx.exe -9 base=1438120 patched=1437287
+tar50M -6 base=12985760 patched=12954590
+tar50M -9 base=13300808 patched=13269828
+/home/hzext/pr/base/codec/paca -9 tar50M c=20.86 s d=0.11 s exact=NO
+/home/hzext/pr/bcj/src/codec/paca -9 tar50M c=21.30 s d=0.23 s exact=yes
+== repo checks
+==> [C CLI] Round-trip & corruption smoke test
+    PASS (C CLI round-trip)
+verify_all exit 0

@@ -1,0 +1,53 @@
+ok
+rnd -2 d_exit=0 same mode=03 size=600047
+ok
+rnd -3 d_exit=0 same mode=03 size=600047
+ok
+rnd -6 d_exit=0 same mode=03 size=600047
+ok
+rnd -8 d_exit=0 same mode=03 size=600047
+ok
+rnd -9 d_exit=0 same mode=03 size=600047
+ok
+rnd -10 d_exit=0 same mode=04 size=600038
+ok
+rnd5 -2 d_exit=0 same mode=03 size=42
+ok
+rnd5 -3 d_exit=0 same mode=03 size=42
+ok
+rnd5 -6 d_exit=0 same mode=03 size=42
+ok
+rnd5 -8 d_exit=0 same mode=03 size=42
+ok
+rnd5 -9 d_exit=0 same mode=03 size=42
+ok
+rnd5 -10 d_exit=0 same mode=03 size=42
+ok
+t6 -2 d_exit=0 same mode=03 size=2559024
+ok
+paca: decompression failed (corrupted payload or CRC mismatch)
+t6 -3 d_exit=1 same mode=03 size=2515556
+ok
+paca: decompression failed (corrupted payload or CRC mismatch)
+t6 -6 d_exit=1 same mode=03 size=2059965
+ok
+paca: decompression failed (corrupted payload or CRC mismatch)
+t6 -8 d_exit=1 same mode=03 size=2224851
+ok
+paca: decompression failed (corrupted payload or CRC mismatch)
+t6 -9 d_exit=1 same mode=03 size=1836886
+ok
+paca: decompression failed (corrupted payload or CRC mismatch)
+t6 -10 d_exit=1 same mode=03 size=1836886
+ok
+csv -2 d_exit=0 same mode=03 size=636642
+ok
+csv -3 d_exit=0 same mode=03 size=629108
+ok
+csv -6 d_exit=0 same mode=03 size=578874
+ok
+csv -8 d_exit=0 same mode=03 size=573355
+ok
+csv -9 d_exit=0 same mode=03 size=573446
+ok
+csv -10 d_exit=0 same mode=03 size=573446

@@ -1,0 +1,34 @@
+== unfixed base: does tar50M round-trip?
+-1 base same
+   base stream == patched-encoder stream
+-3 base DIFF (d_exit=0)
+   base stream == patched-encoder stream
+-6 base DIFF (d_exit=0)
+   base stream == patched-encoder stream
+-9 base DIFF (d_exit=0)
+   base stream == patched-encoder stream
+-10 base same
+   base stream == patched-encoder stream
+== with issue #1 filter fix: round trips (patchfix) and stream equality with basefix
+tar50M -1 patchfix c=0 d=0 same | basefix d=0 same | packed=26081430
+tar50M -2 patchfix c=0 d=0 same | basefix d=0 same | packed=18664305
+tar50M -3 patchfix c=0 d=0 same | basefix d=0 same | packed=18838381
+tar50M -4 patchfix c=0 d=0 same | basefix d=0 same | packed=18838381
+tar50M -5 patchfix c=0 d=0 same | basefix d=0 same | packed=18838381
+tar50M -6 patchfix c=0 d=0 same | basefix d=0 same | packed=12954590
+tar50M -7 patchfix c=0 d=0 same | basefix d=0 same | packed=13457401
+tar50M -8 patchfix c=0 d=0 same | basefix d=0 same | packed=12087086
+tar50M -9 patchfix c=0 d=0 same | basefix d=0 same | packed=13269828
+tar50M -10 patchfix c=0 d=0 same | basefix d=0 same | packed=9836395
+== decode speed, output /dev/null, best of 5, streams from fixed encoder (all decode correctly)
+-1 basefix=0.033 patchfix=0.033 overhead_pct=0.0
+-3 basefix=0.084 patchfix=0.087 overhead_pct=3.6
+-6 basefix=0.071 patchfix=0.074 overhead_pct=4.2
+-9 basefix=0.105 patchfix=0.108 overhead_pct=2.9
+-10 basefix=0.422 patchfix=0.426 overhead_pct=0.9
+== decode speed, unfixed binaries (patched rejects -3..-9 streams after full decode), output /dev/null, best of 5
+-1 base=0.034 patched=0.034 overhead_pct=0.0
+-3 base=0.086 patched=0.089 overhead_pct=3.5
+-6 base=0.072 patched=0.075 overhead_pct=4.2
+-9 base=0.105 patched=0.109 overhead_pct=3.8
+-10 base=0.421 patched=0.423 overhead_pct=0.5
