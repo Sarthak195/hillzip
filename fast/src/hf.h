@@ -173,14 +173,7 @@ static inline __attribute__((always_inline)) void lc_run(lctx_t *lc, br_t *bp, u
 #define LCSYM() do { hl_t e = tab[c + (b.bits & mask)]; *op++ = e.sym; b.bits >>= e.len; b.nb -= e.len; c = e.next; } while (0)
     br_refill(&b);
     while (UNLIKELY(ll > 5)) { LCSYM(); LCSYM(); LCSYM(); LCSYM(); LCSYM(); ll -= 5; br_refill(&b); }
-    switch (ll) {
-    case 5: LCSYM(); /* fallthrough */
-    case 4: LCSYM(); /* fallthrough */
-    case 3: LCSYM(); /* fallthrough */
-    case 2: LCSYM(); /* fallthrough */
-    case 1: LCSYM(); /* fallthrough */
-    default: break;
-    }
+    while (ll--) LCSYM();
 #undef LCSYM
     *bp = b;
 }
