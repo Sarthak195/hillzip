@@ -35,7 +35,12 @@ static inline __attribute__((always_inline)) int exec_d(dec_t *s, br_t *lb, uint
     uint8_t *t = op, *te = op + mlen;
     const uint8_t *q = op - d;
     if (LIKELY(d >= 16)) {
-        do { memcpy(t, q, 16); t += 16; q += 16; } while (t < te);
+        memcpy(t, q, 16);
+        if (UNLIKELY(mlen > 16)) { /* long match: 32 bytes per step when the source is at least 32 behind */
+            t += 16; q += 16;
+            if (d >= 32) do { memcpy(t, q, 16); memcpy(t + 16, q + 16, 16); t += 32; q += 32; } while (t < te);
+            else do { memcpy(t, q, 16); t += 16; q += 16; } while (t < te);
+        }
     } else {
         if (d < 8) { /* build 8 bytes serially, then continue with a multiple of d that is >= 8 */
             for (int i = 0; i < 8; i++) t[i] = q[i];
