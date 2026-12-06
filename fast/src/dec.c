@@ -35,7 +35,12 @@ static inline __attribute__((always_inline)) int exec_d(dec_t *s, br_t *lb, uint
     uint8_t *t = op, *te = op + mlen;
     const uint8_t *q = op - d;
     if (LIKELY(d >= 16)) {
-        do { memcpy(t, q, 16); t += 16; q += 16; } while (t < te);
+        memcpy(t, q, 16);
+        if (UNLIKELY(mlen > 16)) { /* long match: 32 bytes per step when the source is at least 32 behind */
+            t += 16; q += 16;
+            if (d >= 32) do { memcpy(t, q, 16); memcpy(t + 16, q + 16, 16); t += 32; q += 32; } while (t < te);
+            else do { memcpy(t, q, 16); t += 16; q += 16; } while (t < te);
+        }
     } else {
         if (d < 8) { /* build 8 bytes serially, then continue with a multiple of d that is >= 8 */
             for (int i = 0; i < 8; i++) t[i] = q[i];
@@ -85,6 +90,19 @@ static inline uint32_t hb_get(br_t *b, unsigned n) {
     b->bits >>= n; b->nb -= (int)n;
     return v;
 }
+/* The same without the refill: the caller has refilled and stays within the 56 bits that gives. */
+static inline uint32_t hb_get_nr(br_t *b, unsigned n) {
+    uint32_t v = (uint32_t)(b->bits & ((1u << n) - 1));
+    b->bits >>= n; b->nb -= (int)n;
+    return v;
+}
+static inline uint32_t get_tb_nr(br_t *b, uint32_t range) { /* truncated binary in [0, range), range <= 2^16 */
+    if (range <= 1) return 0;
+    int k = 31 - __builtin_clz(range);
+    uint32_t u = (2u << k) - range, v = hb_get_nr(b, (unsigned)k);
+    if (v >= u) v = ((v << 1) | hb_get_nr(b, 1)) - u;
+    return v;
+}
 static inline uint32_t get_tb(br_t *b, uint32_t range) { /* truncated binary in [0, range) */
     if (range <= 1) return 0;
     int k = 31 - __builtin_clz(range);
@@ -96,14 +114,15 @@ static int read_norm(br_t *b, uint16_t *norm, int alpha, int tlog) {
     uint32_t rem = 1u << tlog;
     memset(norm, 0, FSE_MAXALPHA * sizeof *norm);
     for (int s = 0; s < alpha && rem; s++) {
-        uint32_t maxe = 32u - (uint32_t)__builtin_clz(rem), e = get_tb(b, maxe + 1), v = 0;
+        br_refill(b); /* one refill covers the two fields below (at most 2 x 10 bits) */
+        uint32_t maxe = 32u - (uint32_t)__builtin_clz(rem), e = get_tb_nr(b, maxe + 1), v = 0;
         if (e > maxe) return -1;
         if (e == 1) v = 1;
         else if (e >= 2) {
             uint32_t lo = 1u << (e - 1), hi = (1u << e) - 1;
             if (hi > rem) hi = rem;
             if (lo > hi) return -1;
-            v = lo + get_tb(b, hi - lo + 1);
+            v = lo + get_tb_nr(b, hi - lo + 1);
             if (v > hi) return -1;
         }
         norm[s] = (uint16_t)v; rem -= v;
@@ -142,20 +161,20 @@ static inline __attribute__((always_inline)) int seqs_run(dec_t *sp, dtab_t *tab
     for (int t = 0; t < NTAB; t++) kind[t] = hb_get(&hb, 2);
     for (int k = 0; k < NS; k++) {
         slog[k] = (int)hb_get(&hb, 4);
-        if (slog[k] > FSE_MAXLOG || (slog[k] && slog[k] < FSE_MINLOG)) return -1;
+        if (slog[k] > fse_cap(k) || (slog[k] && slog[k] < FSE_MINLOG)) return -1;
     }
     for (int t = 0; t < NTAB; t++) {
         int k = fse_stream(t);
         uint16_t norm[FSE_MAXALPHA];
         if (kind[t] == 0) {
             if (!slog[k] || read_norm(&hb, norm, alpha[k], slog[k])) return -1;
-            fse_build_dt(norm, alpha[k], slog[k], k == 3 ? 2 : k == 2, tabs->dt[t]);
+            fse_build_dt(norm, alpha[k], slog[k], k, tabs->dt[t]);
             tabs->tlog[t] = slog[k]; tabs->valid[t] = 1;
         } else if (kind[t] == 2) {
             unsigned sym = hb_get(&hb, 7);
             if ((int)sym >= alpha[k]) return -1;
             memset(norm, 0, sizeof norm); norm[sym] = (uint16_t)(1u << slog[k]);
-            fse_build_dt(norm, alpha[k], slog[k], k == 3 ? 2 : k == 2, tabs->dt[t]);
+            fse_build_dt(norm, alpha[k], slog[k], k, tabs->dt[t]);
             tabs->tlog[t] = slog[k]; tabs->valid[t] = 1;
         } else if (kind[t] == 1 && (!tabs->valid[t] || tabs->tlog[t] != slog[k])) return -1;
     }
@@ -172,7 +191,7 @@ static inline __attribute__((always_inline)) int seqs_run(dec_t *sp, dtab_t *tab
     const fd_t *dlo = tabs->dt[T_LO];
     rb_refill(&r);
     uint32_t sl = rb_get(&r, (unsigned)slog[0]), sm = rb_get(&r, (unsigned)slog[1]), so = rb_get(&r, (unsigned)slog[2]), sx = rb_get(&r, (unsigned)slog[3]);
-    uint32_t plb = 0, pmb = 0;
+    uint32_t pc = 0; /* ll_ctx of the previous sequence */
     /* Sequences are decoded in chunks into a small array (stage 1), their distances are resolved with a prefetch of each
      * match source (stage 2), then they are executed (stage 3). This keeps the serial FSE chain free of the copy loops'
      * mispredicted branches and gives the prefetches a chunk's worth of lead time. */
@@ -182,14 +201,11 @@ static inline __attribute__((always_inline)) int seqs_run(dec_t *sp, dtab_t *tab
     struct { uint32_t ll, ml, d; } q[CH];
 #define SEQ(LAST, J) do { \
         rb_refill(&r); \
-        uint32_t cl = ll_ctx(plb, pmb); \
-        fd_t el = dl[cl][sl]; \
+        fd_t el = dl[pc][sl]; \
         if (!(LAST)) sl = (el.nstate + rb_get(&r, el.nb)) & FSE_MAXSTATE; \
-        uint32_t cm = ml_ctx(el.vbase); \
-        fd_t em = dm[cm][sm]; \
+        fd_t em = dm[(el.nstate >> 11) & 7][sm]; \
         if (!(LAST)) sm = (em.nstate + rb_get(&r, em.nb)) & FSE_MAXSTATE; \
-        uint32_t co = of_ctx(el.vbase, em.vbase); \
-        fd_t eo = dof[co][so]; \
+        fd_t eo = dof[((em.nstate >> 11) & 3) | ((el.nstate >> 12) & 4)][so]; \
         if (!(LAST)) so = (eo.nstate + rb_get(&r, eo.nb)) & FSE_MAXSTATE; \
         uint32_t low = 0; \
         if (eo.vbase >= 16) { \
@@ -197,12 +213,13 @@ static inline __attribute__((always_inline)) int seqs_run(dec_t *sp, dtab_t *tab
             low = ex.vbase; \
             sx = (ex.nstate + rb_get(&r, ex.nb)) & FSE_MAXSTATE; \
         } \
-        plb = el.vbase; pmb = em.vbase; \
+        pc = ((el.nstate >> 14) & 1) | ((em.nstate >> 12) & 2); /* = ll_ctx(el.vbase, em.vbase) */ \
         /* refill only if the window cannot hold the extra bits */ \
         if (r.consumed + el.xbits + em.xbits + eo.xbits > 64) rb_refill(&r); \
-        q[J].ll = el.vbase + rb_get(&r, el.xbits); \
-        q[J].ml = em.vbase + rb_get(&r, em.xbits); \
-        uint32_t d_ = rep_sel(rep, of_join(eo.vbase + rb_get(&r, eo.xbits), low)); \
+        q[J].ll = el.vbase; if (UNLIKELY(el.xbits)) q[J].ll += rb_get(&r, el.xbits); \
+        q[J].ml = em.vbase; if (UNLIKELY(em.xbits)) q[J].ml += rb_get(&r, em.xbits); \
+        uint32_t ov_ = eo.vbase; if (eo.xbits) ov_ += rb_get(&r, eo.xbits); \
+        uint32_t d_ = rep_sel(rep, of_join(ov_, low)); \
         q[J].d = d_; \
         ppos += q[J].ll; \
         __builtin_prefetch((const void *)(ppos - d_)); \

@@ -1,5 +1,5 @@
 CC ?= gcc
-CFLAGS ?= -O2 -march=native -std=gnu11 -Wall -Wextra
+CFLAGS ?= -O3 -march=native -std=gnu11 -Wall -Wextra
 SRC := $(wildcard src/*.c)
 HDR := $(wildcard src/*.h)
 
