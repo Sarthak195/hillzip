@@ -1,13 +1,22 @@
 # hillzip
 
-Two lossless compressors that AI agents wrote and then improved in a hill-climb that I steered round by round. It is my answer to Runable's "How I use AI" take-home, which began with this Slack message:
+Three lossless compressors that AI agents wrote and then improved in a hill-climb that I steered round by round. It is my answer to Runable's "How I use AI" take-home, which began with this Slack message:
 
 > but interestingly I think you can just hill climb a much better compression algorithm using neon now
 
-- **max** aims to beat `xz -9e`: smaller output, faster compression and faster decompression.
-- **fast** aims to beat `brotli -11` on the same three counts.
+Each track has one target and must beat it on all three counts: smaller output, faster compression and faster decompression.
 
-## Results
+| Track | Target | Design |
+|---|---|---|
+| **ultra** | `paca -10`, the strongest level of [paca](https://github.com/runablehq/paca), Runable's own compressor | max plus a BWT mode for text, chosen per block (added in round 5) |
+| **max** | `xz -9e` | LZ77 with an optimal parse and an adaptive binary range coder |
+| **fast** | `brotli -11` first; since round 4 also `paca -9`, paca's default level | Huffman literals and FSE sequences with an optimal parse, zstd-style |
+
+<!-- R5-RESULTS -->
+
+## Earlier results: rounds 1 to 4 and the paca v4 check
+
+These are the measurements published with the first submission (rounds 1 to 3, then round 4) and the checks made after it. They ran on the earlier 4-core VMs with the code of that time; round 5 changed max and fast and added ultra, so for current numbers use the tables above.
 
 The agents climbed on Silesia (12 files, 212 MB). The blind set is 150 MB that no agent or decision touched: 50 MB slices of Wikipedia (enwik9), the Linux 6.12 source tar and a MinGW-w64 gcc package. They were fixed and checksummed before any codec ran on them, and measured once after round 3, the last planned round. Each cell compares the track with its target on the same machine:
 
@@ -16,7 +25,7 @@ The agents climbed on Silesia (12 files, 212 MB). The blind set is 150 MB that n
 | **max** vs xz -9e | **4.8% smaller**; compresses 23% faster; decompresses 15% faster | 3.0% bigger; compresses 12% faster; decompresses 15% faster |
 | **fast** vs brotli -11 | **1.6% smaller**; compresses 3.9 times as fast; decompresses 1.6 times as fast | 8.0% bigger; compresses 3.3 times as fast; decompresses 28% faster |
 
-fast's row is the code after round 4, which I asked for after the blind run to beat paca (below); its blind numbers are a second measurement. max did not change after the blind run.
+fast's row is the code after round 4, which I asked for after the blind run to beat paca (below); its blind numbers are a second measurement. max did not change between the blind run and round 5.
 
 **The climb overfit Silesia.** On Silesia both tracks beat their targets on all three counts. On the blind set both still compress and decompress faster than their targets, but neither is smaller. max beats xz on the Wikipedia slice (0.9% smaller) and loses on the Linux source (1.7% bigger) and the MinGW package (5.1% bigger). fast is bigger than brotli on all three files: round 3's fast, measured once, was 7.0% bigger in total and decompressed 16% slower; round 4's fast is 8.0% bigger and decompresses 28% faster. The first blind results are reported as measured, and no code changed because of them (decision 39 in [`prompts.md`](prompts.md)); round 4 aimed at paca's Silesia numbers.
 
@@ -31,7 +40,7 @@ After the first publish I asked for one more round aimed at paca -9, Runable's o
 | Blind set bytes | 17,242,646 | 19,333,387 (one file corrupted) | **15,959,881** |
 | Blind set compress / decompress, MB/s | 2.47 / **863** | **4.46** / 622 | 0.74 / 672 |
 
-**fast now beats paca on two of the three counts:** it is smaller (0.25% on Silesia, 10.8% on the blind set) and decompresses faster (18% and 39%), but paca compresses 1.4 to 1.8 times faster. Reaching paca's compression speed needs a cheaper match finder, which did not fit in the time left. max is smaller than paca on Silesia (5.7%) and the blind set (17.5%) but decompresses about 4 times slower; on paca's own corpus paca is smaller than both tracks (below). paca also corrupted the MinGW slice without an error, and its newest commit still does (below). paca v4, pushed after the deadline, adds a level -10 that is smaller than max on most data sets but decompresses up to 3 times slower. v4 still corrupts the MinGW slice, now at -6 and -8 too, and the cause is a reversed test in paca's x86 filter ("paca v4, pushed after the submission", below).
+**After round 4, fast beat paca on two of the three counts:** it is smaller (0.25% on Silesia, 10.8% on the blind set) and decompresses faster (18% and 39%), but paca compresses 1.4 to 1.8 times faster. Reaching paca's compression speed needed a cheaper encoder, which did not fit in the time left; round 5 did it (Results, above). max is smaller than paca on Silesia (5.7%) and the blind set (17.5%) but decompresses about 4 times slower; on paca's own corpus paca is smaller than both tracks (below). paca also corrupted the MinGW slice without an error, and its newest commit still does (below). paca v4, pushed after the deadline, adds a level -10 that is smaller than max on most data sets but decompresses up to 3 times slower. v4 still corrupts the MinGW slice, now at -6 and -8 too, and the cause is a reversed test in paca's x86 filter ("paca v4, pushed after the submission", below).
 
 The record of how this was built is half the deliverable. [`prompts.md`](prompts.md) holds every prompt I typed (verbatim, typos included), every question the agent asked me with my answer, the round plans I approved, and a decision log that says who decided what.
 
@@ -158,11 +167,12 @@ The head-to-head on this folder, with paca and speeds, is in "More data sets, af
 
 I worked with one main agent, Claude Opus in Claude Code. It ran sub-agents for planning, coding, merging and review, mostly Sonnet, with Opus for the hardest jobs. My part was to set the goals and the limits, choose what ran, and question the results:
 
-- **The goal.** I would not fix a size target (*"i cant stick to a target"*) and asked for *"best of both world- good speed and low time and greater compression"*. That became two tracks, each gated on its competitor's own measured speeds, so no candidate can win on size by being slower (decisions 7 and 9 in `prompts.md`).
+- **The goal.** I would not fix a size target (*"i cant stick to a target"*) and asked for *"best of both world- good speed and low time and greater compression"*. That became two tracks (a third, ultra, came in round 5), each gated on its competitor's own measured speeds, so no candidate can win on size by being slower (decisions 7 and 9 in `prompts.md`).
 - **Every round's plan.** Planner sub-agents proposed jobs from the per-file gaps against the competitor; I picked which ran (decisions 10, 13, 18 and 23). When an integrator added an idea nobody approved, I decided whether to keep it (decision 17).
 - **Questions that changed the work.** *"have we tested against the dataset used by brotli themselves"* led to a research workflow on brotli's own benchmark data, then to Canterbury measured file by file. *"test it against ours https://github.com/runablehq/paca"* led to a code review, head-to-heads and a sanitizer fuzz of Runable's own compressor, and *"I wanted to beat paca, can we do that"* led to round 4, which made fast smaller than paca and faster to decompress. After the deadline, *"paca seems to have an update, check that"* led to the v4 review, benchmarks and fuzz, and to the one-line cause of paca's MinGW corruption.
 - **The final test.** When I asked to wrap up (*"try to start wrap up"*), I chose one more full round and then a fresh blind test set over reusing the held-out data. That set is what showed the overfit above.
-- **Limits.** The machines (a Google Cloud ARM VM, later *"only use 3 4 core vms, honor the 12 core limit"*) and the deadline (*"Submission is 8 pm today"*).
+- **Round 5, after the submission.** *"try working on making hz better than paca, run up all 3 vms ... to find average, max, and min values too"* led to round 5. From the agent's options I chose a new third track, ultra, aimed at paca -10, rather than spending max's speed lead, so max stays the xz-beater. I also picked all eight jobs (four ultra ideas, including BWT and a word transform, and four fast speed jobs aimed at paca -9), and set *"make the 3 vms 2 core, dont make more vms"*. *"have we tried on paca's test set?"* led to checking our copy of paca's benchmark corpus against its published checksums and rebuilding the domains that differed.
+- **Limits.** The machines (a Google Cloud ARM VM, later *"only use 3 4 core vms, honor the 12 core limit"*, and in round 5 three 2-core VMs) and the deadline (*"Submission is 8 pm today"*).
 
 The agent's part: it designed the harness (a trusted scorer the candidates cannot change, test data they cannot read), wrote the planner menus and the briefs, set the acceptance rule, and checked every round (scope, sanitizer fuzz, x86-64 portability, held-out data, review panels in which skeptic agents try to refute each finding). When it caught its own mistakes, such as a fuzz run that silently skipped a step, a lock that failed across users, or timings mixed from different runs, it logged them in `prompts.md` with the fix.
 
@@ -178,16 +188,21 @@ flowchart LR
   C --> G
 ```
 
-The agent wrote a plain seed (LZ77 plus a binary range coder), then the climb ran in four rounds of 4 to 10 parallel jobs. Silesia bytes, then compress / decompress in MB/s, from the trusted scorer after each round:
+The agent wrote a plain seed (LZ77 plus a binary range coder), then the climb ran in five rounds of 4 to 10 parallel jobs. Silesia bytes, then compress / decompress in MB/s, from the trusted scorer after each round:
 
-| | max | fast |
-|---|---|---|
-| Seed | 55,508,642 (3.36 / 101.4) | |
-| Round 1 | 48,280,261 (2.44 / 115.2) | 59,567,107 (3.66 / 561.7), a new seed |
-| Round 2 | 46,612,419 (3.49 / 112.8) | 51,508,211 (2.00 / 429.8) |
-| Round 3 | 46,108,996 (2.77 / 109.3) | 48,560,452 (1.46 / 402.3) |
-| Round 4 | (no max jobs) | 48,760,783 (2.43 / 590.4), aimed at paca -9 |
-| Target | xz -9e: 48,456,004 (2.21 / 97.1) | brotli -11: 49,564,563 (0.65 / 365.1) |
+| | ultra | max | fast |
+|---|---|---|---|
+| Seed | | 55,508,642 (3.36 / 101.4) | |
+| Round 1 | | 48,280,261 (2.44 / 115.2) | 59,567,107 (3.66 / 561.7), a new seed |
+| Round 2 | | 46,612,419 (3.49 / 112.8) | 51,508,211 (2.00 / 429.8) |
+| Round 3 | | 46,108,996 (2.77 / 109.3) | 48,560,452 (1.46 / 402.3) |
+| Round 4 | | (no max jobs) | 48,760,783 (2.43 / 590.4), aimed at paca -9 |
+| Round 5 (2-core VMs) | started as a copy of max: 46,108,996 (2.86 / 110.6) | 46,108,996 (2.86 / 110.6) before the round | 48,760,783 (2.47 / 575.2) before the round |
+| Round 5 result | **43,300,873 (3.15 / 81.5)** | **45,058,932 (3.15 / 103.8)** | **48,761,595 (3.50 / 712.7)** |
+| Target, 4-core VMs (rounds 1 to 4) | | xz -9e: 48,456,004 (2.21 / 97.1) | brotli -11: 49,564,563 (0.65 / 365.1) |
+| Target, 2-core VMs (round 5) | paca -10: 43,872,026 (2.52 / 68.1) | xz -9e: 48,456,004 (2.25 / 96.2) | paca -9: 48,882,035 (3.39 / 500.1) |
+
+Round 5 moved to three 2-core VMs, so its speeds are not comparable with the rows above it: every round 5 number, the targets included, was measured again there and is the average over the three VMs.
 
 What each round kept (job names as in `prompts.md`):
 
@@ -195,6 +210,7 @@ What each round kept (job names as in `prompts.md`):
 - **Round 2.** max: faster compression (M4), smarter probability adaptation (M5), filters for x86 code and 16-bit samples (M6), a CRC32C (X1). fast: optimal parsing (F1), tANS for lengths and offsets (F3), a CRC32C (X1).
 - **Round 3.** max: per-file literal contexts (M9), per-file model tuning (M8), a deeper match search (M7), stored chunks for incompressible data (X3), the review's fixes (X2). fast: a faster decoder (DEC), max's filters (FL), context-selected literal tables (F2R, lite variant), a parser priced with the real codes (PR), stored blocks (X3), the review's fixes (X2).
 - **Round 4**, after the first publish, aimed at paca -9. fast: a faster decoder with the same output (P2) and a faster encoder for 0.4% more bytes (P1).
+- **Round 5**, after the submission, aimed at paca -10 (new track ultra) and paca -9 (fast). ultra: a BWT mode for text (U1), filters for records, numeric arrays and delimited text (U3), a word transform for text that no BWT block covers (U2). max: U3 and U2 ported from ultra; BWT decoded too slowly for max's gate. fast: encoder stage cuts with 8 interleaved tree walks (F2), 2D predictors for 16-bit images (F3), decoder speed-ups (F4). Not kept: an order-2/3 literal model for ultra (U4: on top of BWT it saved 47 KB and pushed compression below the gate) and a second lockstep match finder for fast (F1, the same idea as F2 but slower in the merge).
 
 Jobs that did not pay are kept too: `climb/*.jsonl` has every candidate with its claimed and verified numbers, including round 3's bold bet M10, which found no speed in splitting the stream and stopped by its own rule.
 
@@ -202,15 +218,26 @@ Jobs that did not pay are kept too: `climb/*.jsonl` has every candidate with its
 
 - **The scorer is not the candidate's.** `bench/score` ships only a track's `src/` and `Makefile` to a bench VM. A root-owned scorer there builds it, round-trips all 12 Silesia files byte for byte through the command line, and times them in CPU time, so a candidate cannot change how it is measured. A candidate counts only if it also clears the speed gates: the competitor's own speeds plus 3%.
 - **The test data is not the agents'.** The held-out and blind sets are readable only by root on the VMs, and agents were told never to look. Decision 36 in `prompts.md` records what agents could still learn about the held-out set, which is why the final claim rests on the blind set.
-- **Claims are re-measured.** Integrators re-score every job's claim on one fixed VM before merging, and the main agent re-scores `main` after every round.
+- **Claims are re-measured.** Integrators re-score every job's claim on one fixed VM before merging, and the main agent re-scores `main` after every round. In round 5 every score ran on all three VMs at once and counted as their average (`bench/score-all`), because one VM measured 8 to 13% faster than the other two for every codec.
 - **Agents never edit the record.** Sub-agents may not touch `bench/`, `results/`, `prompts.md` or `prompts/`; `bench/check-round.sh` checks this after every round, together with the list of everything each integrator added.
 
 ## Inside the compressors
 
+### ultra
+
+ultra began round 5 as a copy of max, so it shares max's filters, LZ path and range coder (below). What it adds:
+
+- **Container.** Magic "HU", version 5, u64 size, CRC32C, filter description, word-transform description, then a mode byte: one LZ stream, or blocks of up to 64 MiB, each LZ or BWT.
+- **Block choice.** Each block is tried on a 1 MiB sample both ways. BWT is kept only if it saves more than 1.5 MB per second of extra decode time, from a decode-time model measured on the bench core. On Silesia that picks dickens, webster, reymont and osdb.
+- **BWT.** Suffix array by SA-IS, which stays linear on long runs and periodic data. The BWT output is coded directly with the binary range coder: a run flag, otherwise the symbol through a binary tree, each under two contexts whose probabilities are averaged. The decoder stores each symbol straight into its bucket (the symbol counts are in the stream) and walks the inverse transform in 32 independent chains, so their cache misses overlap.
+- **Word transform.** Only for text with no BWT block, because this BWT coder does better on raw text. Frequent words (runs of letters; lower, Capitalized and UPPER share one entry) become 1- to 3-byte codes made from byte values the input never uses, so no escape is needed. The dictionary sits at the head of the transformed text, where LZ compresses it too.
+- **Where the decode time goes.** BWT blocks decode at about 50 to 65 MB/s, so ultra decodes slower than max and xz. Its gate is paca -10's speed, not xz's.
+
 ### max
 
-- **Container.** Magic "HZ", version 4, u64 size, CRC32C, filter description, range-coded body.
-- **Filters.** Per 256 KiB block, kept only if a trial compression wins: x86 BCJ, byte planes plus delta (strides 1 to 8), 16-bit sample prediction (mono, stereo, image edge predictor).
+- **Container.** Magic "HZ", version 5, u64 size, CRC32C, filter description, word-transform description, range-coded body.
+- **Filters.** Per 256 KiB block, kept only if a trial compression wins: x86 BCJ, byte planes plus delta (strides 1 to 8), 16-bit sample prediction (mono, stereo, image edge predictor). Round 5 added fixed-length records (column delta against the previous record, columns no model compresses moved to the end of each record), 32- and 64-bit numeric deltas (integers, or floats mapped to ordered integers) split into byte planes, and delimited text split into one stream per column.
+- **Word transform.** Round 5 added ultra's word transform for text (above).
 - **Match finder and parser.** Binary tree over 3- and 4-byte hashes, depth 512, nice length 273, 64 MiB window. Optimal parse, 4096-node windows.
 - **Symbols.** Flags coded under the last three symbol kinds. Four rep distances, a one-byte short rep, and literals after a match coded against the byte at rep0.
 - **Literal contexts.** Default: top 5 bits of the previous byte plus 2 position bits. The encoder tries 12 context settings on a sample, switching for a 0.5% gain.
@@ -219,20 +246,20 @@ Jobs that did not pay are kept too: `climb/*.jsonl` has every candidate with its
 
 ### fast
 
-- **Container.** Magic "HF", version 2, u64 size, CRC32C, filter description (same filters), then blocks of up to 128 KiB.
-- **Match finder.** Binary tree over 3- and 4-byte hashes, depth 32, nice length 128, 64 MiB window, three rep offsets.
-- **Parser.** Per block, a price-based DP runs two passes, the second priced with the first pass's real code costs. The smaller wins.
-- **Sequences.** FSE (tANS) with four interleaved states (literal length, match length, offset, low 3 bits of far offsets) in one backward bitstream. Tables are context-selected, log 5 to 11, and reusable across blocks.
+- **Container.** Magic "HF", version 3, u64 size, CRC32C, filter description (max's round 4 filters, plus a family of 2D predictors for 16-bit images), then blocks of up to 128 KiB.
+- **Match finder.** Binary tree over 3- and 4-byte hashes, depth 32, nice length 128, 64 MiB window, three rep offsets. Eight positions' tree walks run interleaved, so their cache misses overlap (same output as one at a time).
+- **Parser.** Per block, a price-based DP with a small penalty per sequence and per literal, so it prefers fewer, longer sequences that decode faster. A second pass, priced with the first pass's real code costs, runs only when those costs differ from the DP's estimate by more than 3%. The smaller result wins.
+- **Sequences.** FSE (tANS) with four interleaved states (literal length, match length, offset, low 3 bits of far offsets) in one backward bitstream. Tables are context-selected, log 5 to 8 (at most 7 for lengths) so they stay in L1, and reusable across blocks.
 - **Literals.** One Huffman table (codes up to 11 bits, 4 streams), or up to 4 context tables (up to 9 bits) picked by the previous byte, if 1.5% smaller. The full search for a context plan runs every 8th block; the others refit the last plan.
-- **Decode loop.** 128 sequences at a time, with prefetched match sources, 16-byte wild copies and the literal bit reader kept in registers. On Linux, big input and output buffers use huge pages, which removes most first-touch page faults.
+- **Decode loop.** 128 sequences at a time, with prefetched match sources, 16-byte wild copies (32 bytes per step for long far matches) and the literal bit reader kept in registers. Table entries carry the next table's context bits, so picking a table needs no compares, and the 16-bit image filter decodes four rows at once. On Linux, big input and output buffers use huge pages, which removes most first-touch page faults.
 - **Stored mode.** A block is stored raw if coding saves under 32 bytes.
 
-max is smaller because it codes every bit with an adaptive context under an optimal parse, but its decoder runs a serial multiply, compare and update per bit. fast sends per-block Huffman and FSE tables, so one lookup yields a symbol, interleaved streams overlap work, and nothing adapts while decoding.
+ultra is smallest on text because a BWT block sorts every byte by what follows it, so a simple adaptive model sees long runs of the same symbol; the price is a decoder that walks the whole block through cache misses. max is smaller than fast because it codes every bit with an adaptive context under an optimal parse, but its decoder runs a serial multiply, compare and update per bit. fast sends per-block Huffman and FSE tables, so one lookup yields a symbol, interleaved streams overlap work, and nothing adapts while decoding.
 
 ## Build and run
 
 ```sh
-cd max && make        # or: cd fast && make
+cd ultra && make      # or: cd max && make, cd fast && make
 ./build/hz c < input > input.hz
 ./build/hz d < input.hz > input.out
 ```
@@ -241,31 +268,32 @@ Plain C (gnu11), libc and libm only, built with gcc or clang. On aarch64 it uses
 
 ## Reproduce the measurements
 
-The bench VMs were Google Cloud `c4a-standard-4` (Axion, Neoverse-V2) with Ubuntu 24.04 and gcc 13. On such a VM:
+The bench VMs were Google Cloud `c4a-standard-4` (Axion, Neoverse-V2, rounds 1 to 4), then `c4a-standard-2` (round 5), with Ubuntu 24.04 and gcc 13. On such a VM:
 
 1. `bench/build-baselines-vm.sh` builds the competitors from source (xz 5.8.5, brotli 1.2.1, zstd) into `/opt/base/bin`.
 2. `bench/corpora-vm.sh` fetches Silesia and the held-out set; `bench/fresh-vm.sh` builds the blind set. Both write SHA-256 manifests.
 3. `bench/install-vm.sh`, run from the checkout, installs the trusted scorer in `/opt/hzbench`.
 
-Then `bench/score max .` (or `fast`) from the checkout scores a tree, and `bench/compare-multi-vm.sh` runs the serial head-to-heads. `bench/final/` holds the scripts of the final run (head-to-heads, fuzz, portability) and `final-summary.py`, which makes the tables above.
+Then `bench/score max .` (or `fast`, `ultra`) from the checkout scores a tree on one VM, and `bench/score-all ultra .` scores it on all three and averages. Round 5's final tables come from `bench/r5/`: `stats-run.sh` starts the same run on every VM (every file alone, 3 passes, 3 decompress runs each), `stats-fetch.sh` collects it, and `final-table.py` makes the tables; `post-run.sh` runs the fuzz and portability checks. `bench/final/` holds the scripts of the first submission's final run and `final-summary.py`, which made the tables of that run.
 
 ## Repository
 
-- `max/`, `fast/`: the two compressors.
-- `bench/`: the harness. `score` is the client agents call; `score-vm.sh` and `cputime.c` are the trusted scorer; `tracks.env` holds the gates; `baselines-vm.sh` and `compare-multi-vm.sh` measure competitors and run serial head-to-heads; `fuzz-vm.sh` and `port-vm.sh` fuzz the decoders and check x86-64; `corpora-vm.sh` and `fresh-vm.sh` build the data sets; `check-round.sh` is the scope check; `final/` is the final run.
+- `ultra/`, `max/`, `fast/`: the three compressors.
+- `bench/`: the harness. `score` is the client agents call; `score-vm.sh` and `cputime.c` are the trusted scorer; `tracks.env` holds the gates; `baselines-vm.sh` and `compare-multi-vm.sh` measure competitors and run serial head-to-heads; `fuzz-vm.sh` and `port-vm.sh` fuzz the decoders and check x86-64; `corpora-vm.sh` and `fresh-vm.sh` build the data sets; `check-round.sh` is the scope check; `score-all` scores on every VM; `final/` is the first submission's final run and `r5/` is round 5's.
 - `climb/`: one JSON line per candidate per round, with claimed and verified size and speeds and whether it was kept.
 - `prompts.md`, `prompts/`: my prompts, the agent's questions and my answers, the decision log, the agent-written briefs and the workflow scripts that generated them.
-- `results/`: raw measurements per round, the paca study, the research on brotli's own benchmark data, and the final run.
+- `results/`: raw measurements per round, the paca study, the research on brotli's own benchmark data, the first submission's final run, and round 5's final tables (`results/r5/`).
 
 ## Limits
 
-- **Tuned on Silesia.** The blind set shows the gains do not all carry over; see Results.
-- **Round 4 came after the blind run.** It was planned after the blind results were in, so fast's blind numbers after round 4 are a second measurement, not a blind one. max did not change.
+- **Tuned on Silesia.** Every round, round 5 included, climbed on Silesia alone. The other data sets show how much carries over; see Results.
+- **Rounds 4 and 5 came after the blind run.** They were planned after the blind results were in, so the blind-set numbers of the current code are a later measurement, not a blind one.
+- **paca's Train and Holdout arenas are rebuilt.** paca's corpus builder collects most files from its author's Mac. Of the 7 files per split, only the generated CSV and tensor files are byte-identical to paca's published checksums. Prose, source code and JSON come from the same builder run on Linux, and the HTML and Mac binary files follow its recipe on Homebrew's public macOS packages. Silesia and enwik8 are paca's exact files.
 - **One check traded for speed.** Round 4's decoder speed-up removed a check added in round 3: a malformed fast stream that selects an unused table now decodes to garbage within bounds, which the checksum then rejects.
-- **The extra data sets and the paca v4 check were run once.** Their sizes are exact, but each speed there comes from one compress run, against three in the main tables.
-- **Speeds come from cloud VMs.** Two VMs of the same type differed by up to about 6%, and one VM drifted 5 to 7% between runs, so compare numbers within one table only. Every head-to-head here interleaves the codecs file by file on one VM.
+- **Some earlier measurements were run once.** In the earlier results, each speed on the extra data sets and in the paca v4 check comes from one compress run. Round 5's tables use 9 compress and 27 decompress samples per codec and data set.
+- **Speeds come from cloud VMs.** In round 5 one of the three 2-core VMs measured 8 to 13% faster than the others for every codec, which is why the tables average all three and give the range. Earlier, two 4-core VMs differed by up to about 6% and one drifted 5 to 7% between runs. Compare numbers within one table only.
 - **Whole-file compressors.** They read the whole input into memory: no streaming, inputs under 4 GiB, one thread.
 - **No stable format.** The stream formats changed every round.
-- **Robustness is tested, not proven.** The decoders are bounds-checked and survived thousands of corrupted streams under AddressSanitizer and UndefinedBehaviorSanitizer, but no long-running coverage-guided fuzzer was run.
+- **Robustness is tested, not proven.** The decoders are bounds-checked and survived thousands of corrupted streams under AddressSanitizer and UndefinedBehaviorSanitizer (in round 5: 5,280 per track, plus a review of every new decoder path by agents told to find a forged input that breaks it), but no long-running coverage-guided fuzzer was run.
 
-*This README was written by the main agent from the measurements in `results/`. The decisions it describes are mine and are logged in `prompts.md`.*
+*This README was written by the main agent from the measurements in `results/`. The decisions it describes are mine: rounds 1 to 4 and the paca checks are logged in `prompts.md`, and round 5's approved plan is `prompts/workflows/round-05.args.json`.*
