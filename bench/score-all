@@ -1,0 +1,56 @@
+#!/bin/bash
+# Score one track of a tree on EVERY bench VM at once and report the average, minimum and maximum (round 5).
+# usage: bench/score-all <max|fast|ultra> [tree=.]   -> one JSON object on stdout
+# Runs bench/score pinned to each VM (HZ_HOST), all at the same time; each run holds its own VM's exclusive lock,
+# so no two measurements share a VM. A VM that answers "busy" is asked again until HZ_ALLWAIT seconds (default
+# 1800) have passed. Output: ok (round trip on every VM, identical sizes on every VM, and the AVERAGE speeds clear
+# the track's gates), total_out, c_mbps and d_mbps (averages over the VMs), c and d ({avg, min, max}),
+# per_vm (each VM's result), gates, files (from the first VM), err.
+set -uo pipefail
+TRACK=${1:?usage: bench/score-all <max|fast|ultra> [tree]}; TREE=${2:-.}
+cd "$(dirname "$0")/.." || exit 1
+read -r -a HOSTS <<< "${HZ_HOSTS:-hzb hzb2 hzb3}"
+D=$(mktemp -d); trap 'rm -rf "$D"' EXIT
+one() {
+  local h=$1 t0=$SECONDS
+  while :; do
+    HZ_HOST=$h bench/score "$TRACK" "$TREE" > "$D/$h.json" 2> "$D/$h.err"
+    grep -q '"err":"busy' "$D/$h.json" || return 0
+    [ $((SECONDS - t0)) -ge "${HZ_ALLWAIT:-1800}" ] && return 0
+    sleep $((20 + RANDOM % 20))
+  done
+}
+for h in "${HOSTS[@]}"; do one "$h" & done
+wait
+python - "$D" "${HOSTS[@]}" <<'EOF'
+import json, os, sys
+d, hosts = sys.argv[1], sys.argv[2:]
+per = []
+for h in hosts:
+    try:
+        r = json.load(open(os.path.join(d, h + '.json')))
+    except Exception as e:
+        r = {'ok': False, 'err': f'no JSON from {h}: {e}'}
+    r['host'] = h
+    per.append(r)
+good = [r for r in per if r.get('roundtrip_ok')]
+st = lambda xs: {'avg': sum(xs) / len(xs), 'min': min(xs), 'max': max(xs)} if xs else None
+c = st([r['c_mbps'] for r in good]); dd = st([r['d_mbps'] for r in good])
+sizes = {r['total_out'] for r in good}
+g = (good[0] if good else per[0]).get('gates', {})
+err = None
+if len(good) < len(per):
+    err = 'no round trip on: ' + ', '.join(f"{r['host']} ({r.get('err')})" for r in per if not r.get('roundtrip_ok'))
+elif len(sizes) > 1:
+    err = f'sizes differ between VMs: {sorted(sizes)}'
+elif dd['avg'] < g.get('d_mbps', 0):
+    err = f"average decode {dd['avg']:.1f} MB/s below gate {g['d_mbps']}"
+elif c['avg'] < g.get('c_mbps', 0):
+    err = f"average compress {c['avg']:.3f} MB/s below gate {g['c_mbps']}"
+out = {'ok': err is None, 'track': (good or per)[0].get('track'), 'vms': len(good),
+       'total_out': min(sizes) if sizes else None,
+       'c_mbps': c and round(c['avg'], 4), 'd_mbps': dd and round(dd['avg'], 2), 'c': c, 'd': dd, 'gates': g,
+       'per_vm': [{k: r.get(k) for k in ('host', 'ok', 'roundtrip_ok', 'total_out', 'c_mbps', 'd_mbps', 'err')} for r in per],
+       'files': (good[0].get('files') if good else None), 'err': err}
+print(json.dumps(out))
+EOF

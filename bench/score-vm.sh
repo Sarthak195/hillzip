@@ -5,15 +5,18 @@
 # every corpus file through the CLI (bytes on stdin, no file names), single thread,
 # CPU time (user+sys, microseconds) from cputime: compress = fastest of up to 3 runs,
 # decompress = fastest of up to 5 runs (repeats stop once 0.5 s / 1 s are summed).
-# usage: bash /opt/hzbench/score-vm.sh <track: max|fast> [corpus=/data/climb] [jobs=4]
+# usage: bash /opt/hzbench/score-vm.sh <track: max|fast|ultra> [corpus=/data/climb] [jobs=1]
+# jobs = files measured at once; bench/score passes 1 since the VMs went to 2 cores (round 5), so every
+# measurement runs alone on its core.
 set -uo pipefail
-TRACK=${1:?track}; CORPUS=${2:-/data/climb}; JOBS=${3:-4}
+TRACK=${1:?track}; CORPUS=${2:-/data/climb}; JOBS=${3:-1}
 H=/opt/hzbench; CT=$H/cputime; TMO=900; MAXBIN=1048576
 LINE=0; CFLOOR=1; DFLOOR=50; VS=none
 [ -f $H/tracks.env ] && . $H/tracks.env
 case $TRACK in
   max)  LINE=${MAX_LINE:-0};  CFLOOR=${MAX_CFLOOR:-1};  DFLOOR=${MAX_DFLOOR:-50};  VS=${MAX_VS:-none} ;;
   fast) LINE=${FAST_LINE:-0}; CFLOOR=${FAST_CFLOOR:-1}; DFLOOR=${FAST_DFLOOR:-50}; VS=${FAST_VS:-none} ;;
+  ultra) LINE=${ULTRA_LINE:-0}; CFLOOR=${ULTRA_CFLOOR:-1}; DFLOOR=${ULTRA_DFLOOR:-50}; VS=${ULTRA_VS:-none} ;;
   *) echo '{"ok":false,"err":"unknown track"}'; exit 1 ;;
 esac
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT

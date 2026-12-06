@@ -1,6 +1,7 @@
 #!/bin/bash
 # Score one track of a hillzip tree on a bench VM.
-# usage: bench/score <max|fast> [tree=.] [corpus=/data/climb]   -> JSON on stdout
+# usage: bench/score <max|fast|ultra> [tree=.] [corpus=/data/climb]   -> JSON on stdout
+# Files are measured one at a time (HZ_JOBS, default 1), since the VMs have 2 cores (round 5).
 # Ships only <tree>/<track>/{src,Makefile}; the VM runs its own trusted scorer
 # (/opt/hzbench, installed from main by bench/install-vm.sh), so a candidate
 # cannot change how it is measured. Exit 0 = ran; read .ok / .err in the JSON.
@@ -13,15 +14,15 @@
 # (default 240) it prints {"ok":false,"err":"busy: ..."}, which is not a measurement:
 # run it again. The VM used is printed on stderr.
 set -euo pipefail
-TRACK=${1:?usage: bench/score <max|fast> [tree] [corpus]}
+TRACK=${1:?usage: bench/score <max|fast|ultra> [tree] [corpus]}
 T=$(cd "${2:-.}" && pwd); CORPUS=${3:-/data/climb}
 [ -d "$T/$TRACK/src" ] || { echo "{\"ok\":false,\"err\":\"no $TRACK/src in $T\"}"; exit 1; }
-TAG="$TRACK-$(basename "$T")-$$-$RANDOM"
+TAG="$TRACK-$(basename "$T")-$$-$RANDOM"; J=${HZ_JOBS:-1}; [[ $J =~ ^[1-4]$ ]] || J=1
 PKG=$(mktemp); OUT=$(mktemp); trap 'rm -f "$PKG" "$OUT"' EXIT
 tar -C "$T/$TRACK" -cf "$PKG" src Makefile
 read -r -a HOSTS <<< "${HZ_HOST:-${HZ_HOSTS:-hzb hzb2 hzb3}}"
 N=${#HOSTS[@]}; MAXWAIT=${HZ_MAXWAIT:-240}
-REMOTE="mkdir -p /work/$TAG && tar -xf - -C /work/$TAG && cd /work/$TAG && bash /opt/hzbench/score-vm.sh $TRACK $CORPUS 4; rc=\$?; cd / && rm -rf /work/$TAG; exit \$rc"
+REMOTE="mkdir -p /work/$TAG && tar -xf - -C /work/$TAG && cd /work/$TAG && bash /opt/hzbench/score-vm.sh $TRACK $CORPUS $J; rc=\$?; cd / && rm -rf /work/$TAG; exit \$rc"
 SSH=(ssh -o ConnectTimeout=10 -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
 start=$((RANDOM % N)); down=0
 while :; do
