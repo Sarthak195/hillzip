@@ -26,25 +26,22 @@
 
 static inline int is_up(unsigned c) { return c - 'A' < 26u; }
 static inline int is_lo(unsigned c) { return c - 'a' < 26u; }
-static inline int is_let(unsigned c) { return (c | 32) - 'a' < 26u; }
+static inline int is_let(unsigned c) { return (c | 32) - 'a' < 26u || c >= 128; } /* bytes of UTF-8 and Latin-1 letters count as letters, without a case */
+static inline unsigned lower(unsigned c) { return is_up(c) ? c | 32 : c; }
 
-/* case form of the letter run s[0..l): 0 lower, 1 Capitalized, 2 UPPER, -1 other */
+/* case form of the letter run s[0..l): 0 lower (no ASCII capital), 1 Capitalized (an ASCII capital first, none after),
+ * 2 UPPER (two or more ASCII capitals and no ASCII small letter), -1 other */
 static inline int word_form(const uint8_t *s, size_t l) {
-    if (is_lo(s[0])) {
-        for (size_t i = 1; i < l; i++) if (!is_lo(s[i])) return -1;
-        return 0;
-    }
-    int up = 1, lo = 1;
-    for (size_t i = 1; i < l; i++) {
-        if (is_lo(s[i])) up = 0; else lo = 0;
-    }
-    if (lo) return 1;
-    return up && l >= 2 ? 2 : -1;
+    size_t nu = 0, nl = 0;
+    for (size_t i = 0; i < l; i++) { nu += (size_t)is_up(s[i]); nl += (size_t)is_lo(s[i]); }
+    if (!nu) return 0;
+    if (nu == 1 && is_up(s[0])) return 1;
+    return !nl && nu >= 2 ? 2 : -1;
 }
 
 static inline uint32_t word_hash(const uint8_t *s, size_t l) {
     uint32_t h = 2166136261u;
-    for (size_t i = 0; i < l; i++) h = (h ^ (s[i] | 32)) * 16777619u;
+    for (size_t i = 0; i < l; i++) h = (h ^ lower(s[i])) * 16777619u;
     return h;
 }
 
@@ -61,7 +58,7 @@ static int wd_find(wdict *d, const uint8_t *s, size_t l, int create, uint32_t po
         if (w->len == l) {
             const uint8_t *t = d->in + w->off;
             size_t j = 0;
-            while (j < l && (t[j] | 32) == (s[j] | 32)) j++;
+            while (j < l && lower(t[j]) == lower(s[j])) j++;
             if (j == l) return k;
         }
         i = (i + 1) & m;
@@ -434,7 +431,7 @@ static size_t build_dict(const wdict *d, const uint8_t *in, const uint32_t *ord,
     size_t q = 0;
     for (size_t r = 0; r < N; r++) {
         const went *w = &d->e[ord[r]];
-        for (size_t j = 0; j < w->len; j++) o[q++] = (uint8_t)(in[w->off + j] | 32);
+        for (size_t j = 0; j < w->len; j++) o[q++] = (uint8_t)lower(in[w->off + j]);
         o[q++] = elide && w->def ? w->def : ' ';
     }
     return q;
