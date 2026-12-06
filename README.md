@@ -14,7 +14,7 @@ Each track is measured against a target and must beat it on all three counts: sm
 
 ## Results
 
-Final measurement, 6 December, after round 5: eight codecs on eight data sets, 694 MB in all. Every file ran alone, timed in CPU time, 3 passes on each of three Google Cloud ARM VMs with 2 cores each, and 3 decompress runs per pass. So every speed is an average of 9 compress and 27 decompress samples, in MB of input per CPU second on one core. Every hz track round-tripped every file in every run.
+Final measurement, 6 December, after round 5: eight codecs on eight data sets, 694 MB in all. Every file ran alone, timed in CPU time, 3 passes on each of three Google Cloud ARM VMs with 2 cores each, and 3 decompress runs per pass. So every speed is an average of 9 compress and 27 decompress samples, in MB of input per CPU second on one core. Every hz track round-tripped every file in every run. paca's README scores paca on four test corpora it calls arenas: Silesia, enwik8, and two sets of seven small files, Train and Holdout. Silesia and enwik8 here are paca's exact files; most files of Train and Holdout had to be rebuilt (see The data sets and Limits).
 
 ### Scorecard
 
@@ -22,20 +22,20 @@ Final measurement, 6 December, after round 5: eight codecs on eight data sets, 6
 |---|---|---|---|
 | **ultra** | paca -10 | **Beats it on all three:** 1.3% smaller, compresses 1.26 times as fast, decompresses 1.20 times as fast | Smaller on 4 (enwik8, the held-out folder, the new slices, the MinGW slice); decompresses faster on 5; compresses faster on 1 |
 | **max** | xz -9e | **Beats it on all three:** 7.0% smaller, compresses 1.42 times as fast, decompresses 1.08 times as fast | Smaller on 6 (all but the blind set); compresses faster on 3; decompresses faster on 4 |
-| **fast** | paca -9 | **Beats it on all three:** 0.25% smaller, compresses 1.04 times as fast, decompresses 1.40 times as fast | Bigger on all 5 where paca -9 decoded correctly (by 1.7 to 19%); decompresses faster or level on all 5; compresses faster on 2 |
+| **fast** | paca -9 | **Beats it on all three:** 0.25% smaller, compresses 1.04 times as fast, decompresses 1.40 times as fast | On the 5 sets where paca -9 decoded correctly: bigger on all 5 (by 1.7 to 19%), decompresses faster or level (1.00 times or more) on all 5, compresses faster on 2. On the other 2 (the blind set and the MinGW slice) paca -9 gave wrong output or stalled |
 | **fast** | brotli -11 | **Beats it on all three:** 1.6% smaller, compresses 5.4 times as fast, decompresses 2.0 times as fast | Faster on both counts on all 7; smaller only on enwik8 |
 
 ### Conclusions
 
-- **Every track meets its goal on Silesia, the data it was tuned on.** ultra is now the smallest of the eight codecs there: 43,300,873 bytes, or 1.634 bits per byte, against paca -10's 43,872,026 bytes and 1.656 bits per byte (the figure paca's own README reports).
-- **Off Silesia, ultra and paca -10 split the data sets.** ultra is smaller on enwik8, paca's other real-data arena (by 1.2%), on the held-out folder (4.1%), the new slices (4.7%) and the MinGW slice (1.9%), and it decompresses faster on five of the seven. It is bigger on paca's Train and Holdout arenas (6.5% and 5.6%) and on the blind set (6.7%).
-  - On paca's arenas the whole gap is two generated files, a CSV table and a tensor dump; on the other five files ultra is smaller.
+- **Every track meets its goal on Silesia, the data it was tuned on.** ultra is now the smallest of the eight codecs there: 43,300,873 bytes, or 1.634 bits per byte, against paca -10's 43,872,026 bytes and 1.656 bits per byte. Bits per byte (8 x compressed bytes / input bytes) is the unit paca's README uses, and 1.656 is the Silesia figure it reports for -10.
+- **Off Silesia, ultra and paca -10 split the data sets.** ultra is smaller on enwik8, paca's other real-data arena (by 1.2%), on the held-out folder (4.1%), the new slices (4.6%) and the MinGW slice (1.9%), and it decompresses faster on five of the seven. It is bigger on paca's Train and Holdout arenas (6.5% and 5.6%) and on the blind set (6.7%).
+  - On paca's arenas the whole gap is two generated files, a CSV table and a tensor dump: together they are bigger than the gap. Of the other ten files ultra is smaller on eight; it is bigger on the Train Mac binary (3.1%) and the Holdout JSON file (14%).
   - On the blind set, paca -10 is 12% smaller on the Wikipedia slice, where ultra's block test kept LZ instead of BWT, and 9% smaller on the MinGW package; ultra's Linux source is less than half paca's size.
   - paca -10 compresses plain text much faster: 10.0 MB/s on enwik8 against ultra's 1.9.
 - **max holds up best off Silesia.** It is smaller than xz -9e on 6 of the 7 other data sets (by 2.5 to 8.8%) and bigger only on the blind set (2.9%, from the MinGW slice). Off Silesia its speeds against xz are mixed: faster compression on 3 sets, faster decompression on 4.
-- **fast beats paca -9 only on Silesia.** Everywhere else paca -9 is smaller, from 1.7% on enwik8 to 19% on its own Train arena, though fast decompresses faster or level on every set. Against brotli -11, fast compresses 4.2 to 5.9 times as fast and decompresses 1.5 to 2.0 times as fast on every set, but is smaller only on Silesia and enwik8.
-- **paca -8 and -9 still lose data.** Both decoded the blind MinGW slice to wrong output with exit code 0, and both stalled on the 100 MB MinGW slice (stopped after 300 s of CPU), as in the earlier tests below. paca -10 round-tripped every file.
-- **The climb still overfits Silesia.** Each track's margin over its target is widest there, and the blind set is still the weakest case for ultra and max.
+- **fast beats paca -9 only on Silesia.** On the five other sets where paca -9 finished, paca -9 is smaller, from 1.7% on enwik8 to 19% on its own Train arena, though fast decompresses faster or level on all five. On the blind set and the MinGW slice paca -9 failed (next point). Against brotli -11, fast compresses 4.2 to 5.9 times as fast and decompresses 1.5 to 2.0 times as fast on every set, but is smaller only on Silesia and enwik8.
+- **paca -8 and -9 still lose data.** Both decoded the blind MinGW slice to wrong output with exit code 0, and both stalled on the 100 MB MinGW slice (killed at the harness's 300 s time limit), as in the earlier tests below. paca -10 round-tripped every file.
+- **fast's lead is the one that depends on Silesia.** fast is smaller than paca -9 only on Silesia, and smaller than brotli -11 only there and on enwik8. ultra and max lead their targets by more on several other data sets than on Silesia, but the blind set is still the weakest case for both.
 
 ### The data sets
 
@@ -45,7 +45,7 @@ Final measurement, 6 December, after round 5: eight codecs on eight data sets, 6
 | enwik8 | 1 | 100,000,000 | The first 100 MB of English Wikipedia's XML; a paca arena (exact file) | No (held out) |
 | paca's Train arena, rebuilt | 7 | 10,547,538 | paca's seven domains; the CSV and tensor files are paca's exact files, the other five are rebuilt (see Limits) | No |
 | paca's Holdout arena, rebuilt | 7 | 10,867,793 | The same seven domains, holdout split | No |
-| Held-out folder without enwik8 | 14 | 60,544,790 | Canterbury's large files, JavaScript, CSS, JSON, a CSV, an ARM64 compiler binary, an HTML page | No (held out) |
+| Held-out folder without enwik8 | 14 | 60,544,790 | The three large Canterbury files, the 11 Canterbury files as one file, six JavaScript and CSS files, a JSON file, a CSV, an ARM64 compiler binary, an HTML page | No (held out) |
 | Blind set | 3 | 150,000,000 | 50 MB slices of enwik9, the Linux 6.12 source tar and a MinGW-w64 gcc package | No; first measured blind after round 3 |
 | New slices | 2 | 100,000,000 | Two more 50 MB slices of enwik9 and the Linux tar | No |
 | MinGW slice at 100 MB | 1 | 50,000,000 | A second 50 MB slice of the MinGW package | No |
@@ -67,7 +67,7 @@ Bits per byte = 8 x compressed bytes / input bytes, as paca's README reports it.
 
 ### Every data set: bytes
 
-Bold: the best in each row among the codecs that round-tripped every file of the set. "wrong output" and "stalled" are paca's failures on the MinGW files (above).
+Bold: the best in each row among the codecs that round-tripped every file of the set. Where hz ultra and hz max are within a few bytes (the blind set, the new slices, the MinGW slice: ultra coded those files as max does), treat the bold as a tie. "wrong output" and "stalled" are paca's failures on the MinGW files (above).
 
 | Data set | hz ultra | hz max | hz fast | paca -10 | paca -9 | paca -8 | xz -9e | brotli -11 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -108,7 +108,7 @@ Bold: the best in each row among the codecs that round-tripped every file of the
 
 ### Each track against its target, per data set
 
-Size: negative means the hz track is smaller. Speeds: hz speed divided by the target's (above 1 means hz is faster).
+Size: difference in compressed bytes; negative means the hz track is smaller. c = compression speed and d = decompression speed, each the hz speed divided by the other codec's (above 1 means hz is faster). paca -8 is shown for comparison; it is not one of the targets.
 
 | Data set | hz ultra vs paca -10 | hz fast vs paca -9 | hz fast vs paca -8 | hz max vs xz -9e | hz fast vs brotli -11 |
 |---|---|---|---|---|---|
@@ -389,7 +389,7 @@ I worked with one main agent, Claude Opus in Claude Code. It ran sub-agents for 
 - **Every round's plan.** Planner sub-agents proposed jobs from the per-file gaps against the competitor; I picked which ran (decisions 10, 13, 18 and 23). When an integrator added an idea nobody approved, I decided whether to keep it (decision 17).
 - **Questions that changed the work.** *"have we tested against the dataset used by brotli themselves"* led to a research workflow on brotli's own benchmark data, then to Canterbury measured file by file. *"test it against ours https://github.com/runablehq/paca"* led to a code review, head-to-heads and a sanitizer fuzz of Runable's own compressor, and *"I wanted to beat paca, can we do that"* led to round 4, which made fast smaller than paca and faster to decompress. After the deadline, *"paca seems to have an update, check that"* led to the v4 review, benchmarks and fuzz, and to the one-line cause of paca's MinGW corruption.
 - **The final test.** When I asked to wrap up (*"try to start wrap up"*), I chose one more full round and then a fresh blind test set over reusing the held-out data. That set is what showed the overfit above.
-- **Round 5, after the submission.** *"try working on making hz better than paca, run up all 3 vms ... to find average, max, and min values too"* led to round 5. From the agent's options I chose a new third track, ultra, aimed at paca -10, rather than spending max's speed lead, so max stays the xz-beater. I also picked all eight jobs (four ultra ideas, including BWT and a word transform, and four fast speed jobs aimed at paca -9), and set *"make the 3 vms 2 core, dont make more vms"*. *"have we tried on paca's test set?"* led to checking our copy of paca's benchmark corpus against its published checksums and rebuilding the domains that differed.
+- **Round 5, after the submission.** *"try working on making hz better than paca, run up all 3 vms ... to find average, max, and min values too"* led to round 5. From the agent's options I chose a new third track, ultra, aimed at paca -10, rather than spending max's speed lead, so max stays the xz-beater. I also picked all eight jobs (four ultra ideas, including BWT and a word transform, and four fast jobs aimed at paca -9, three for speed and one for size), and set *"make the 3 vms 2 core, dont make more vms"*. *"have we tried on paca's test set?"* led to checking our copy of paca's benchmark corpus against its published checksums and rebuilding the domains that differed.
 - **Limits.** The machines (a Google Cloud ARM VM, later *"only use 3 4 core vms, honor the 12 core limit"*, and in round 5 three 2-core VMs) and the deadline (*"Submission is 8 pm today"*).
 
 The agent's part: it designed the harness (a trusted scorer the candidates cannot change, test data they cannot read), wrote the planner menus and the briefs, set the acceptance rule, and checked every round (scope, sanitizer fuzz, x86-64 portability, held-out data, review panels in which skeptic agents try to refute each finding). When it caught its own mistakes, such as a fuzz run that silently skipped a step, a lock that failed across users, or timings mixed from different runs, it logged them in `prompts.md` with the fix.
@@ -422,7 +422,7 @@ The agent wrote a plain seed (LZ77 plus a binary range coder), then the climb ra
 
 Round 5 moved to three 2-core VMs, so its speeds are not comparable with the rows above it: every round 5 number, the targets included, was measured again there and is the average over the three VMs.
 
-What each round kept (job names as in `prompts.md`):
+What each round kept (job names as in `prompts.md` for rounds 1 to 4; round 5's are in `prompts/workflows/round-05.args.json` and `climb/*.jsonl`):
 
 - **Round 1.** max: optimal parsing (M1), literals coded against the byte at the last match distance (M2), a faster decoder (M3). fast: a new zstd-style seed (F0).
 - **Round 2.** max: faster compression (M4), smarter probability adaptation (M5), filters for x86 code and 16-bit samples (M6), a CRC32C (X1). fast: optimal parsing (F1), tANS for lengths and offsets (F3), a CRC32C (X1).
@@ -436,7 +436,7 @@ Jobs that did not pay are kept too: `climb/*.jsonl` has every candidate with its
 
 - **The scorer is not the candidate's.** `bench/score` ships only a track's `src/` and `Makefile` to a bench VM. A root-owned scorer there builds it, round-trips all 12 Silesia files byte for byte through the command line, and times them in CPU time, so a candidate cannot change how it is measured. A candidate counts only if it also clears the speed gates: the competitor's own speeds plus 3%.
 - **The test data is not the agents'.** The held-out and blind sets are readable only by root on the VMs, and agents were told never to look. Decision 36 in `prompts.md` records what agents could still learn about the held-out set, which is why the final claim rests on the blind set.
-- **Claims are re-measured.** Integrators re-score every job's claim on one fixed VM before merging, and the main agent re-scores `main` after every round. In round 5 every score ran on all three VMs at once and counted as their average (`bench/score-all`), because one VM measured 8 to 13% faster than the other two for every codec.
+- **Claims are re-measured.** Integrators re-score every job's claim on one fixed VM before merging, and the main agent re-scores `main` after every round. In round 5 every score ran on all three VMs at once and counted as their average (`bench/score-all`), because one VM was faster than the other two for every codec: by 5 to 16% on compression and 2 to 7% on decompression of Silesia.
 - **Agents never edit the record.** Sub-agents may not touch `bench/`, `results/`, `prompts.md` or `prompts/`; `bench/check-round.sh` checks this after every round, together with the list of everything each integrator added.
 
 ## Inside the compressors
@@ -446,7 +446,7 @@ Jobs that did not pay are kept too: `climb/*.jsonl` has every candidate with its
 ultra began round 5 as a copy of max, so it shares max's filters, LZ path and range coder (below). What it adds:
 
 - **Container.** Magic "HU", version 5, u64 size, CRC32C, filter description, word-transform description, then a mode byte: one LZ stream, or blocks of up to 64 MiB, each LZ or BWT.
-- **Block choice.** Each block is tried on a 1 MiB sample both ways. BWT is kept only if it saves more than 1.5 MB per second of extra decode time, from a decode-time model measured on the bench core. On Silesia that picks dickens, webster, reymont and osdb.
+- **Block choice.** Each block is tried both ways, LZ and BWT: a block of 2 MiB or more on a 1 MiB sample from its middle, a smaller one whole (blocks under 4 KiB stay LZ). BWT is kept only if it saves more than 1.5 MB per second of extra decode time, from a decode-time model measured on the bench core. On Silesia that picks dickens, webster, reymont and osdb.
 - **BWT.** Suffix array by SA-IS, which stays linear on long runs and periodic data. The BWT output is coded directly with the binary range coder: a run flag, otherwise the symbol through a binary tree, each under two contexts whose probabilities are averaged. The decoder stores each symbol straight into its bucket (the symbol counts are in the stream) and walks the inverse transform in 32 independent chains, so their cache misses overlap.
 - **Word transform.** Only for text with no BWT block, because this BWT coder does better on raw text. Frequent words (runs of letters; lower, Capitalized and UPPER share one entry) become 1- to 3-byte codes made from byte values the input never uses, so no escape is needed. The dictionary sits at the head of the transformed text, where LZ compresses it too.
 - **Where the decode time goes.** BWT blocks decode at about 50 to 65 MB/s, so ultra decodes slower than max and xz. Its gate is paca -10's speed, not xz's.
@@ -466,7 +466,7 @@ ultra began round 5 as a copy of max, so it shares max's filters, LZ path and ra
 
 - **Container.** Magic "HF", version 3, u64 size, CRC32C, filter description (max's round 4 filters, plus a family of 2D predictors for 16-bit images), then blocks of up to 128 KiB.
 - **Match finder.** Binary tree over 3- and 4-byte hashes, depth 32, nice length 128, 64 MiB window, three rep offsets. Eight positions' tree walks run interleaved, so their cache misses overlap (same output as one at a time).
-- **Parser.** Per block, a price-based DP with a small penalty per sequence and per literal, so it prefers fewer, longer sequences that decode faster. A second pass, priced with the first pass's real code costs, runs only when those costs differ from the DP's estimate by more than 3%. The smaller result wins.
+- **Parser.** Per block, a price-based DP with a small penalty per sequence and per literal, so it prefers fewer, longer sequences that decode faster. A second pass, priced with the first pass's real code costs, runs only when those costs come out at least 3% below the DP's estimate. The smaller result wins.
 - **Sequences.** FSE (tANS) with four interleaved states (literal length, match length, offset, low 3 bits of far offsets) in one backward bitstream. Tables are context-selected, log 5 to 8 (at most 7 for lengths) so they stay in L1, and reusable across blocks.
 - **Literals.** One Huffman table (codes up to 11 bits, 4 streams), or up to 4 context tables (up to 9 bits) picked by the previous byte, if 1.5% smaller. The full search for a context plan runs every 8th block; the others refit the last plan.
 - **Decode loop.** 128 sequences at a time, with prefetched match sources, 16-byte wild copies (32 bytes per step for long far matches) and the literal bit reader kept in registers. Table entries carry the next table's context bits, so picking a table needs no compares, and the 16-bit image filter decodes four rows at once. On Linux, big input and output buffers use huge pages, which removes most first-touch page faults.
@@ -482,14 +482,14 @@ cd ultra && make      # or: cd max && make, cd fast && make
 ./build/hz d < input.hz > input.out
 ```
 
-Plain C (gnu11), libc and libm only, built with gcc or clang. On aarch64 it uses NEON and the CRC32 instructions. Elsewhere it uses portable C paths, and an x86-64 build writes byte-identical streams. The Makefiles build with `-march=native`, so build on the machine that runs it.
+Plain C (gnu11), libc and libm only, built with gcc or clang. On aarch64, max and ultra use NEON and a little inline assembly, and all three use the CRC32 instructions. Elsewhere they use portable C paths, and an x86-64 build writes byte-identical streams. The Makefiles build with `-march=native`, so build on the machine that runs it.
 
 ## Reproduce the measurements
 
 The bench VMs were Google Cloud `c4a-standard-4` (Axion, Neoverse-V2, rounds 1 to 4), then `c4a-standard-2` (round 5), with Ubuntu 24.04 and gcc 13. On such a VM:
 
 1. `bench/build-baselines-vm.sh` builds the competitors from source (xz 5.8.5, brotli 1.2.1, zstd) into `/opt/base/bin`.
-2. `bench/corpora-vm.sh` fetches Silesia and the held-out set; `bench/fresh-vm.sh` builds the blind set. Both write SHA-256 manifests.
+2. `bench/corpora-vm.sh` fetches Silesia and the held-out set and writes SHA-256 manifests; `bench/fresh-vm.sh` builds the blind set and prints the SHA-256 of each file.
 3. `bench/install-vm.sh`, run from the checkout, installs the trusted scorer in `/opt/hzbench`.
 
 Then `bench/score max .` (or `fast`, `ultra`) from the checkout scores a tree on one VM, and `bench/score-all ultra .` scores it on all three and averages. Round 5's final tables come from `bench/r5/`: `stats-run.sh` starts the same run on every VM (every file alone, 3 passes, 3 decompress runs each), `stats-fetch.sh` collects it, and `final-table.py` makes the tables; `post-run.sh` runs the fuzz and portability checks. `bench/final/` holds the scripts of the first submission's final run and `final-summary.py`, which made the tables of that run.
@@ -509,7 +509,7 @@ Then `bench/score max .` (or `fast`, `ultra`) from the checkout scores a tree on
 - **paca's Train and Holdout arenas are rebuilt.** paca's corpus builder collects most files from its author's Mac. Of the 7 files per split, only the generated CSV and tensor files are byte-identical to paca's published checksums. Prose, source code and JSON come from the same builder run on Linux, and the HTML and Mac binary files follow its recipe on Homebrew's public macOS packages. Silesia and enwik8 are paca's exact files.
 - **One check traded for speed.** Round 4's decoder speed-up removed a check added in round 3: a malformed fast stream that selects an unused table now decodes to garbage within bounds, which the checksum then rejects.
 - **Some earlier measurements were run once.** In the earlier results, each speed on the extra data sets and in the paca v4 check comes from one compress run. Round 5's tables use 9 compress and 27 decompress samples per codec and data set.
-- **Speeds come from cloud VMs.** In round 5 one of the three 2-core VMs measured 8 to 13% faster than the others for every codec, which is why the tables average all three and give the range. Earlier, two 4-core VMs differed by up to about 6% and one drifted 5 to 7% between runs. Compare numbers within one table only.
+- **Speeds come from cloud VMs.** In round 5 one of the three 2-core VMs was faster than the other two for every codec (by 5 to 16% on compression and 2 to 7% on decompression of Silesia), which is why the tables average all three and give the range. Earlier, two 4-core VMs differed by up to about 6% and one drifted 5 to 7% between runs. Compare numbers within one table only.
 - **Whole-file compressors.** They read the whole input into memory: no streaming, inputs under 4 GiB, one thread.
 - **No stable format.** The stream formats changed every round.
 - **Robustness is tested, not proven.** The decoders are bounds-checked and survived thousands of corrupted streams under AddressSanitizer and UndefinedBehaviorSanitizer (in round 5: 5,280 per track, plus a review of every new decoder path by agents told to find a forged input that breaks it), but no long-running coverage-guided fuzzer was run.
