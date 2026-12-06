@@ -18,6 +18,7 @@ head -c 1000000 /data/climb/xml > "$W/s1"; head -c 1000000 /data/climb/sao > "$W
 head -c 1000000 /data/climb/mozilla > "$W/s3"; head -c 300000 /data/climb/x-ray > "$W/s4"
 head -c 65536 /dev/urandom > "$W/s5"; head -c 200000 /dev/zero > "$W/s6"; printf 'a' > "$W/s7"
 head -c 1000000 /data/climb/ooffice > "$W/s8"; head -c 1000000 /data/climb/mr > "$W/s9"   # x86 code and 16-bit samples: exercise the filters
+head -c 2000000 /data/climb/dickens > "$W/sa"; head -c 1000000 /data/climb/samba > "$W/sb"   # English text (BWT blocks, word transform) and records
 for s in "$W"/s?; do "$W/hz" c < "$s" > "$s.z" || { echo "compress failed on $s"; exit 1; }
   "$W/hz-asan" d < "$s.z" | cmp -s - "$s" || echo "WARN: sanitized build does not round-trip $(basename $s)"; done
 python3 - "$W" "$N" <<'EOF'

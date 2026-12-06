@@ -1,13 +1,13 @@
 #!/bin/bash
-# Runs ON the bench VM. Portability and determinism check for both tracks:
+# Runs ON the bench VM. Portability and determinism check for every track (env TRACKS, default "max fast ultra"):
 # builds each track natively (aarch64, NEON/CRC/asm paths) and for x86-64 (portable
 # paths, run under qemu-user), then per file: compress on both, compare the bytes
 # (the encoder must not depend on the architecture), and decode each stream with the
 # other architecture's binary (format and CRC paths must agree).
-# usage: bash port-vm.sh <dir holding max/ and fast/> <file>...
+# usage: [TRACKS="max fast ultra"] bash port-vm.sh <dir holding the track dirs> <file>...
 set -uo pipefail
-D=$1; shift
-for t in max fast; do
+D=$1; shift; TRACKS=${TRACKS:-max fast ultra}
+for t in $TRACKS; do
   rm -rf "$D/arm-$t" "$D/x86-$t"; cp -r "$D/$t" "$D/arm-$t"; cp -r "$D/$t" "$D/x86-$t"
   make -s -C "$D/arm-$t" clean >/dev/null; make -s -C "$D/arm-$t" >&2 || { echo "$t: arm build failed"; exit 1; }
   make -s -C "$D/x86-$t" clean >/dev/null
@@ -23,5 +23,5 @@ one() {  # track file
   echo "$t $n arm=$(stat -c %s "$w/a.z") x86=$(stat -c %s "$w/x.z") bytes:$same x86-decodes-arm:$xd arm-decodes-x86:$ad"
   rm -rf "$w"
 }
-export -f one; export D
-for f in "$@"; do for t in max fast; do echo "$t $f"; done; done | xargs -P 6 -n 2 bash -c 'one "$0" "$1"'
+export -f one; export D TRACKS
+for f in "$@"; do for t in $TRACKS; do echo "$t $f"; done; done | xargs -P 6 -n 2 bash -c 'one "$0" "$1"'
