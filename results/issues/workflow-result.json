@@ -1,0 +1,773 @@
+{
+ "finals": [
+  {
+   "id": "bcj",
+   "title": "x86 BCJ filter skip test is inverted: wrong output at -3 to -9, encoder runs past 60 s",
+   "body": "## Summary\n\nThe skip test in the x86 BCJ filter ([`codec/paca_transforms.c:724`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_transforms.c#L724)) is the opposite of the one in xz's x86 filter. Two symptoms follow on x86-64 machine code:\n\n1. At levels -3 to -9, a 64 KiB slice of MinGW `c++.exe` (and the whole file) decodes to wrong bytes. `paca c` and `paca d` both exit 0.\n2. At levels -3 to -9, the encoder was still running after 60 s (and was killed) on the first 1 MiB of a package tar starting at byte 100,000,001. Levels -1, -2 and -10 were fine on all of these inputs.\n\nOn the inputs below, changing that one line to the xz test gives exact round trips at every level and the encoder finishes in under a second. The change alters the compressed stream for x86-filtered blocks, so it needs a format decision (see \"Compatibility\").\n\n## Environment\n\nLinux aarch64 VM (Neoverse-V2), Ubuntu 24.04.5 LTS, kernel 7.0.0-1018-gcp, gcc 13.3.0, clang 18.1.3, zstd from Ubuntu. Fresh clone of this repository at `d49c133aa4135e4f18faa2f7c0c2eee39333343d` (paca v4), built with `make CC=clang` (0 warnings).\n\nNot tested: macOS, x86-64, Windows. Builds with `PACA_USE_NEON=0` were not tested, that is, non-aarch64 targets such as x86-64 and any build with `PORTABLE=1`. On those builds the NEON 16-byte fast-skip in `x86_bcj_lzma_exact` is compiled out.\n\n## Steps to reproduce\n\nRun with bash from an empty directory. Needs git, make, clang, curl, zstd, tar, awk, cmp, sha256sum and GNU date. It builds the pinned commit, builds a copy with only line 724 changed, extracts the input, then runs three experiments. It downloads about 48 MB. Section 3 takes about 7 minutes on the unpatched build, because levels -3 to -9 run until the 60 s limit.\n\nI ran the three sections separately on the VM with these commands. The block below was assembled from them and was not run as one script.\n\n```sh\nC=d49c133aa4135e4f18faa2f7c0c2eee39333343d\ngit clone -q https://github.com/runablehq/paca paca && git -C paca checkout -q $C\n(cd paca && make -j4 CC=clang >/dev/null 2>&1)\ngit -C paca worktree add -q --detach ../paca-fix $C\nsed -i '724s/(b != 0x00u \\&\\& b != 0xFFu)/(b == 0x00u || b == 0xFFu)/' paca-fix/codec/paca_transforms.c\n(cd paca-fix && make -j4 CC=clang >/dev/null 2>&1)\nP=$PWD/paca/codec/paca; PF=$PWD/paca-fix/codec/paca\n\nURL=https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-gcc-16.2.0-7-any.pkg.tar.zst; PKG=${URL##*/}\ncurl -sSfLO \"$URL\"\nzstd -dcq \"$PKG\" | tar -x mingw64/bin/c++.exe\ncp mingw64/bin/c++.exe cxx.exe\ntail -c +246981 mingw64/bin/c++.exe | head -c 65536 > w64k\nsha256sum \"$PKG\" cxx.exe w64k\n\necho \"== 1. corruption, unpatched build\"\nfor l in 6 8 9; do\n  \"$P\" -$l c < w64k > w64k.paca && \"$P\" d < w64k.paca > w64k.out\n  echo \"level $l: exit $?, $(cmp -l w64k w64k.out | wc -l) bytes differ\"\ndone\n\necho \"== 2. every level, both inputs (paca = unpatched, paca-fix = line 724 changed)\"\nfor B in \"$P\" \"$PF\"; do\n  L=${B%/codec/paca}; L=${L##*/}\n  for l in 1 2 3 4 5 6 7 8 9 10; do\n    for f in w64k cxx.exe; do\n      \"$B\" -$l c < $f > $f.p; \"$B\" d < $f.p > $f.o\n      echo \"$L -$l $f: d_exit=$? differing_bytes=$(cmp -l $f $f.o | wc -l)\"\n    done\n  done\ndone\n\necho \"== 3. hang: first 1 MiB of the tar at byte 100,000,001, 60 s limit\"\nzstd -dcq \"$PKG\" | tail -c +100000001 | head -c 1048576 > hang.bin\nsha256sum hang.bin\nfor B in \"$P\" \"$PF\"; do\n  L=${B%/codec/paca}; L=${L##*/}\n  echo \"$L\"\n  for l in 1 2 3 4 5 6 7 8 9 10; do\n    s=$(date +%s.%N); timeout 60 \"$B\" -$l c < hang.bin > h.p; c=$?; e=$(date +%s.%N)\n    if [ $c = 124 ]; then echo \"  -$l: still running at 60 s (killed)\"\n    else \"$B\" d < h.p > h.o\n      echo \"  -$l: c_exit=$c d_exit=$? $(awk -v a=$s -v b=$e 'BEGIN{printf \"%.1f\", b-a}') s, $(cmp -l hang.bin h.o | wc -l) bytes differ\"\n    fi\n  done\ndone\n```\n\nIf the URL no longer serves this package (48,119,238 bytes), check the sha256 below and fetch the same package from the MSYS2 archive.\n\nChecksums of the inputs:\n\n```\na804b652af7176620c99906e9e58d90f8447838a4489b6cedc451ad8492de201  mingw-w64-x86_64-gcc-16.2.0-7-any.pkg.tar.zst\n0f36486da5c5e1222441926cf0b8068575e59d09c2c8f9605e389748f3f2f413  c++.exe (3,303,828 bytes)\nbd5e510014af05fba79ee069c3599a769f912c58c29929d5090b1666903a09ed  w64k\ne9d64f447e7a303da186d6094dfd700dad0485f51233a77b231d4d9d07ff5626  hang.bin\n```\n\n## Expected\n\nEvery level round-trips byte for byte, and the encoder finishes.\n\n## Actual\n\n### Wrong output with exit code 0\n\nOutput of section 1 (unpatched build):\n\n```\nlevel 6: exit 0, 3 bytes differ\nlevel 8: exit 0, 3 bytes differ\nlevel 9: exit 0, 3 bytes differ\n```\n\nAt -9 the differing bytes are (`cmp -l`: 1-based offset, original octal, decoded octal):\n\n```\n32768  51  54\n32769 272  72\n32770   0   1\n```\n\nSummary of the section 2 output. Decoded bytes wrong after a round trip, exit codes 0 in every run:\n\n| Level | w64k (65,536 bytes) | whole c++.exe (3,303,828 bytes) |\n|---|---|---|\n| -1, -2 | 0 | 0 |\n| -3 to -9 | 3 | 11 (first at byte 279,748) |\n| -10 | 0 | 0 |\n\nWith only line 724 changed, every level from -1 to -10 gives 0 wrong bytes on both inputs. At -9 the packed size changes from 31,070 to 31,055 bytes (w64k) and from 1,438,120 to 1,437,287 bytes (c++.exe).\n\n### Encoder still running after 60 s\n\nUnpatched, first 1 MiB of the slice, 60 s limit: -1, -2 and -10 finish in 0.0 to 0.5 s and round-trip. -3, -4, -5, -6, -7, -8 and -9 are all still running at 60 s (killed). With line 724 changed, every level finishes in 0.0 to 0.4 s and round-trips exactly.\n\nThis was first seen on a larger slice, `zstd -dc PKG | tail -c +100000001 | head -c 50000000` (sha256 `c67bbe83c76660aa5c6b7567e173ce6871a2ae8f670bb999f6c93a81e8949142`). There, unpatched `-9 c` was killed by `timeout 300` (exit 124). With line 724 changed it compresses and decodes exactly in 3.1 s (-6), 24.4 s (-8) and 25.3 s (-9). The 1 MiB prefix above is the smallest one that hangs when tried in 1 MiB steps.\n\nExtracting the 16 tar members of 64 KiB or more that overlap that range and compressing each alone at -9 did not hang (0.0 to 21.8 s each). The filter's base address is the block's byte offset from the start of the input ([`codec/paca_codec.c:668`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_codec.c#L668) and [`:1035`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_codec.c#L1035)), so the trigger may depend on where the bytes sit in the input. I did not pin this down further.\n\n## Cause\n\npaca skips a CALL/JMP candidate when the protected byte is not 0x00 or 0xFF ([`paca_transforms.c:724`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_transforms.c#L724)):\n\n```c\nif (!kMaskToAllowed[mask] || (b != 0x00u && b != 0xFFu)) {\n```\n\nxz skips when it is 0x00 or 0xFF. Its conversion condition is ([`x86.c#L234-L237`](https://github.com/tukaani-project/xz/blob/59fe283691c0d18793e3aad43cdf45ea700a3972/src/liblzma/simple/x86.c#L234-L237), indentation changed):\n\n```c\nif (x86_test_msbyte(buffer[i + 4]) && (prev_mask == 0\n        || (prev_mask <= 4 && prev_mask != 3\n            && !x86_test_msbyte(buffer[\n                i + 1 + (prev_mask >> 1)])))) {\n```\n\nThe protected byte must not satisfy `x86_test_msbyte`. xz tracks `prev_mask` with the opposite bit order to paca, so the index expression differs, but the rule is the same: skip when the protected byte is 0x00 or 0xFF. xz's own comment explains why ([`x86.c#L54-L59`](https://github.com/tukaani-project/xz/blob/59fe283691c0d18793e3aad43cdf45ea700a3972/src/liblzma/simple/x86.c#L54-L59)):\n\n```\n(2) It only works if the original input byte isn't 0x00 or 0xFF.\n\nDue to (1), conversion must be skipped if there is more than one\nprotected byte (prev_mask has more than one bit set). These skips\ncan protect bytes that are 0x00 or 0xFF, so due to (2), conversion\nmust be skipped if the protected byte is 0x00 or 0xFF:\n```\n\nThe extra step that keeps the protected byte away from 0x00/0xFF assumes the byte is not 0x00/0xFF in the source. The retry loop at [`paca_transforms.c:737-745`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_transforms.c#L737-L745) relies on the same assumption. With the inverted test that assumption can fail.\n\nI believe this explains both symptoms. The same function runs on both sides (`encoding` flag), and the protected byte it reads can differ between the encoder's input and the decoder's input, so the two sides can make different decisions. The retry loop may not terminate when the assumption fails. The evidence is the one-line experiment above, which removes both symptoms on these inputs. I have no backtrace (gdb was not installed on the test machine) and no CPU measurement, so I have not confirmed that the encoder is stuck in this loop, or that it is stuck at all rather than very slow.\n\n## Suggested fix\n\nUse the xz condition: skip when the protected byte is 0x00 or 0xFF. The experiment used:\n\n```c\nif (!kMaskToAllowed[mask] || (b == 0x00u || b == 0xFFu)) {\n```\n\n### Compatibility\n\nThe change alters the compressed stream for blocks that get the x86 filter, so a plain one-line fix would make existing archives decode wrongly, and still with exit 0. Measured with the unpatched and the changed build (all exit codes 0, levels as listed):\n\n| Input, level | Streams identical | Changed decoder on old stream | Old decoder on new stream |\n|---|---|---|---|\n| w64k, -3 / -6 / -8 / -9 | no | 27 bytes wrong | 24 bytes wrong |\n| c++.exe, -3 / -9 | no | 1,111 bytes wrong | 1,271 bytes wrong |\n| c++.exe, -6 / -8 | no | 1,115 bytes wrong | 1,274 bytes wrong |\n| paca `README.md`, `seq 1 300000`, -3 / -6 / -8 / -9 | yes | 0 | 0 |\n\nThe two inputs without x86-filtered blocks gave identical streams at these levels. Every x86-filtered stream measured here is already wrong under the current encoder and decoder (3 or 11 bytes). I did not test an x86-filtered stream that round-trips with the current code, so whether such streams break is not measured. The table supports only this: the changed decoder gives wrong bytes on streams from the current encoder, and the reverse, with exit 0. Cross-decoding was not run at -4, -5, -7 or -10.\n\nSuggestion: give the corrected filter a new transform id (today `PACA_TRANS_X86_BCJ = 3`, [`paca_internal.h:174`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_internal.h#L174)) or bump the format version. The encoder would write only the new id. The decoder would keep the current code for id 3 so that existing streams decode as before. That retained decoder would also keep the retry loop at lines 737-745 on the decode side.\n\n### Regression test\n\nCompress `w64k` (sha256 above) at one or more levels from -3 to -9, decode, and compare with the input. On the unpatched build this fails at every one of those levels (3 bytes differ). A second case with `hang.bin` (1 MiB, sha256 above) at -3 to -9 with a time limit would cover the hang. Both inputs are cut from the MSYS2 package linked above, so a test may prefer to download them or to build a smaller synthetic input with the same property. I have not tried the latter.\n\n## Notes\n\n- The filter is gated to level 3 and above: `det_x86 = ... (level >= 3) && ...` at [`paca_codec.c:598`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_codec.c#L598) (`paca_compress_fast`, used for levels 3 to 6 and 8) and at [`paca_codec.c:957`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_codec.c#L957) (`paca_compress_v3`, used for levels 7 and 9). This matches the results: -1 and -2 were exact.\n- `paca_compress_ultra` (-10) calls `paca_compress_v3(..., 9)` in several places (for example [`paca_codec.c:1406`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_codec.c#L1406), [`:1443`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_codec.c#L1443), [`:1507`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_codec.c#L1507)). For tar or x86 input, -10 first tries Ultra-LZ with its own BCJ ([`paca_codec.c:1437`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_codec.c#L1437)) and reaches the filter in question only through the v3 fallback (`:1443`). -10 was exact on every input above, but I did not observe which path those inputs took, so it may be affected on other inputs.\n- {{crc}} describes why `paca d` does not report the wrong output.\n",
+   "changes": [
+    "Blocking: removed '100% CPU' from the 50 MB paragraph; now 'killed by timeout 300 (exit 124)'. Also stated there is no CPU measurement in Cause.",
+    "Blocking: replaced the untested 'old streams that happen to round-trip would stop doing so' with 'I did not test an x86-filtered stream that round-trips with the current code, so whether such streams break is not measured', plus what the table does support.",
+    "Blocking: replaced the scalar-loop NEON sentence with 'Builds with PACA_USE_NEON=0 were not tested ... NEON 16-byte fast-skip ... is compiled out'; kept 'Not tested: macOS, x86-64, Windows.'",
+    "Title softened to 'encoder runs past 60 s'; Summary says 'still running after 60 s (and was killed)'; Actual heading now 'Encoder still running after 60 s'; Cause says the stall (vs very slow) is unconfirmed.",
+    "Summary now says 'xz's x86 filter' (dropped LZMA SDK).",
+    "Scoped the fix claim to 'on the inputs below'/'on these inputs'; Compatibility states tested levels and that cross-decoding was not run at -4, -5, -7, -10; the no-x86-block claim now names the two inputs and levels.",
+    "xz permalink range changed to L54-L59; xz code quote keeps original line breaks (indentation changed noted).",
+    "Added the sentence that xz tracks prev_mask with the opposite bit order but the rule is the same.",
+    "Replaced 'absolute block offset' with 'the block's byte offset from the start of the input'.",
+    "-10 note rewritten: Ultra-LZ with its own BCJ at paca_codec.c:1437, v3 fallback at :1443, and that the path taken was not observed.",
+    "Added the note that the retained id-3 decoder keeps the retry loop on the decode side.",
+    "Added the ~7 minute runtime sentence for section 3, a prerequisites list, and the MSYS2 archive fallback with the 48,119,238 byte size (from repros.log).",
+    "Environment: removed c4a-standard-4/GCP (not in logs); added kernel 7.0.0-1018-gcp (in repros.log). Added the sentence that sections were run separately and the block was not run as one script.",
+    "Script: removed 'set -u', say 'Run with bash'; steps 2 and 3 print a label (paca / paca-fix) instead of the full binary path; table is labelled as a summary of section 2 output."
+   ],
+   "unresolved": [
+    "Minor: {{crc}} placeholder left in Notes on purpose; the task rules say placeholders are replaced when posting. The target issue must say orig_crc32 is never compared (paca_codec.c:1860, paca_cli.c:189-203; facts.md confirms these).",
+    "Minor: did not add the remark that the pinned xz commit has a rewritten x86.c with a non-looping extra step while older xz and the LZMA SDK use the loop form. I did not check older xz or SDK source, and the loop-vs-single-step claim is not in the evidence; the quoted skip condition is unaffected.",
+    "Minor: did not run the final pasted script on the VM (not allowed here), and did not log the machine type; the issue states the sections were verified separately and drops the machine type instead.",
+    "Minor: python3 is not used by the block, so it is not listed in the prerequisites (the task brief lists it, but the block does not need it)."
+   ],
+   "checks": [
+    {
+     "verdict": "fix",
+     "fixes": [
+      {
+       "severity": "blocking",
+       "problem": "\"unpatched `-9 c` was killed by `timeout 300` (exit 124, 100% CPU)\": the 100% CPU figure appears in no log. repros.log has only \"unpatched -9: exit 124 after 300 s (124 = killed by timeout 300)\". It exists only in facts.md, and results/v4 has no CPU-time record either. It is also the only evidence of a busy loop, since gdb was not installed.",
+       "fix": "Delete \"100% CPU\". Write: \"was killed by `timeout 300` (exit 124)\"."
+      },
+      {
+       "severity": "blocking",
+       "problem": "\"Streams written by the current code ... but old streams that happen to round-trip would stop doing so.\" Nothing in compat.log tests this. Every x86-filtered stream measured was already wrong under its own (unpatched) decoder (3 or 11 bytes). No stream was found that round-trips under the old code and then fails under the changed decoder.",
+       "fix": "Drop the clause, or say: \"I did not find an x86-filtered stream that round-trips correctly with the current code, so I could not test whether such a stream would break.\" The table only supports \"the changed decoder gives wrong bytes on streams written by the current encoder\"."
+      },
+      {
+       "severity": "blocking",
+       "problem": "Environment: \"The scalar (non-NEON) scan loop in `x86_bcj_lzma_exact` was therefore not exercised.\" This is wrong as written. In paca_transforms.c, the scalar `while (pos < limit && (data[pos] & 0xFEu) != 0xE8u) pos++;` is not inside `#if PACA_USE_NEON`. It runs on NEON builds as well, because it locates the candidate after the NEON loop breaks. Only the `PACA_USE_NEON == 0` build is untested (x86-64, PORTABLE or other non-aarch64 builds, per paca_internal.h:15-19). On that build the NEON block-skip is absent.",
+       "fix": "Say: \"Not tested: builds with PACA_USE_NEON=0 (x86-64, PORTABLE=1, macOS, Windows), where the NEON fast-skip in `x86_bcj_lzma_exact` is compiled out.\""
+      },
+      {
+       "severity": "minor",
+       "problem": "The Summary says the encoder \"does not finish\" and the title says \"encoder hang\". The evidence is only that the process was still running at 60 s (1 MiB input) and at 300 s (50 MB input). The log shows no infinite loop, since there is no backtrace and no CPU measurement. The Cause section does hedge (\"may not terminate\"), but the Summary and title do not.",
+       "fix": "Use \"did not finish within 60 s (killed)\" in the Summary. Soften the title to e.g. \"encoder still running after 60 s\" or \"possible hang\". The fixed build finishing in 0.0 to 0.4 s makes a spin likely but does not prove it."
+      },
+      {
+       "severity": "minor",
+       "problem": "The Notes bullet contains the literal placeholder `{{crc}}`, \"- {{crc}} describes why ...\". Posted as is, it is a broken reference. The \"silent\" claim also depends on that other issue being filed and accurate.",
+       "fix": "Replace `{{crc}}` with the real issue number or link before posting, and check the target says the orig_crc32 is never compared (paca_codec.c:1860, paca_cli.c:189-203)."
+      },
+      {
+       "severity": "minor",
+       "problem": "The issue is posted with xz line permalinks and a quoted comment. `x86.c#L53-L59`: line 53 is blank and the quoted text starts at line 54, so the range should be L54-L59. The code quote of L234-L237 is reflowed: the original breaks `buffer[` and `i + 1 + (prev_mask >> 1)])))) {` across two lines, and the issue joins them (same tokens). Also, the pinned xz commit 59fe283 is the 5.8.5 release commit with the rewritten x86.c, whose extra step is a single non-looping `dest ^= ...; dest += pc` with an assert. The paca code uses the older loop form.",
+       "fix": "Change the range to L54-L59. Add \"(reformatted)\" or keep the original line breaks. Optionally note that the skip condition is the same as in older xz and the LZMA SDK, even though the extra-step code differs."
+      },
+      {
+       "severity": "minor",
+       "problem": "The Summary says paca is \"the opposite of the one in the LZMA SDK / xz x86 filter\". Only xz at the pinned commit was checked (x86.c lines 234-237, test macro at 158), and the issue gives no link to the LZMA SDK source.",
+       "fix": "Say \"xz's x86 filter\", or add a link to the SDK's Bra86.c skip test."
+      },
+      {
+       "severity": "minor",
+       "problem": "Scope claims are broader than what was run. (a) \"Changing that one line ... makes every level exact\" was tested on w64k, c++.exe and hang.bin at -1 to -10, and on the 50 MB slice only at -6, -8 and -9. (b) \"Inputs without x86-filtered blocks are unaffected\" was tested on two inputs (README.md, `seq 1 300000`) at -3, -6, -8 and -9 only. (c) Cross-decoding was never run at -4, -5, -7 or -10.",
+       "fix": "State the tested inputs and levels in these sentences, e.g. \"on the inputs above\", or mark the rest as not tested."
+      },
+      {
+       "severity": "minor",
+       "problem": "The repro script in the issue was never run as pasted. The VM runs used verify-repros.sh, verify-compat.sh and verify-more.sh, which differ in structure, use `d49c133` rather than `$C`, and print different lines. The sections reproduce the same commands and I found no divergence by reading, but the exact combined script and its steps 2 and 3 output format were not verified. The machine type `c4a-standard-4` and the kernel version are also not in the logs (only in facts.md and prompts.md).",
+       "fix": "Run the final pasted script once on the VM and diff its output against the issue text. Or tell readers the sections were verified separately. Remove the machine type if it is not logged, or log it."
+      },
+      {
+       "severity": "minor",
+       "problem": "The -10 note says it \"may be affected\" through its calls to `paca_compress_v3(..., 9)`. paca_compress_ultra uses its own x86 BCJ (`paca_ultra_lz_x86_detect`, `ul_x86_bcj_forward_all` in paca_ultra_lz.c) for tar or x86 input (paca_codec.c:1415 and 1437). It falls back to v3 only when Ultra-LZ fails or is not smaller (1443). That likely explains why -10 was exact. The code at 1437-1443 could have been checked, but the issue says it was not.",
+       "fix": "Add: \"for x86 or tar input, -10 first tries Ultra-LZ with its own BCJ (paca_codec.c:1437); it reaches the filter in question only via the v3 fallback (1443, 1406, 1507). I did not observe which path the inputs above took.\""
+      }
+     ]
+    },
+    {
+     "verdict": "fix",
+     "fixes": [
+      {
+       "severity": "minor",
+       "problem": "Step 3 is slow and the issue does not say so. The unpatched build runs 7 levels to the 60 s timeout, about 7 minutes in total. A maintainer may think the paste has stalled.",
+       "fix": "Add one sentence before the block, e.g. 'Section 3 takes about 7 minutes on the unpatched build, because -3 to -9 run until the 60 s limit.' Optionally add the real prerequisite list (git, make, clang, curl, zstd, tar, awk, cmp, sha256sum, GNU date). python3 is not used by this block."
+      },
+      {
+       "severity": "minor",
+       "problem": "'The encoder does not finish' (Summary, Actual heading, title word 'hang') claims more than the evidence. The runs were killed at 60 s (1 MiB input) and 300 s (50 MB input). Nothing shows an infinite loop. Also, 'makes every level exact and the hang disappear' is stated generally, but it was measured only on the inputs listed.",
+       "fix": "Say 'was still running after 60 s (and after 300 s on the larger slice)' in the Summary and in the Actual heading. Consider 'encoder runs past 60 s' or 'stall' in the title. Change 'Changing that one line ... makes every level exact' to 'on the inputs below'."
+      },
+      {
+       "severity": "minor",
+       "problem": "The Cause section sets paca line 724 beside xz's condition, but the two use opposite prev_mask bit orders. paca uses data[pos + 4 - kMaskToBitNum[mask]] with a left shift. xz 5.8 uses buffer[i + 1 + (prev_mask >> 1)] with a right shift and sets bit 3. A maintainer comparing the two snippets will see different index expressions and may doubt the equivalence. The 'LZMA SDK' claim also has no permalink.",
+       "fix": "Add one sentence: 'xz 5.8 tracks prev_mask with the opposite bit order, so the index expression differs, but the rule is the same: skip when the protected byte is 0x00 or 0xFF.' Either drop 'LZMA SDK' from the Summary or link a source for it."
+      },
+      {
+       "severity": "minor",
+       "problem": "The Compatibility closing sentence 'old streams that happen to round-trip would stop doing so' is plausible but was not measured. compat.log shows only streams that already fail or streams with no x86 blocks. The suggestion to keep the old decoder for id 3 also keeps the old retry loop on the decode side.",
+       "fix": "Hedge it: 'could stop doing so (not measured)'. Optionally add that the retained id-3 decoder also keeps the risk in the retry loop."
+      },
+      {
+       "severity": "minor",
+       "problem": "Permalink L53-L59 for the xz comment starts at a blank line. The quoted text starts at line 54. 'absolute block offset' for paca_codec.c:668 and :1035 is imprecise, because blk_off is the block offset from the start of the input (b * blk_cap).",
+       "fix": "Use #L54-L59. Write 'the block's byte offset from the start of the input' instead of 'absolute block offset'."
+      },
+      {
+       "severity": "minor",
+       "problem": "The block starts with `set -u` and is fenced as sh. Pasted into an interactive shell, `set -u` persists and may break later commands. Step 2 prints the full binary path in each output line, so the output the maintainer sees differs from what is shown. The 'Actual' section shows a summary table for step 2, not the output lines.",
+       "fix": "Say 'run with bash from an empty directory' or wrap the block in `bash -s <<'EOF'`. Optionally print `basename` or a label (unpatched/fixed) instead of $B. Note that the table summarises the step 2 output."
+      },
+      {
+       "severity": "minor",
+       "problem": "The package URL is on a rolling MSYS2 repository, so the 16.2.0-7 file may be replaced later. The issue only gives the sha256 and not the byte size or a fallback.",
+       "fix": "Add 'If the URL no longer serves this file, check the sha256 above and fetch the same package from the MSYS2 archive.' The file was still served on 2026-12-06 (HTTP 200, 48,119,238 bytes, matching the log)."
+      }
+     ]
+    }
+   ],
+   "rulings": {
+    "rulings": [
+     {
+      "problem": "\"100% CPU\" in the 50 MB hang paragraph appears in no log",
+      "apply": true,
+      "reason": "Confirmed. repros.log:98 says only \"unpatched -9: exit 124 after 300 s (124 = killed by timeout 300)\". The CPU figure appears only in facts.md:44, and I found no CPU record for this run in results/v4 either. Remove it and write \"was killed by `timeout 300` (exit 124)\". The issue already says gdb was missing and the spin location is unconfirmed, so dropping the CPU figure costs nothing it can support. The 1 MiB result (still running at 60 s, gone with the one-line change) stands on its own."
+     },
+     {
+      "problem": "\"old streams that happen to round-trip would stop doing so\" is untested",
+      "apply": true,
+      "reason": "Confirmed. compat.log has 16 rows. Every x86-filtered row (w64k and cxx.exe at -3/-6/-8/-9) already decodes wrong under the unpatched build (3 or 11 bytes). The rows that round-trip (readme.txt, nums.txt) have identical streams, so no x86 filter changed anything there. No measured stream round-trips with the old code and then breaks with the changed decoder. The changed decoder does give far more wrong bytes on old streams than the old decoder (27 vs 3, 1,111 to 1,115 vs 11), which makes the claim likely, but it remains an inference. Drop the clause, or label it untested. One correction to the reviewer's wording: \"I did not find\" suggests a search that never happened. Write: \"I did not test an x86-filtered stream that round-trips with the current code, so whether such streams break is not measured.\" The table supports only: the changed decoder gives wrong bytes on streams from the current encoder, and the reverse, with exit 0."
+     },
+     {
+      "problem": "\"The scalar (non-NEON) scan loop in x86_bcj_lzma_exact was therefore not exercised\" is wrong",
+      "apply": true,
+      "reason": "Confirmed in paca_transforms.c at the pinned commit. Only the 16-byte vld1q/vceqq skip loop sits inside `#if PACA_USE_NEON`. The scalar `while (pos < limit && (data[pos] & 0xFEu) != 0xE8u) pos++;` runs on every build, including NEON builds, where it finds the candidate after the NEON loop breaks. paca_internal.h:15-19 sets PACA_USE_NEON=1 for __aarch64__ or _M_ARM64 unless PACA_PORTABLE_C is defined, and the Makefile sets -DPACA_PORTABLE_C=1 when PORTABLE=1. The reviewer's replacement text is itself inaccurate, though. Unqualified \"macOS, Windows\" is wrong: Apple Silicon macOS and Windows on ARM64 (_M_ARM64) build with NEON on. Keep the platform line \"Not tested: macOS, x86-64, Windows.\" and replace the second sentence with: \"Builds with PACA_USE_NEON=0 were not tested, that is, non-aarch64 targets such as x86-64 and any build with PORTABLE=1. On those builds the NEON 16-byte fast-skip in `x86_bcj_lzma_exact` is compiled out.\""
+     }
+    ]
+   }
+  },
+  {
+   "id": "crc",
+   "title": "paca d never checks the stored original-data CRC32C, so wrong output exits 0",
+   "body": "The frame header stores the CRC32C of the original data at bytes 16..19, but `paca_decompress` never compares it with the decoded output, and after decoding `paca d` compares only lengths. Any encoder or filter bug that keeps the length therefore produces wrong output with exit status 0. {{bcj}} is a real case. The README describes the bitstream as \"CRC32C-verified\" (see Documentation below). In practice the verified CRCs cover the header and the compressed bytes, not the original data.\n\n## Environment\n\nTested on Linux aarch64 only: GCP c4a-standard-4 (Neoverse-V2), Ubuntu 24.04.5 LTS, gcc 13.3.0, clang 18.1.3. Fresh clone of this repository at d49c133aa4135e4f18faa2f7c0c2eee39333343d (paca v4), built with `make CC=clang` (the default gcc build does not complete on this platform, see {{gcc}}). Built and run as an unprivileged user. macOS, x86-64 and Windows were not tested.\n\n## Steps to reproduce\n\nNeeds git, make, clang, curl, zstd, python3, and a download of about 48 MB. The input is 64 KiB of `c++.exe` from a public MSYS2 package. It exposes the filter bug from {{bcj}}, which is used here only as a source of wrong output. After {{bcj}} is fixed, (a) will no longer produce wrong output; (b) still reproduces and does not depend on it.\n\n```sh\ngit clone -q https://github.com/runablehq/paca && git -C paca checkout -q d49c133\n(cd paca && make -j4 CC=clang >build.log 2>&1 || { echo build failed; tail build.log; }); P=$PWD/paca/codec/paca\n\ncat > crc.py <<'PY'\nimport sys, struct\nT = []\nfor i in range(256):\n    c = i\n    for _ in range(8):\n        c = (c >> 1) ^ 0x82F63B78 if c & 1 else c >> 1\n    T.append(c)\ndef crc32c(b):\n    c = 0xFFFFFFFF\n    for x in b:\n        c = T[(c ^ x) & 0xFF] ^ (c >> 8)\n    return c ^ 0xFFFFFFFF\nmode, stream = sys.argv[1], sys.argv[2]\ns = bytearray(open(stream, 'rb').read())\nle = lambda o: struct.unpack_from('<I', s, o)[0]\nif mode == 'show':\n    for name in sys.argv[3:]:\n        d = open(name, 'rb').read()\n        print(f\"  {stream}: magic={bytes(s[:4])} version={s[4]} header_crc_ok={le(28) == crc32c(s[:28])} \"\n              f\"orig_crc_field={le(16):08x} crc32c({name})={crc32c(d):08x} equal={le(16) == crc32c(d)}\")\nelif mode == 'tamper':  # flip every bit of the stored original CRC, then re-sign the header so it still parses\n    struct.pack_into('<I', s, 16, le(16) ^ 0xFFFFFFFF)\n    struct.pack_into('<I', s, 28, crc32c(s[:28]))\n    open(sys.argv[3], 'wb').write(s)\n    print(f\"  {sys.argv[3]}: orig_crc_field now {le(16):08x}, header CRC re-signed\")\nPY\n\n# (a) wrong output, stored CRC is right, paca d exits 0\nURL=https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-gcc-16.2.0-7-any.pkg.tar.zst\ncurl -sSfLO \"$URL\" && zstd -dcq \"${URL##*/}\" | tar -x mingw64/bin/c++.exe\ntail -c +246981 mingw64/bin/c++.exe | head -c 65536 > w64k\nsha256sum w64k   # expect bd5e510014af05fba79ee069c3599a769f912c58c29929d5090b1666903a09ed\n\"$P\" -9 c < w64k > b9.p; \"$P\" d < b9.p > b9.o; echo \"  -9 d_exit=$?\"\npython3 crc.py show b9.p w64k b9.o\n\n# (b) tampered stored CRC on a stream that round-trips: paca d still exits 0\ncp paca/README.md r.txt\n\"$P\" -9 c < r.txt > r9.p; python3 crc.py tamper r9.p r9.t\n\"$P\" d < r9.t > r9.o; echo \"  -9 tampered stream: paca d exit $?, output identical to input: $(cmp -s r.txt r9.o && echo yes || echo no)\"\n\n# (c) magic of a -1 stream\necho \"  -1 frame magic: $(\"$P\" -1 c < r.txt | head -c 4)\"\n```\n\n## Expected\n\n`paca d` (and `paca_decompress`) should fail with a non-zero exit status when the CRC32C of the decoded data differs from the value stored at bytes 16..19. A stream whose stored field is wrong but whose data decodes correctly should arguably also be reported as corrupt.\n\n## Actual\n\nThe output below is for -9, trimmed from a run of the same commands over levels -6, -8, -9 and -10.\n\n```\n  -9 d_exit=0\n  b9.p: magic=b'PACA' version=3 header_crc_ok=True orig_crc_field=b1a7e23d crc32c(w64k)=b1a7e23d equal=True\n  b9.p: magic=b'PACA' version=3 header_crc_ok=True orig_crc_field=b1a7e23d crc32c(b9.o)=7d40d57d equal=False\n  r9.t: orig_crc_field now 55c30d4e, header CRC re-signed\n  -9 tampered stream: paca d exit 0, output identical to input: yes\n  -1 frame magic: PTB5\n```\n\n(a) The stored field equals the CRC32C of the input and differs from the CRC32C of the output, yet `paca d` exits 0. The same happened at -6 and -8. At -10 this input round-trips, so both values are b1a7e23d.\n\n(b) With the field changed and the header CRC re-signed, `paca d` exits 0 and writes the correct data. The same happened at -6, -8 and -10. So the field is not compared with the output, including on the -10 (Ultra) stream. Only a non-empty input was tampered.\n\n## Cause\n\n- `paca_decompress` ends with `(void)hdr.orig_crc32;`: [codec/paca_codec.c#L1860](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_codec.c#L1860).\n- The Ultra branch returns after a length check only: [codec/paca_codec.c#L1635](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_codec.c#L1635). `codec/paca_ultra_bwt.c` and `codec/paca_ultra_lz.c` contain no CRC code.\n- The field is parsed ([L353](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_codec.c#L353)) and stored ([L399](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_codec.c#L399)). The only other use is [L369](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_codec.c#L369), which requires it to be 0 for an empty stream. It is never compared with decoded output.\n- After decoding, `paca d` checks `dec_len == PACA_ERROR || dec_len != orig_len` only: [codec/paca_cli.c#L198-L202](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_cli.c#L198-L202). Its message mentions \"CRC mismatch\", but the CRC checks that exist cover the header and compressed bytes ([L340](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_codec.c#L340), [L362](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_codec.c#L362), [L390](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_codec.c#L390)), so this path never detects an original-data CRC mismatch. For v3 and Ultra streams those checks already fail in `paca_decompressed_size` and print \"invalid or corrupted PACA stream\" ([L187](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_cli.c#L187)). Only the PTB5 check reaches the \"CRC mismatch\" message.\n- `-1` writes a PTB5 frame (magic shown in (c) above). From reading the source, its CRC covers the 16-byte header and the payload only ([codec/paca_turbo.c#L89-L93](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_turbo.c#L89-L93), checked at [L952](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_turbo.c#L952)), so that level appears to have no original-data CRC. I did not tamper a `-1` stream.\n\n## Documentation\n\n- [README.md#L41](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/README.md#L41): \"Every level produces a framed, CRC32C-verified PACA bitstream decoded automatically by `paca d` / `paca_decompress(...)`:\"\n- [README.md#L96](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/README.md#L96): \"auto-detects any level, CRC32C verified\"\n- [codec/PACA_V1_REPORT.md#L125](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/PACA_V1_REPORT.md#L125): \"... `orig_crc32` remains stored in the frame header for offline audit tools.\"\n- The Python binding describes `decompress` the same way: \"Decompress and CRC32C-verify a PACA frame\" ([bindings/python/paca/__init__.py#L230](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/bindings/python/paca/__init__.py#L230)).\n\nThe report line is consistent with the code: the header and compressed-payload CRCs are verified, and `orig_crc32` is only stored. I found no tool in the repository that audits the field.\n\n## Suggested fix\n\nCompute CRC32C over the decoded output (for example with the existing `paca_crc32c_parallel`) at the end of `paca_decompress` and return `PACA_ERROR` on mismatch, on every path (v3 and Ultra). This would also make the existing \"CRC mismatch\" message in `paca d` accurate. For `-1`, either add an original-data CRC to the next Turbo frame version or document that PTB5 verifies only the compressed bytes. An opt-out flag for speed and a decode-and-verify mode (for example `paca t file.paca`) are optional ideas.\n\nIn the current source every frame writer stores the CRC32C of the input ([paca_codec.c L481, L813, L1409](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_codec.c#L481)). In every run here the stored value matched the original whenever the output was correct (README.md at -6 to -10, w64k at -10). So I expect that enabling the check would not reject streams that currently decode correctly, but I did not test a patched decoder. Streams that were encoded and decoded wrongly, as in {{bcj}}, would be reported as errors, which is the intent. Large multi-block inputs were not checked for this.",
+   "changes": [
+    "Problems 1 and 3: replaced the false 'no such check' claim with the accurate statement that the existing CRC checks cover header and compressed bytes (L340, L362, L390) so this path never detects an original-data CRC mismatch, and added that v3/Ultra failures print 'invalid or corrupted PACA stream' (L187) while only PTB5 reaches the 'CRC mismatch' message.",
+    "Problem 2 and last-sentence minor: removed the 'Old streams would still decode' claim; replaced with softened wording citing paca_codec.c L481, L813, L1409, the evidence actually observed, and that no patched decoder or large multi-block input was tested. Nothing is claimed about older formats.",
+    "Reworded 'field is never read' to 'not compared with the output', added the L369 empty-stream use, and noted that only a non-empty input was tampered.",
+    "Opening summary: replaced 'README says every level is CRC32C verified' with a neutral pointer to Documentation; 'paca d only compares lengths' now reads 'after decoding paca d compares only lengths'; 'verified CRCs cover the header and the compressed bytes'.",
+    "Documentation: quoted README L41 (with trailing colon) and L96 exactly, elided the report line to avoid an en dash and quoted only its last sentence, dropped the speculation about users, added the Python binding docstring (L230; the reviewer's L231 was off by one), and replaced the judgment about the report line with a factual statement.",
+    "Fixed the paca_cli.c permalink to L198-L202.",
+    "Added an Expected section.",
+    "Added a (c) step printing the -1 frame magic so PTB5 is reproducible, and phrased the -1 no-original-CRC point as from reading the source, not tested by tampering.",
+    "Added the note that (a) stops producing wrong output once {{bcj}} is fixed while (b) is independent, the 48 MB download, and the sha256sum check with the expected hash.",
+    "Build line now writes build.log and prints the tail on failure instead of hiding errors.",
+    "Restored the crc.py tamper comment to the exact VM wording, and stated that the Actual output is for -9, trimmed from a run over -6, -8, -9 and -10.",
+    "Suggested fix: item 1 is now the core fix (existing paca_crc32c_parallel, PACA_ERROR on mismatch, makes the CLI message accurate); opt-out flag and test mode folded into one sentence of optional ideas.",
+    "Added 'Built and run as an unprivileged user' to Environment."
+   ],
+   "unresolved": [
+    "Replace {{bcj}} and {{gcc}} with real links: skipped on purpose because the brief says placeholders are substituted when posting; the issues must exist first.",
+    "Running the exact issue text once on the VM: not possible here (no VM runs, and paca code must not run locally). The Actual block is labeled as trimmed from a multi-level run. The -1 PTB5 line comes from repros.log (line 95), produced by the same `head -c 4` on a -1 stream, though the VM script wrote to r1.p first rather than piping.",
+    "Optional mention of PACA_TURBO_FLAG_CRC32C at paca_codec.c:1521: skipped, since the evidence does not show what that flag covers beyond the frame CRC already cited.",
+    "Package sha256 (a804b652...) not added: the input sha256 of w64k is enough to confirm the data."
+   ],
+   "checks": [
+    {
+     "verdict": "fix",
+     "fixes": [
+      {
+       "severity": "blocking",
+       "problem": "Cause bullet on paca_cli.c says the 'CRC mismatch' message has 'no such check' on this path. That is wrong. On the `paca d` path the header CRC (parse_and_validate_frame, paca_codec.c:340) and the compressed-payload CRC (:362 for Ultra, :390 for v3) are checked, and PTB5 is checked at paca_turbo.c:952. A real CRC mismatch can therefore produce that message. What is missing is only the original-data CRC.",
+       "fix": "Reword to something like: 'The message says \"corrupted payload or CRC mismatch\". The CRC checks that exist cover the header and compressed bytes, so this path never detects an original-data CRC mismatch.'"
+      },
+      {
+       "severity": "blocking",
+       "problem": "Closing sentence 'Old streams would still decode: a stored value that does not match would only reveal streams that were already decoded wrongly' was never verified. Source shows the three current frame writers store CRC32C of the input (paca_codec.c:481/490, 813/822, write_ultra_frame at 1357). No patched decoder was built or run. Nothing tested all levels, input sizes or streams from older formats (the repo has V0 to V3 reports). Only README.md and w64k were checked, at a few levels.",
+       "fix": "Soften or drop it. For example: 'In the current source every frame writer stores the CRC32C of the input, so I expect valid streams to keep decoding, but I did not test a patched decoder.' Alternatively, build the proposed check on the VM and round-trip all levels first."
+      },
+      {
+       "severity": "minor",
+       "problem": "'The field is parsed but only stored (L353, L399)' and 'so the field is never read' are slightly too strong. paca_codec.c:369 reads orig_crc32 and requires it to be 0 for orig_size == 0 streams. Repro (b) only tampered a non-empty stream (README.md).",
+       "fix": "Say 'never compared with the decoded output' or 'never read for non-empty streams'. Optionally mention L369."
+      },
+      {
+       "severity": "minor",
+       "problem": "The body still contains the unresolved placeholders {{bcj}} and {{gcc}} (and {{crc}} in the brief). They are in the first paragraph, the Steps section and the Environment section.",
+       "fix": "Replace them with the real issue links or numbers before posting. Make sure the cross-referenced issues exist first."
+      },
+      {
+       "severity": "minor",
+       "problem": "The shown steps and 'Actual' block were assembled from repros.log. In the log, `crc.py` and the commands ran in a loop over levels -6/-8/-9/-10 with different filenames (b$l, r$l). The issue's single-level script and the edited comment in crc.py were never executed verbatim.",
+       "fix": "Run the exact issue text once on the VM (or locally with the aarch64 results as reference) and paste that output. Otherwise say the output was trimmed from a multi-level run."
+      },
+      {
+       "severity": "minor",
+       "problem": "'`-1 frame magic: PTB5` in our run' is not produced by any command in the issue's Steps. It comes only from repros.log. The claim that -1 has no original-data CRC is supported by reading paca_turbo.c (CRC at :89-93, :503/:545, checked at :952). It was not tested by tampering a -1 stream.",
+       "fix": "Add `head -c 4 <(\"$P\" -1 c < r.txt)` to the steps, or phrase the -1 point as 'from reading the source'. Note that -1 sets PACA_TURBO_FLAG_CRC32C (paca_codec.c:1521), which supports the 'header and payload' wording."
+      },
+      {
+       "severity": "minor",
+       "problem": "Documentation section: the intro says 'The README says every level is \"CRC32C verified\"'. The two README quotes say different things. L41 says 'CRC32C-verified PACA bitstream' (about every level). L96 says 'auto-detects any level, CRC32C verified' (a CLI example). The L41 quote also drops its trailing colon. 'Users are likely to read the README lines as covering the decoded output' is speculation. 'The report line describes the intent accurately' is a judgment. The report line lists hdr_crc32 and comp_crc32 as verified, so it is consistent with the code.",
+       "fix": "Quote each line exactly. Drop or soften the speculation. Optionally note that the Python, Rust, C++ and Go bindings also describe decompress as CRC32C-verified (for example bindings/python/paca/__init__.py:231). Keep 'no tool in the repository audits the field': a repo-wide grep for orig_crc finds no reader besides parsing (paca_codec.c and speed_lab/paca_fast_codec.c) and reports."
+      },
+      {
+       "severity": "minor",
+       "problem": "The intro says '`paca d` only compares lengths'. paca d also relies on paca_decompressed_size and paca_decompress, which verify the header and compressed-payload CRCs. The permalink L197-L201 starts at the `dec_len` assignment, while the check itself is L198-L201.",
+       "fix": "Write 'paca d checks only lengths after decoding (besides the header and payload CRCs)' or 'never checks the original-data CRC'. Optionally narrow the permalink to L198-L201."
+      }
+     ]
+    },
+    {
+     "verdict": "fix",
+     "fixes": [
+      {
+       "severity": "blocking",
+       "problem": "Cause bullet on paca_cli.c says the message mentions \"CRC mismatch\" but \"no such check exists on this path\". That is inaccurate: parse_and_validate_frame (paca_codec.c L362 and L390) does verify the compressed-payload CRC32C and returns PACA_ERROR on mismatch, which makes that CLI message correct for the compressed CRC. A maintainer will spot this immediately and it reads as a pointed, wrong claim.",
+       "fix": "Reword to something like: \"The message says 'corrupted payload or CRC mismatch'. That is accurate for the header and compressed-payload CRCs (checked in parse_and_validate_frame, L339-L340, L362, L390), but nothing compares the original-data CRC32C.\" Add those two permalinks. Also keep the opening summary's wording (compressed bytes vs original data), which is correct."
+      },
+      {
+       "severity": "minor",
+       "problem": "Permalink for paca_cli.c is off by one: L197-L201 starts at `free(in_buf);` and omits the closing brace. In the pinned commit the check is at L198, the message at L200 and `return 1;` at L201, with the brace at L202.",
+       "fix": "Use codec/paca_cli.c#L198-L202."
+      },
+      {
+       "severity": "minor",
+       "problem": "No Expected section. The expected behaviour is only implied by the summary, so expected vs actual is not stated in one place.",
+       "fix": "Add a short \"## Expected\": \"`paca d` (and `paca_decompress`) should fail with a non-zero exit status when the CRC32C of the decoded data differs from the value stored at bytes 16..19. A stream whose stored field is wrong but whose data decodes correctly should arguably also be reported as corrupt.\""
+      },
+      {
+       "severity": "minor",
+       "problem": "The Cause section cites `-1 frame magic: PTB5` \"in our run\", but the reproduction block never runs -1, so the reader cannot see or reproduce that output. The at -6/-8/-10 and -10 claims in Actual are also not produced by the block (only -9 is), though they are in repros.log.",
+       "fix": "Add one line to block (b), for example: `\"$P\" -1 c < r.txt | head -c 4; echo` (expected: PTB5), or drop the parenthetical. Optionally wrap (a) and (b) in `for l in 6 8 9 10` as the VM script did, or keep -9 and say the other levels were run with the same commands."
+      },
+      {
+       "severity": "minor",
+       "problem": "Step (a) depends on the x86 filter bug. If the maintainers fix {{bcj}} first, (a) will stop showing wrong output and the reader may think this issue no longer reproduces. Also the 48 MB download and the msys2 URL pinning (older package versions can disappear from repo.msys2.org) are not mentioned, and no checksum is given to confirm the input.",
+       "fix": "Add a sentence: \"After {{bcj}} is fixed, (a) will no longer produce wrong output; (b) still reproduces and is independent of it.\" Add \"(about 48 MB download)\" to the prerequisites and `sha256sum w64k` with the expected bd5e510014af05fba79ee069c3599a769f912c58c29929d5090b1666903a09ed (package sha256 a804b652af7176620c99906e9e58d90f8447838a4489b6cedc451ad8492de201 if useful)."
+      },
+      {
+       "severity": "minor",
+       "problem": "The build line `make -j4 CC=clang >/dev/null 2>&1` hides any build failure, so a failed build would only surface later as \"No such file\" on $P.",
+       "fix": "Use `make -j4 CC=clang >build.log 2>&1 || { echo build failed; tail build.log; }` or just drop the redirect to /dev/null for stderr."
+      },
+      {
+       "severity": "minor",
+       "problem": "The last sentence, \"Old streams would still decode: a stored value that does not match would only reveal streams that were already decoded wrongly\", is contradictory (those streams would stop decoding) and goes beyond the evidence: only 64 KiB and 12 KiB inputs were checked for the stored CRC matching the original, not large multi-block inputs.",
+       "fix": "Rephrase: \"In every run here the stored value matched the original whenever the output was correct (README.md at -6 to -10, w64k at -10), so enabling the check should not reject streams that currently decode correctly. Streams that were encoded and decoded wrongly, as in {{bcj}}, would be reported as errors, which is the intent. Large multi-block inputs were not checked for this.\""
+      },
+      {
+       "severity": "minor",
+       "problem": "Suggested fix is slightly broader than needed: item 1 adds an opt-out flag and item 3 a new `paca t` command, neither required to fix the defect.",
+       "fix": "Keep item 1 as the core fix (compute CRC32C over the output via the existing paca_crc32c_parallel and return PACA_ERROR on mismatch for v3 and Ultra) and note it also makes the existing 'CRC mismatch' CLI message accurate. Mark the opt-out flag and the test mode as optional ideas in a single sentence, or drop the flag."
+      },
+      {
+       "severity": "minor",
+       "problem": "Checks that passed: steps match verify-repros.sh (same URL, offset 246981, 65536 bytes, crc.py, levels, README.md input); all quoted values (b1a7e23d, 7d40d57d, 55c30d4e, version=3/4, PTB5) appear in repros.log; permalinks L353, L399, L1635, L1860, L952, L89-L93 and README L41/L96 and report L125 are correct; ultra_bwt.c and ultra_lz.c contain no 'crc' strings; no em or en dashes seen; no forbidden mentions; placeholders valid; title about 75 characters; length reasonable.",
+       "fix": "No action needed. Optionally mention that the build and run were done as an unprivileged user and that macOS, x86-64 and Windows were not tested (already stated)."
+      }
+     ]
+    }
+   ],
+   "rulings": {
+    "rulings": [
+     {
+      "problem": "Problem 1: the paca_cli.c bullet says the 'CRC mismatch' message has 'no such check' on this path.",
+      "apply": true,
+      "reason": "Real. The draft's claim is wrong. At d49c133 (local copies of paca_codec.c, paca_cli.c and paca_turbo.c are byte-identical to the pinned commit), paca_codec.c checks the header CRC at L340 and the compressed-payload CRC at L362 (Ultra) and L390 (v3), and paca_turbo.c checks the PTB5 frame CRC at L952. One correction to the reviewer's reasoning: on the `paca d` path, parse_and_validate_frame first runs inside paca_decompressed_size (paca_cli.c:184). So for v3/Ultra a header or compressed CRC failure prints 'invalid or corrupted PACA stream' (L187), not the L200 message. paca_turbo_decompressed_size does not check the CRC, though, so a PTB5 CRC mismatch does reach the L200 'corrupted payload or CRC mismatch' message, and the message is not baseless. The proposed fix is accurate as worded: 'The CRC checks that exist cover the header and compressed bytes, so this path never detects an original-data CRC mismatch.' Apply it."
+     },
+     {
+      "problem": "Problem 2: the closing sentence 'Old streams would still decode: a stored value that does not match would only reveal streams that were already decoded wrongly' was never verified.",
+      "apply": true,
+      "reason": "Real. All three current writers store CRC32C of the input: paca_codec.c:481 and :813 compute orig_crc = paca_crc32c(src, src_len) and write it at +16, and the Ultra path computes it at :1409 and write_ultra_frame writes it at :1357. So the inference is plausible, but no patched decoder was built or run, and the logs only cover README.md and w64k at a few levels. Also, the decoder at this commit accepts only format versions 3 and 4 (paca_internal.h:141-142, paca_codec.c:347), so 'old streams' from V0 to V2 do not decode today anyway. Use the softened wording: 'In the current source every frame writer stores the CRC32C of the input (paca_codec.c L481, L813, L1409), so I expect valid streams to keep decoding, but I did not test a patched decoder.' Do not claim anything about older formats."
+     },
+     {
+      "problem": "Problem 3: same paca_cli.c bullet. The reviewer says the message is correct for the compressed CRC and proposes wording that it 'is accurate for the header and compressed-payload CRCs (checked in parse_and_validate_frame, L339-L340, L362, L390)'.",
+      "apply": true,
+      "reason": "The problem is real (it duplicates problem 1), but do not use the proposed wording as written, because it introduces a new inaccuracy. On the `paca d` path, the parse_and_validate_frame CRC checks (L340, L362, L390) fail first in paca_decompressed_size (paca_cli.c:184) and print 'invalid or corrupted PACA stream' (L187). They never produce the L200 'CRC mismatch' message. Only the PTB5 check at paca_turbo.c:952 reaches L200. The line range should be L340 (header CRC compare), not L339-L340. Apply problem 1's wording instead, optionally with permalinks to paca_codec.c L340, L362 and L390. If any attribution is added, it must say these failures surface as 'invalid or corrupted PACA stream' for v3/Ultra and as the L200 message only for PTB5. Keep the opening summary's 'compressed bytes, not the original data' wording, which is correct."
+     }
+    ]
+   }
+  },
+  {
+   "id": "gcc",
+   "title": "Linux aarch64: default gcc build fails, GNU as rejects tbl.16b in paca_turbo_arm64.S",
+   "body": "On Linux aarch64 the default `make` uses gcc, and GNU as rejects the Apple arrangement-suffix form `tbl.16b v0, { v0 }, v1` at six lines of `codec/paca_turbo_arm64.S`. The build stops with `Error 1`. With the instruction written in the standard form `tbl v0.16b, { v0.16b }, v1.16b`, the gcc build finishes. On the three inputs tried, the gcc-built `-1` encoder then wrote streams byte-identical to those of the clang build without the change. `make CC=clang` builds today, and clang 18.1.3 accepts both forms on Linux aarch64.\n\n## Environment\n\n- Linux aarch64: GCP c4a-standard-4 (Neoverse-V2), Ubuntu 24.04.5 LTS, kernel 7.0.0-1018-gcp\n- gcc 13.3.0 and clang 18.1.3 (only these two versions were tried)\n- This repository at d49c133aa4135e4f18faa2f7c0c2eee39333343d (paca v4), fresh clone\n- Needs git, make, gcc (`cc` must be gcc) and clang\n- Not tested: macOS, x86-64, Windows, other gcc or binutils versions, other clang versions, and the CMake build (`CMakeLists.txt` lines 60-62 compile the same `.S` file for non-MSVC aarch64, see Notes)\n\n## Steps to reproduce\n\nThis block is condensed from the commands that were run: one worktree per build, `make -j4`, and `README.md` as the input. The 64 KiB sample and the 3.3 MB executable are not in this block (see \"What was verified\").\n\n```bash\ngit clone https://github.com/runablehq/paca && cd paca\ngit checkout -q d49c133aa4135e4f18faa2f7c0c2eee39333343d\ngit worktree add -q --detach ../paca-gcc d49c133aa4135e4f18faa2f7c0c2eee39333343d\ngit worktree add -q --detach ../paca-tblclang d49c133aa4135e4f18faa2f7c0c2eee39333343d\ncp README.md ../r.txt\n\n# 1. default build (gcc) of the unchanged tree: fails\n( cd ../paca-gcc && make -j4 > build.log 2>&1; echo \"make exit $?\"; grep -E 'Error|error:' build.log )\n\n# 2. workaround: clang builds the unchanged tree without warnings\nmake -j4 CC=clang > build-clang.log 2>&1; echo \"make CC=clang exit $? warnings $(grep -c 'warning:' build-clang.log)\"\n\n# 3. suggested fix, then a gcc build and a clang build of the changed file\nsed -i 's/tbl\\.16b v0, { v0 }, v1/tbl v0.16b, { v0.16b }, v1.16b/' ../paca-gcc/codec/paca_turbo_arm64.S\ngit -C ../paca-gcc diff --stat\n( cd ../paca-gcc && make clean > /dev/null 2>&1; make -j4 > build2.log 2>&1; echo \"patched, gcc: exit $? warnings $(grep -c 'warning:' build2.log)\" )\ncp ../paca-gcc/codec/paca_turbo_arm64.S ../paca-tblclang/codec/\n( cd ../paca-tblclang && make -j4 CC=clang > build.log 2>&1; echo \"patched, clang: exit $? warnings $(grep -c 'warning:' build.log)\" )\n\n# 4. -1 streams: unchanged clang build vs patched gcc build, and both patched builds decode the clang stream\nP=$PWD/codec/paca; PG=$PWD/../paca-gcc/codec/paca; PT=$PWD/../paca-tblclang/codec/paca\n\"$P\" -1 c < ../r.txt > ../r.u1; \"$PG\" -1 c < ../r.txt > ../r.g1\ncmp ../r.u1 ../r.g1 && echo identical\n\"$PG\" d < ../r.u1 | cmp - ../r.txt && echo \"gcc-patched decodes ok\"\n\"$PT\" d < ../r.u1 | cmp - ../r.txt && echo \"clang-patched decodes ok\"\n\n# 5. round trip at every level with the patched gcc build\nfor l in 1 2 3 4 5 6 7 8 9 10; do\n  \"$PG\" -$l c < ../r.txt > ../r.p && \"$PG\" d < ../r.p | cmp - ../r.txt && echo \"-$l ok\"\ndone\n```\n\n## Expected\n\nThe default `make` builds `codec/paca` on Linux aarch64, as it does with `CC=clang`.\n\n## Actual\n\nStep 1 prints this. The same error text appears in the CI job \"Linux ARM64 (Make + CMake)\" of https://github.com/runablehq/paca/actions/runs/47529198965.\n\n```\nmake exit 2\ncodec/paca_turbo_arm64.S:214: Error: unknown mnemonic `tbl.16b' -- `tbl.16b v0,{v0},v1'\ncodec/paca_turbo_arm64.S:304: Error: unknown mnemonic `tbl.16b' -- `tbl.16b v0,{v0},v1'\ncodec/paca_turbo_arm64.S:411: Error: unknown mnemonic `tbl.16b' -- `tbl.16b v0,{v0},v1'\ncodec/paca_turbo_arm64.S:574: Error: unknown mnemonic `tbl.16b' -- `tbl.16b v0,{v0},v1'\ncodec/paca_turbo_arm64.S:782: Error: unknown mnemonic `tbl.16b' -- `tbl.16b v0,{v0},v1'\ncodec/paca_turbo_arm64.S:872: Error: unknown mnemonic `tbl.16b' -- `tbl.16b v0,{v0},v1'\nmake: *** [Makefile:74: codec/paca_turbo_arm64.o] Error 1\n```\n\n## Cause\n\nThe six lines are 214, 304, 411, 574, 782 and 872 of [`codec/paca_turbo_arm64.S`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_turbo_arm64.S#L214), for example:\n\n```\n    tbl.16b v0, { v0 }, v1\n```\n\nThis is the Apple assembler form, with the arrangement as a suffix on the mnemonic. GNU as expects the arrangement on the registers.\n\nOn Darwin the top-level Makefile selects clang by default ([`Makefile:10-12`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/Makefile#L10-L12)) and builds the codec through `codec/Makefile` ([`Makefile:52-54`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/Makefile#L52-L54)). That path was not tested. On other systems the Makefile keeps the default `cc`, which is gcc on Ubuntu 24.04. There the assembly file is built on arm64 or aarch64 when `PORTABLE=0`, the default ([`Makefile:58-61`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/Makefile#L58-L61), [`Makefile:73-74`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/Makefile#L73-L74)).\n\n## Suggested fix\n\nUse the standard form on all six lines:\n\n```\nsed -i 's/tbl\\.16b v0, { v0 }, v1/tbl v0.16b, { v0.16b }, v1.16b/' codec/paca_turbo_arm64.S\n```\n\n`git diff --stat` then reports 1 file changed, 6 insertions(+), 6 deletions(-):\n\n```diff\n-    tbl.16b v0, { v0 }, v1\n+    tbl v0.16b, { v0.16b }, v1.16b\n```\n\n## What was verified\n\nWith the change applied (step 3 prints `patched, gcc: exit 0 warnings 21` and `patched, clang: exit 0 warnings 0`):\n\n- The gcc build exits 0, and so does the clang build (0 warnings).\n- On `README.md` (12,361 bytes), step 4 prints `identical`, `gcc-patched decodes ok` and `clang-patched decodes ok`.\n- Step 5 round-trips `README.md` exactly at every level from `-1` to `-10`. Round trips at all levels were run on `README.md` only.\n\nThe steps above check `README.md` and the gcc build only. Two more inputs were checked separately with the same commands: a 64 KiB window and the whole 3.3 MB `mingw64/bin/c++.exe` from the MSYS2 package `mingw-w64-x86_64-gcc-16.2.0-7-any.pkg.tar.zst` (window: `tail -c +246981 mingw64/bin/c++.exe | head -c 65536`). For both, the gcc-built `-1` stream was byte-identical to the unchanged clang build's, and both patched builds decoded it exactly. Streams from levels other than `-1` were not compared between gcc and clang builds.\n\n## Notes\n\n- [`README.md:55`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/README.md#L55) says \"PACA builds with **0 warnings** across **macOS (ARM64 & x86-64)**, **Linux (ARM64 & x86-64)**, and **Windows (x86-64 MSVC & MinGW)**\". That held for clang 18.1.3 here (0 warnings), but not for the default gcc build. With the fix, gcc 13.3.0 prints 21 warnings: 19 `-Wmisleading-indentation` (6 in `codec/paca_fast_lz.c`, at lines 612, 614, 616, 1058, 1062 and 1066, and 13 in `codec/paca_lz.c`), one `-Wunused-but-set-variable` at `codec/paca_fast_lz.c:519`, and one `-Wunknown-pragmas` for `#pragma STDC FP_CONTRACT` at `codec/paca_tensor.c:2`.\n- The existing CI job \"Linux ARM64 (Make + CMake)\" already builds with the default `cc` (gcc 13.3.0, the same version used here). In the linked run its log shows the same 21 warnings before the assembly error. They do not fail the build because `CODEC_CFLAGS` has no `-Werror` ([`Makefile:64`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/Makefile#L64)). Adding `-Werror` there, or adjusting the README sentence, would be options.\n- [`CMakeLists.txt:60-62`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/CMakeLists.txt#L60-L62) adds the same `codec/paca_turbo_arm64.S` for non-MSVC aarch64 builds, so a gcc CMake build on Linux aarch64 probably fails in the same way. This was not tested.\n- Workaround until fixed: `make CC=clang`.\n- The same CI run has two other failing jobs (Linux x86-64 `test-cpp`, Windows MSVC) that look unrelated to this issue and were not investigated.",
+   "changes": [
+    "Replaced the wrong 'A gcc job in CI would catch both' sentence with a Notes bullet saying the existing Linux ARM64 (Make + CMake) job already uses cc (gcc 13.3.0), already shows the same 21 warnings before the asm error, and that no -Werror in CODEC_CFLAGS (Makefile:64) is why they do not fail the build; -Werror or a README edit left as optional.",
+    "Rewrote Steps to reproduce to match the VM scripts: one worktree per build, make -j4 with output to a log, make's own exit status captured (step 1 prints 'make exit 2'), patched clang build added, cross-decode by both patched builds added; stated that the block is condensed from what was run.",
+    "Added a step 2 clang build with warning count and exit status, and a step 4 clang-patched decode, so every verified claim on README.md has a step.",
+    "Added expected output for steps 2-5 in 'What was verified' (exit codes, warning counts, identical/decodes ok, -1 ok to -10 ok), and noted that Actual's make exit 2 now comes from step 1's own echo.",
+    "Opening paragraph: replaced 'does not change the output of the -1 encoder' with a claim limited to the three inputs tried; said round trips at all levels were run on README.md only and that other levels were not compared between gcc and clang.",
+    "What was verified: added a paragraph stating that the 64 KiB window and the 3.3 MB c++.exe were checked separately with the same commands, with their source package and window offset; README.md size 12,361 bytes added.",
+    "Cause: restricted the assembly-file rule to non-Darwin systems with PORTABLE=0, cited Makefile:52-54 for Darwin going through codec/Makefile, and said that path was not tested.",
+    "Added the CMake build (CMakeLists.txt:60-62) to Not tested and to Notes as probably failing the same way, untested.",
+    "Opening paragraph and Cause: limited the LLVM claim to 'clang 18.1.3 accepts both forms on Linux aarch64'; removed the macOS expectation and the 'which is why' link; changed 'gcc on common distributions' to 'gcc on Ubuntu 24.04'.",
+    "Environment: kept c4a-standard-4 (documented in facts.md), added that only gcc 13.3.0 and clang 18.1.3 were tried and that other gcc, binutils and clang versions were not tested.",
+    "Environment: added a prerequisites line (git, make, gcc as cc, clang).",
+    "README.md:55 note: now quotes the README sentence and says it held for clang 18.1.3 but not for the default gcc build.",
+    "Removed the duplicate 'Fresh clone' wording in the steps; dropped the CI step name 'Build with Make' (the log only shows UNKNOWN STEP) and kept the job name."
+   ],
+   "unresolved": [
+    "Could not re-run the exact condensed block on the VM (not available), so the issue says it is condensed from the commands that were run and the output lines are quoted from repros.log (make exit 2 and the six errors, lines 122-129; patched gcc and clang, lines 133-134; stream checks, lines 135-137).",
+    "Step 5 prints '-1 ok' to '-10 ok' only for the shortened loop in the issue; the VM logged c_exit=0 d_exit=0 differing_bytes=0 per level in a different format (repros.log lines 138-147), so the issue states the result in words rather than quoting those lines.",
+    "Skipped the minor suggestion to say 'after the fix it will show these 21 warnings' or to remark on the x86-64 job's extra -Wstringop-overflow warning: the former is wrong, the latter is not needed and was left out.",
+    "Not changed: the CI step name 'Build with Make' from facts.md could not be confirmed in ci-v4.log (it labels steps UNKNOWN STEP), so only the job name is cited."
+   ],
+   "checks": [
+    {
+     "verdict": "fix",
+     "fixes": [
+      {
+       "severity": "blocking",
+       "problem": "Notes: \"A gcc job in CI would catch both the assembly error and these warnings.\" This is wrong. The failing upstream job (Linux ARM64 (Make + CMake), runner ubuntu-24.04-arm) already builds with gcc. ci-v4.log shows it checking for gcc, running `make -j\"$(nproc)\" all`, and passing CC=\"cc\" -mcpu=native to the sub-make. That job already caught the asm error (log lines 292-298) and already printed the same 21 warnings (log lines 153-283). The warnings did not fail it because the Makefile has no -Werror.",
+       "fix": "Delete the suggestion to add a gcc job. Say instead that the existing Linux ARM64 CI job already builds with gcc and shows these warnings. Optionally suggest -Werror or correcting the README.md:55 claim."
+      },
+      {
+       "severity": "blocking",
+       "problem": "The 'Steps to reproduce' script was never run as written. The VM logs come from verify-repros.sh and verify-more.sh, which use separate git worktrees for the gcc, patched-gcc and patched-clang builds, always run `make -j4`, and hand-compare files. The issue's script is a single-tree sequence with plain `make` in step 1, `cp ../paca-clang-orig`, `make clean` between builds, and a pipe that hides make's exit status. The claim that both the gcc-built and the patched clang-built binaries decode the unpatched clang streams has no matching step in the script, because no patched clang build appears there.",
+       "fix": "Run the exact bash block end to end on the VM and use that output. Otherwise tell readers it is a condensed form of what was run. Either add a patched clang build and decode step, or drop it from the script. Use `${PIPESTATUS[0]}` or drop 'exits with status 2' from the Actual section."
+      },
+      {
+       "severity": "minor",
+       "problem": "Opening paragraph: the standard form \"does not change the output of the `-1` encoder\". Only `-1` was compared, and only on three inputs: README.md (12,361 bytes), the 64 KiB window and the 3.3 MB c++.exe. Streams from other levels were not compared byte for byte between gcc and clang builds. For the gcc build, round trips were run only on README.md.",
+       "fix": "Reword to: \"produced byte-identical `-1` streams on the three inputs tried\". Also say the round trip at all levels used README.md only."
+      },
+      {
+       "severity": "minor",
+       "problem": "Cause: \"The assembly file is built whenever PORTABLE=0 (the default) on arm64 or aarch64 (Makefile:58-61, 73-74)\". Lines 58-61 and 73-74 sit in the non-Darwin branch (the `else` at Makefile:55). On Darwin the top-level Makefile calls `$(MAKE) -C codec all` instead (Makefile:52-54), so these rules do not apply there.",
+       "fix": "Write \"on non-Darwin arm64/aarch64 with PORTABLE=0\", or note that Darwin goes through codec/Makefile (not read or tested)."
+      },
+      {
+       "severity": "minor",
+       "problem": "CMake is not mentioned. CMakeLists.txt:60-62 adds the same codec/paca_turbo_arm64.S for any non-MSVC aarch64 build, so a gcc CMake build on Linux aarch64 most likely fails the same way. The CI job is named 'Make + CMake'. The issue covers only `make`, and the CMake build was neither tested nor listed under 'Not tested'.",
+       "fix": "Add \"CMake build not tested; CMakeLists.txt:60-62 compiles the same file\" to the Not tested list. Or test it and report the result."
+      },
+      {
+       "severity": "minor",
+       "problem": "\"`make CC=clang` works today because LLVM accepts both forms\" and \"LLVM accepts both forms, so no change is expected [on macOS]\". Only clang 18.1.3 on Linux aarch64 (ELF) was tested. The \"which is why\" causal link and the macOS expectation are inference. \"gcc on common distributions\" is also unsupported: only Ubuntu 24.04 and the GitHub runner were checked.",
+       "fix": "Say \"clang 18.1.3 accepts both forms on Linux aarch64\". Soften or drop the macOS expectation. Write \"gcc on Ubuntu 24.04\"."
+      },
+      {
+       "severity": "minor",
+       "problem": "The Environment section's 'c4a-standard-4' and 'GCP' do not appear in repros.log, which only shows the kernel string and `Model name: Neoverse-V2`. The machine type is documented only in facts.md and the project's own README and prompts. 'Not tested' also omits other gcc or binutils versions and other clang versions.",
+       "fix": "Keep the machine type if it is known to be correct. Add a line that only gcc 13.3.0 and clang 18.1.3 were tried."
+      },
+      {
+       "severity": "minor",
+       "problem": "The README.md:55 paraphrase says \"0 warnings on Linux ARM64\". The README sentence is a combined claim: \"0 warnings across macOS (ARM64 & x86-64), Linux (ARM64 & x86-64), and Windows ...\". It names no compiler, so the README is not necessarily wrong for clang, which the issue itself reports as warning-free.",
+       "fix": "Quote the README text and say the claim holds for clang 18 but not for the default gcc build."
+      }
+     ]
+    },
+    {
+     "verdict": "fix",
+     "fixes": [
+      {
+       "severity": "blocking",
+       "problem": "The last sentence of the first Notes bullet says 'A gcc job in CI would catch both the assembly error and these warnings.' This contradicts the CI log. The existing 'Linux ARM64 (Make + CMake)' job already builds with plain `cc` (gcc) via `make -j\"$(nproc)\" all` (ci-v4.log line 652), and that log already contains the same 21 warnings (grep count 21 for the ARM64 job, e.g. paca_fast_lz.c:519 at line 683) before the assembly error. A maintainer would read the sentence as not having looked at their CI.",
+       "fix": "Replace it with something like: 'The Linux ARM64 CI job already builds with the default cc, so its log shows the assembly error, and after the fix it will show these 21 warnings (the same warnings appear in the Linux x86-64 job log of that run).' Or drop the sentence."
+      },
+      {
+       "severity": "minor",
+       "problem": "Steps 2 to 5 give no expected output, so a reader cannot tell what success looks like. The VM logs give the values: step 2 prints 0, step 3 prints '1 file changed, 6 insertions(+), 6 deletions(-)' and then 21, step 4 prints identical and decodes-ok, step 5 prints '-1 ok' to '-10 ok'.",
+       "fix": "Add a short 'expected output' comment under each step in the code block, or one line after the block listing these results."
+      },
+      {
+       "severity": "minor",
+       "problem": "'What was verified' claims more than the steps reproduce: the patched clang build (0 warnings, decoding by the patched clang binary) and the byte-identical -1 streams on the 64 KiB x86-64 sample and the 3.3 MB executable. The steps only build gcc-patched and test README.md. The two executables come from a downloaded MSYS2 package that the block does not fetch. The logs do support the claims (repros.log lines 133-137).",
+       "fix": "Add one sentence such as 'The steps above check README.md and the gcc build only; the two executables and the patched clang build were checked separately with the same commands.' Or add an optional `make clean; make CC=clang` line after the sed."
+      },
+      {
+       "severity": "minor",
+       "problem": "Prerequisites are only implied by the Environment list. Step 1 uses plain `make` and does not say that `cc` must be gcc, and `make -j4 CC=clang` needs clang. The step 1 pipeline `make 2>&1 | grep ...` hides the exit status, while the text claims status 2.",
+       "fix": "Add a line under Environment such as 'Needs git, make, gcc and clang; `cc` must be gcc.' If the exit status matters, show `make >/dev/null 2>&1; echo $?` instead, which prints 2."
+      },
+      {
+       "severity": "minor",
+       "problem": "Small precision points. 'Fresh clone' is repeated in Environment and in the steps. The summary says 'at six lines' but the Cause section is the first place that lists them. The VM tested the default target of `make`, and in CI it is `make -j N all`; both give the same text.",
+       "fix": "Optional polish only. No dash characters, no placeholders and no personal or tool mentions were found, the permalinks and line numbers (Makefile 10-12, 58-61, 73-74, README 55, .S lines 214/304/411/574/782/872) check out, and the title is 83 characters."
+      }
+     ]
+    }
+   ],
+   "rulings": {
+    "rulings": [
+     {
+      "problem": "Notes sentence 'A gcc job in CI would catch both the assembly error and these warnings' is wrong: the existing Linux ARM64 (Make + CMake) job already builds with gcc and already shows the warnings and the asm error.",
+      "apply": true,
+      "reason": "Confirmed in ci-v4.log. The ARM64 job reports `cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0` (line 634), runs `make -j\"$(nproc)\" all` (line 652), and passes CC=\"cc\" CPU_FLAGS=\"-mcpu=native\" (line 656). It prints exactly the same 21 gcc warnings (lines 665-795: 7 in paca_fast_lz.c, 13 in paca_lz.c, paca_tensor.c:2) and then the six tbl.16b errors plus `make: *** [Makefile:74: codec/paca_turbo_arm64.o] Error 1` (lines 804-810). The warnings do not fail the build because CODEC_CFLAGS (Makefile:64) is `-O3 $(CPU_FLAGS) -std=gnu11 -Wall -Wextra -Wshadow -fPIC ...`, with no -Werror. The reviewer's line references are wrong, though. Lines 153-283 belong to the Linux x86-64 job and there is no asm error at 292-298. Cite the ARM64 job's lines 665-795 and 804-810 instead, and do not quote 'checking for gcc' because the log has no such line. Delete the sentence and replace it with something like: 'The existing CI job \"Linux ARM64 (Make + CMake)\" already builds with the default cc (gcc 13.3.0, the same version used here). In the linked run its log shows these 21 warnings before the assembly error. They do not fail the build because the flags have no -Werror.' Adding -Werror or correcting README.md:55 can stay as an optional suggestion."
+     },
+     {
+      "problem": "The 'Steps to reproduce' script was never run as written. The VM used separate worktrees and make -j4. The issue's step 1 pipes make into grep, which hides make's exit status, yet 'Actual' claims exit status 2. The patched clang decode claim has no step in the script.",
+      "apply": true,
+      "reason": "Confirmed by comparing with bench/issues/verify-repros.sh section C (lines 126-142) and verify-more.sh (lines 14-24). Those scripts use worktrees paca-gcc and paca-tblclang, always run `make -j4 > build.log 2>&1; echo \"... exit $?\"`, and run the cross-decode loop over w64k, r.txt and cxx.exe. The issue's single-tree sequence (plain `make` in step 1, `make clean` between builds, `cp ../paca-clang-orig`) appears in no log. In step 1, `make 2>&1 | grep ...` cannot show make's status, so 'Step 1 prints these lines and make exits with status 2' is not supported by the script as written. The status 2 comes from repros.log ('make (gcc) exit 2', run with make -j4). The verified claims themselves all appear in repros.log section C: 21 warnings with gcc, 0 with clang, the -1 streams identical, both patched builds decode the unpatched clang streams, and the README round-trips at -1..-10. So the fix is to describe the script honestly, not to drop the claims. Preferred: re-run the exact block on the VM and quote that output. If the VM is not available, say the block is condensed from what was run (one worktree per build, make -j4), and make step 1 capture make's own status the way verify-repros.sh:128 did, for example `make -j4 > build.log 2>&1; echo \"make exit $?\"; grep -E 'Error|error:' build.log`, or use ${PIPESTATUS[0]}. For the patched clang decode claim, either add a patched CC=clang build plus a decode step, or say in 'What was verified' that this check and the w64k and c++.exe inputs come from the full run, not from the condensed script."
+     },
+     {
+      "problem": "Same Notes sentence contradicts the CI log: the ARM64 job already builds with plain cc (gcc) via make -j\"$(nproc)\" all (line 652) and already contains the same 21 warnings (e.g. paca_fast_lz.c:519 at line 683).",
+      "apply": true,
+      "reason": "This duplicates problem 1, and its evidence is correct: line 652 is `Run make -j\"$(nproc)\" all` in the ARM64 job, line 683 is `codec/paca_fast_lz.c:519:14: warning: variable 'lane_bytes' set but not used`, and the ARM64 job has 21 warnings. Removing the sentence is right. Two parts of the proposed replacement wording would make the issue less accurate, so do not use them as written. First, 'after the fix it will show these 21 warnings' is wrong: the job already shows all 21 warnings now, before the assembly error (warnings at lines 665-795, errors at 804-810). Second, 'the same warnings appear in the Linux x86-64 job log' is incomplete. That job uses gcc 15.2.0 (line 118) and prints the same 21 plus a 22nd, `codec/paca_ultra_bwt.c:178:58: warning: writing 32 bytes into a region of size between 0 and 24 [-Wstringop-overflow=]` (line 285). Either leave out the x86-64 remark or say it shows the same 21 plus one -Wstringop-overflow. Use the replacement wording given in the ruling for problem 1."
+     }
+    ]
+   }
+  },
+  {
+   "id": "ubsan",
+   "title": "UBSan: misaligned accesses to 64-byte-aligned cache structs allocated with calloc",
+   "body": "A UBSan build of paca prints \"runtime error\" reports on every round trip at -3, -6, -8, -9 and -10 on the inputs I tried (67 to 212 reports per run in the table below). All reports in the full list I collected are alignment reports (misaligned member access, load or store). The cache structs contain `PACA_ALIGN(64)` members, so the structs themselves need 64-byte alignment, but they are allocated with plain `calloc`. I saw no crash on aarch64. The concern is undefined behaviour that a compiler may turn into aligned vector accesses.\n\n## Environment\n\nLinux aarch64 only: GCP c4a-standard-4 (Neoverse-V2), Ubuntu 24.04.5 LTS, clang 18.1.3, fresh clone of this repo at d49c133aa4135e4f18faa2f7c0c2eee39333343d (paca v4). macOS, x86-64 and Windows were not tested.\n\n## Steps to reproduce\n\nNeeds git, make, clang and coreutils (seq, cmp).\n\n```sh\ngit clone -q https://github.com/runablehq/paca && git -C paca checkout -q d49c133aa4135e4f18faa2f7c0c2eee39333343d\n(cd paca && make -j4 CC=\"clang -fsanitize=undefined -fno-sanitize=function -g\" > build.log 2>&1; echo \"ubsan build exit $?\")\ncp paca/README.md r.txt; seq 1 300000 > nums.txt\nU=$PWD/paca/codec/paca\nfor f in r.txt nums.txt; do for l in 1 3 6 8 9 10; do\n  \"$U\" -$l c < $f > u.p 2> u.c; \"$U\" d < u.p > u.o 2> u.d; ok=$(cmp -s $f u.o && echo ok || echo FAIL)\n  echo \"  $f -$l round trip $ok; compress: $(grep -c 'runtime error' u.c) reports; decompress: $(grep -c 'runtime error' u.d) reports\"\ndone; done\n```\n\n## Expected\n\nNo UBSan reports on valid input at any level.\n\n## Actual\n\nOutput on the test machine (counts may differ elsewhere):\n\n```\nubsan build exit 0\n  r.txt -1 round trip ok; compress: 0 reports; decompress: 0 reports\n  r.txt -3 round trip ok; compress: 84 reports; decompress: 82 reports\n  r.txt -6 round trip ok; compress: 87 reports; decompress: 82 reports\n  r.txt -8 round trip ok; compress: 80 reports; decompress: 82 reports\n  r.txt -9 round trip ok; compress: 144 reports; decompress: 75 reports\n  r.txt -10 round trip ok; compress: 145 reports; decompress: 67 reports\n  nums.txt -1 round trip ok; compress: 0 reports; decompress: 0 reports\n  nums.txt -3 round trip ok; compress: 132 reports; decompress: 99 reports\n  nums.txt -6 round trip ok; compress: 130 reports; decompress: 90 reports\n  nums.txt -8 round trip ok; compress: 145 reports; decompress: 96 reports\n  nums.txt -9 round trip ok; compress: 212 reports; decompress: 91 reports\n  nums.txt -10 round trip ok; compress: 212 reports; decompress: 91 reports\n```\n\nSample reports (README.md at -3; the first report from the compressor, then from the decompressor; addresses replaced by ADDR). These two lines were captured from a build without `-fno-sanitize=function` (see Notes). The build used in the steps reports the same two locations in its full list:\n\n```\ncodec/paca_fast_lz.c:96:8: runtime error: member access within misaligned address ADDR for type 'pf_reuse_t', which requires 64 byte alignment\ncodec/paca_codec.c:212:8: runtime error: member access within misaligned address ADDR for type 'paca_lz_reuse_t', which requires 64 byte alignment\n```\n\n<details>\n<summary>Summary of all distinct reports (README.md, seq 1 300000 and a 64 KiB slice of an x86-64 binary, levels -1 to -10, compress and decompress)</summary>\n\nThis list comes from a wider run than the steps above, with the same build. The 64 KiB slice and the aggregation script are not part of the steps. The pooled runs include the slice at -3 to -9, whose round trip fails for the reason described in {{bcj}}.\n\nThere were 591 distinct report lines, distinct by (compress or decompress, file:line:column, kind, type), with addresses removed. Without the compress/decompress field there are 497. All are alignment reports. The counts below are numbers of these lines:\n\n- By kind: 494 \"member access within misaligned address\", 64 \"store to misaligned address\", 33 \"load of misaligned address\".\n- By file: paca_codec.c 186, paca_fast_lz.c 146, paca_ultra_lz.c 136, paca_lz.c 69, paca_tans.c 52, paca_img2d.c 2.\n- Most frequent types, with `const` variants counted separately: ul_mod_t 93, paca_lz_reuse_t 93, bool 70, paca_tans_o0_cache_t 57, pf_reuse_t 42, paca_tans_o1_cache_t 38, ul_cdf16_t 34, pf_seq_tans_cache_t 31, paca_img2d_reuse_t 20, paca_tans_gram_cache_t 16, paca_tans_o15_cache_t 4.\n- Typical locations: the reset functions [`pf_reuse_reset`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_fast_lz.c#L94-L102) and [`reuse_reset_valid`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_codec.c#L211-L226), plus the Ultra (-10) model code in paca_ultra_lz.c.\n\n</details>\n\n## Cause\n\nThese types have `PACA_ALIGN(64)` members, so `alignof` is 64: [`paca_tans_o0_cache_t`, `paca_tans_o1_cache_t`, `paca_tans_o15_cache_t`, `paca_tans_gram_cache_t`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_internal.h#L623-L658) (and `paca_lz_reuse_t`, `paca_img2d_reuse_t`, which contain them), and [`pf_seq_tans_cache_t`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_fast.h#L53-L68) (and `pf_reuse_t`). `ul_cdf16_t` is declared with [`PACA_ALIGN(32)`](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_ultra_lz.c#L166) and `ul_mod_t` contains it.\n\nThey are allocated with `calloc` (or `malloc`), which on this platform guarantees only 16-byte alignment. The list is not exhaustive:\n\n- Encoder: [paca_codec.c:425-427](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_codec.c#L425-L427) (`paca_lz_reuse_t`) and [:442-444](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_codec.c#L442-L444) (`pf_reuse_t`).\n- Decoder: [paca_codec.c:1639 and :1643](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_codec.c#L1639-L1643) (`g_dec_reuse`, `g_dec_pf_reuse`).\n- Ultra (`ul_mod_t`): [paca_ultra_lz.c:1479](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_ultra_lz.c#L1479) (encoder) and [:1563](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_ultra_lz.c#L1563) (decoder). The `mod_bak` copies at [:1312](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_ultra_lz.c#L1312) and [:1592](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_ultra_lz.c#L1592) are also `ul_mod_t`, allocated with plain `malloc`. I did not see reports from them.\n- Same cache types, also via `calloc`: [paca_lz.c:116-122](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_lz.c#L116-L122) and [paca_fast_lz.c:211-213](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_fast_lz.c#L211-L213). I did not match these individually to reports.\n\nAccessing an object at an address that does not meet its type's alignment is undefined behaviour in C. A compiler may emit aligned vector loads or stores for these members, for example aligned SSE or AVX moves on x86-64, which can fault. I did not test x86-64, and no fault was observed on aarch64.\n\n## Suggested fix\n\nEither allocate with the required alignment, or drop the alignment attribute from the struct members if it is not needed. This sketch was not compiled or run, and the portability of `aligned_alloc` is left to the maintainers (it needs macOS 10.15 or later, and the Windows CRT has none):\n\n```c\nstatic void *paca_alloc_zeroed(size_t align, size_t size) {\n    size = (size + align - 1) & ~(align - 1);   /* sizeof is a multiple of alignof; this is harmless */\n#if defined(_WIN32)\n    void *p = _aligned_malloc(size, align);     /* release with _aligned_free */\n#else\n    void *p = aligned_alloc(align, size);       /* or posix_memalign */\n#endif\n    if (p) memset(p, 0, size);\n    return p;\n}\n```\n\nUse it with `align` 64 for the cache structs and 32 for `ul_mod_t` (including the `mod_bak` copies), and make sure every `free` of these buffers matches the allocator on Windows.\n\n## Notes\n\n- `-fno-sanitize=function` is needed. Without it (`CC=\"clang -fsanitize=undefined -g\"`) the UBSan build could not decode valid streams: on README.md at -3, -6, -8 and -9 compression exited 0 but decompression exited 1 and the round trip failed. I did not find the exact cause; the JIT-emitted code is my guess. The two sample lines above come from that build (`grep -m1 'runtime error'` on the compressor and decompressor stderr). I did not check whether they are also the first reports in the build used in the steps.\n- Level -1 printed no reports in any run I logged (the two inputs above and two x86-64 binaries). Levels -2, -4, -5 and -7 were run for the full list, but its counts are pooled, so I cannot give a per-level result for them.\n- Round trips of README.md and seq output are byte-exact under this build at the levels listed above (-1, -3, -6, -8, -9, -10), so the reports do not currently change results on aarch64.\n",
+   "changes": [
+    "Opening: replaced 'every round trip at -3 and above, on any input' with the named levels (-3, -6, -8, -9, -10) and 'on the inputs I tried'; replaced 'dozens' with '67 to 212 reports per run in the table'.",
+    "Added an Expected section and a prerequisites line (git, make, clang, coreutils).",
+    "Added the 'ubsan build exit 0' line to the Actual output block.",
+    "Removed the 'depend on the addresses malloc returns' reason; now just 'counts may differ elsewhere'.",
+    "Sample reports: labelled as captured from the build without -fno-sanitize=function, stated that the steps' build reports the same two locations, and dropped the 'first reports there' claim (Notes now says it was not checked).",
+    "Details block: described the 591 lines as distinct by (compress or decompress, file:line:column, kind, type), added that dropping the phase gives 497, and said the counts are numbers of those lines.",
+    "Details block: replaced 'const variants merged by hand' with 'const variants counted separately' and gave the unmerged per-type counts (ul_mod_t 93 ... paca_tans_o15_cache_t 4), recomputed from more.log lines 61-651.",
+    "Details block: said the list comes from a wider run than the steps, that the 64 KiB slice and aggregation script are not in the steps, and that pooled w64k runs fail round trip for the {{bcj}} reason.",
+    "Details block: 'reset loops' changed to 'reset functions'; pf_reuse_reset permalink now L94-L102; pf_seq_tans_cache_t permalink now paca_fast.h L53-L68 (both checked at the pinned commit).",
+    "Cause: added the mod_bak malloc copies (paca_ultra_lz.c:1312 and :1592, verified as malloc of ul_mod_t), said the allocation list is not exhaustive, and said calloc or malloc.",
+    "Cause: hardware hedge now names aligned SSE/AVX moves on x86-64 as the realistic case and says it was not tested.",
+    "Suggested fix: marked the snippet as not compiled or run, left aligned_alloc portability (macOS 10.15, Windows CRT) to maintainers, switched the branch to #if defined(_WIN32) with _aligned_malloc, and mentioned mod_bak in the usage line.",
+    "Notes: restricted the 'only -1 was clean' claim to what the logs show (-1 printed none in all logged runs on four inputs; -2, -4, -5, -7 cannot be given per level because the full list is pooled).",
+    "Notes: byte-exact round-trip statement now says 'at the levels listed above'."
+   ],
+   "unresolved": [
+    "Optional minor fix to add 'grep -m1 \"runtime error\" u.c u.d' to the steps was not applied as a step: the steps build with -fno-sanitize=function while the sample lines come from the other build, so adding it to the steps would not regenerate those lines. The command is described in Notes instead.",
+    "Minor fix about UBSan reporting each source location once per process was not applied: it was recalled without checking the UBSan docs, so the text only says counts may differ elsewhere.",
+    "Minor fix 'tens to a few hundred reports per run' not applied: the issue quotes 67 to 212 for the table's runs, which is exactly supported (the logs reach 282 only on the binary inputs not in the steps)."
+   ],
+   "checks": [
+    {
+     "verdict": "fix",
+     "fixes": [
+      {
+       "severity": "blocking",
+       "problem": "The summary says \"Most frequent types (`const` variants merged by hand): ul_mod_t and paca_lz_reuse_t (93 each), bool, paca_tans_o0_cache_t, pf_reuse_t, paca_tans_o1_cache_t, ...\". The 93 and the ordering are the unmerged counts. Recomputing from more.log lines 61-651 gives paca_lz_reuse_t 93, ul_mod_t 93, bool 70, o0 57, pf_reuse_t 42, o1 38, ul_cdf16_t 34. The const variants are separate rows: const bool 18, const o0 18, const o1 16, const paca_lz_reuse_t 14, const pf_reuse_t 6. After merging, paca_lz_reuse_t is 107, bool 88, o0 75, o1 54 and pf_reuse_t 48. paca_tans_o1_cache_t then outranks pf_reuse_t, so the stated order is wrong. facts.md also lists the unmerged numbers.",
+       "fix": "Drop \"const variants merged by hand\" and say the counts are distinct report lines per type with const variants listed separately. Or give merged numbers and the merged order: paca_lz_reuse_t 107, ul_mod_t 93, bool 88, paca_tans_o0_cache_t 75, paca_tans_o1_cache_t 54, pf_reuse_t 48. Also say these are numbers of distinct report lines, not occurrences."
+      },
+      {
+       "severity": "blocking",
+       "problem": "\"Only level -1 was clean among the levels tried (... all levels -1 to -10 in the full list)\" is not supported for the full list. more.log section D pools every level and both directions into one list, with no per-level or per-run counts. It cannot show that -2 produced reports, or that -4, -5 and -7 did on each round trip. Per-run counts exist only for -1, -3, -6, -8, -9, -10, in repros.log section D. The opening claim \"on every round trip at -3 and above, on any input\" is likewise checked only at those levels. The inputs were README.md, seq 1 300000, w64k and c++.exe. Nothing was tested on tiny, empty or other inputs.",
+       "fix": "Restrict the claims to what was measured: \"-1 printed no reports; -3, -6, -8, -9 and -10 printed reports on every run (README.md, seq output, a 64 KiB binary slice, c++.exe); -2, -4, -5 and -7 were run for the full list but not counted per run.\" Replace \"on any input\" with the inputs actually used."
+      },
+      {
+       "severity": "minor",
+       "problem": "The claim that counts \"depend on the addresses malloc returns\" was never tested, because there are no repeat runs or ASLR variations in the logs. UBSan also reports each source location only once per process (as I recall; I did not check the UBSan docs or source). If so, the counts are the number of distinct locations that fired, which also depends on input, level and code path.",
+       "fix": "Say \"counts may differ elsewhere\" without the reason, or state that UBSan reports once per source location, so the counts depend on code path as well as on allocation addresses."
+      },
+      {
+       "severity": "minor",
+       "problem": "The two \"representative\" lines come from the build without -fno-sanitize=function. They are the first reports found by `grep -m1` in the failing -3 run, where d_exit=1 (repros.log section D, second block). The Actual section presents them as output of the main repro build, and the first-report order was not checked on that build. The Notes only hint at this with \"where they are also the first reports\", which is ambiguous.",
+       "fix": "Label the sample lines as taken from the CC=\"clang -fsanitize=undefined -g\" run, or confirm them on the -fno-sanitize=function build. Reword the Notes sentence."
+      },
+      {
+       "severity": "minor",
+       "problem": "The \"591 distinct report lines\" are distinct by compress or decompress direction as well as by location, kind and type, because more.log's sed keeps the leading c or d. The issue does not say so. The summary also pools w64k runs whose round trip fails at -3..-9 for an unrelated reason (the x86 filter bug), and w64k is not part of the reproduction snippet, so readers cannot regenerate those lines.",
+       "fix": "Say \"distinct (direction, location, kind, type) lines\". Note that w64k and cxx.exe are not part of the snippet, or say that the 591 lines come from a wider run than the snippet."
+      },
+      {
+       "severity": "minor",
+       "problem": "The allocation-site list is incomplete for ul_mod_t. paca_ultra_lz.c:1312 and :1592 also allocate ul_mod_t (the mod_bak backup copy) with plain malloc, so they are 16-byte aligned only. The fix advice (\"use align 32 for ul_mod_t\") therefore misses two sites. These would not show as UBSan reports, because the buffers are only memcpy'd.",
+       "fix": "Add \"(and the mod_bak malloc copies at paca_ultra_lz.c:1312 and :1592)\" to the Ultra bullet, or say the list is not exhaustive."
+      },
+      {
+       "severity": "minor",
+       "problem": "The suggested fix snippet was not compiled or run anywhere. The `#else aligned_alloc` branch will not build on MinGW-w64, or on clang-cl, which defines _MSC_VER and __clang__ and so takes the aligned_alloc branch even though the UCRT has none. macOS needs 10.15 or later. The project builds with MinGW per the evidence, and Windows was not tested. The comment \"sizeof is already a multiple of alignof\" is true but unverified.",
+       "fix": "Say the snippet is untested and portability of aligned_alloc is left to the maintainers. Use `#if defined(_WIN32)` with _aligned_malloc/_aligned_free to cover MinGW and clang-cl, or just point to posix_memalign."
+      },
+      {
+       "severity": "minor",
+       "problem": "Permalink ranges are slightly off. paca_fast.h L58-L68 starts at the PACA_ALIGN member and not at the typedef (the typedef is at L53), and pf_reuse_reset at L94-L101 omits the closing brace at L102. The line numbers cited for the allocations, the structs and ul_cdf16_t at paca_ultra_lz.c:166 were checked at d49c133 and are correct.",
+       "fix": "Use paca_fast.h#L53-L68 and paca_fast_lz.c#L94-L102, or leave them as they are."
+      },
+      {
+       "severity": "minor",
+       "problem": "The sentence \"A compiler may emit aligned vector loads or stores ... which can fault on targets with alignment-checked vector instructions\" is hypothetical. No x86-64 or other target was tested, and aarch64 NEON normally does not fault on such accesses. The opening \"dozens of ... reports\" understates the table, which runs from 67 to 212 reports per run. The \"Round trips ... are byte-exact\" note covers only the six levels in the table.",
+       "fix": "Keep the hedge, but name x86 aligned SSE/AVX moves as the realistic case and say it was not tested. Write \"67 to 212 per run\" instead of \"dozens\". Add \"at the levels listed\" to the byte-exact note."
+      }
+     ]
+    },
+    {
+     "verdict": "fix",
+     "fixes": [
+      {
+       "severity": "blocking",
+       "problem": "The summary details block says the type counts are 'const variants merged by hand' and that the 591 lines are distinct by '(location, kind and type)'. Neither matches more.log. The quoted counts (ul_mod_t and paca_lz_reuse_t 93 each, bool 70, o0 57, pf_reuse_t 42, o1 38, ...) are the UNMERGED counts of distinct lines; merging const gives paca_lz_reuse_t 107, bool 88, o0 75, o1 54, pf_reuse_t 48, so the stated order and numbers would not reproduce. The 591 distinct lines also include the compress/decompress phase (verify-more.sh prefixes each line with c or d); by location, kind and type alone there are 497. A maintainer recomputing from the stated method gets different numbers.",
+       "fix": "Drop 'const variants merged by hand' and say 'counts are numbers of distinct report lines, with const and non-const types counted separately'. Say the 591 lines are distinct by (compress or decompress, location, kind, type), and that merging the two phases gives 497. Alternatively recompute everything with const merged and the phases merged, and state that method. Also say 'most frequent types among the distinct lines' rather than 'most frequent types'."
+      },
+      {
+       "severity": "minor",
+       "problem": "The 'Representative reports' lines (paca_fast_lz.c:96 pf_reuse_t, paca_codec.c:212 paca_lz_reuse_t) were captured with grep -m1 from the build WITHOUT -fno-sanitize=function (repros.log lines 215-220), but the steps build WITH the flag. The Notes sentence 'captured from that build, where they are also the first reports' is easy to misread. Whether they are the first reports in the flagged build is not shown in any log. Both locations do appear in the flagged build's full list, so only the 'first' claim is unsupported.",
+       "fix": "Say in the Actual section that the two sample lines come from the build without -fno-sanitize=function. Say the flagged build reports the same locations (paca_fast_lz.c:96-101 and paca_codec.c:212-225 appear in its full list), and drop the claim that they are the first reports there. Optionally add 'grep -m1 \"runtime error\" u.c u.d' to the steps."
+      },
+      {
+       "severity": "minor",
+       "problem": "The opening says 'on any input'. Only four inputs were run (README.md, seq 1 300000, and two x86 binary inputs), and the loop in the steps uses only two. 'Dozens' also understates the logged range of 67 to 282 per run. The Notes line 'all levels -1 to -10 in the full list' cannot be checked per level because more.log is aggregated, so 'only level -1 was clean' is verified only for the six levels in the table.",
+       "fix": "Write 'on every input I tried' and 'tens to a few hundred reports per run'. Restrict the 'only -1 was clean' claim to the levels in the table."
+      },
+      {
+       "severity": "minor",
+       "problem": "There is no Expected section, and the 'Actual' output omits the 'ubsan build exit 0' line the first command prints. Prerequisites (git, make, clang, seq, cmp) are not stated. The 64 KiB binary slice in the details block cannot be recreated from the steps, and the aggregation script is not given.",
+       "fix": "Add 'Expected: no UBSan reports on valid input at any level' and add the build exit line to the output block. Add one line 'Needs git, make, clang and coreutils'. Say the 64 KiB slice and the full distinct list are not part of the steps (or give the slice commands), and that the 591-line list came from a separate aggregation of the same runs."
+      },
+      {
+       "severity": "minor",
+       "problem": "The suggested helper picks the MSVC branch with '_MSC_VER && !__clang__'. clang-cl defines _MSC_VER and __clang__, and MinGW defines neither _MSC_VER nor provides aligned_alloc in its CRT. Both would end up on aligned_alloc, which the Windows CRT lacks. The 'reset loops' wording for pf_reuse_reset and reuse_reset_valid is also loose: the cited lines are assignments, not loops.",
+       "fix": "Use '#if defined(_WIN32)' for _aligned_malloc/_aligned_free and aligned_alloc or posix_memalign otherwise, or mark the snippet as a sketch. Say 'reset functions' instead of 'reset loops'. The line numbers and permalinks (paca_fast_lz.c 94-101, paca_codec.c 211-226 and 425-444 and 1639-1643, paca_internal.h 623-658, paca_fast.h 58-68, paca_ultra_lz.c 166/1479/1563, paca_lz.c 116-122, paca_fast_lz.c 211-213) were checked against the pinned commit and are correct."
+      }
+     ]
+    }
+   ],
+   "rulings": {
+    "rulings": [
+     {
+      "problem": "Type counts are labelled 'const variants merged by hand', but the numbers and order given are the unmerged ones.",
+      "apply": true,
+      "reason": "Real. I recomputed from more.log lines 61-651 (591 report lines). Unmerged: ul_mod_t 93, paca_lz_reuse_t 93, bool 70, paca_tans_o0_cache_t 57, pf_reuse_t 42, paca_tans_o1_cache_t 38, ul_cdf16_t 34, pf_seq_tans_cache_t 31, paca_img2d_reuse_t 20, paca_tans_gram_cache_t 16, paca_tans_o15_cache_t 4. The const types are separate rows: const bool 18, const o0 18, const o1 16, const paca_lz_reuse_t 14, const pf_seq_tans_cache_t 6, const pf_reuse_t 6. Merged: paca_lz_reuse_t 107, ul_mod_t 93, bool 88, o0 75, o1 54, pf_reuse_t 48, pf_seq_tans_cache_t 37, ul_cdf16_t 34, paca_img2d_reuse_t 22, paca_tans_gram_cache_t 18, paca_tans_o15_cache_t 6. So both the 'ul_mod_t and paca_lz_reuse_t (93 each)' tie and the stated order (o1 after pf_reuse_t, ul_cdf16_t before pf_seq_tans_cache_t) are wrong under 'merged'. The simplest accurate fix is the reviewer's first option: drop 'merged by hand' and say these are numbers of distinct report lines per type, with const variants counted separately. The draft's list then matches the unmerged order exactly. The merged alternative is also correct if all six merged numbers are given (the full merged order is above)."
+     },
+     {
+      "problem": "'On every round trip at -3 and above, on any input' and 'all levels -1 to -10 in the full list' are not supported per level or per input.",
+      "apply": true,
+      "reason": "Real. Per-run counts exist only in repros.log section D: levels -1, -3, -6, -8, -9, -10 on r.txt, nums.txt, w64k and cxx.exe. Every run at -3/-6/-8/-9/-10 had reports (67 to 282 per phase) and -1 had 0. more.log section D ran -1 to -10 on r.txt, nums.txt and w64k (not c++.exe), but it pools every run into one uniq -c list, so it cannot show that -2, -4, -5 or -7 printed any report, let alone on every run. 'Only level -1 was clean' therefore overclaims for -2, -4, -5 and -7. 'On any input' overclaims because only those four inputs were tried. The proposed wording is accurate. Keep the details summary's '-1 to -10' because those levels were run, but it should not imply a per-level result. The opening sentence should name -3, -6, -8, -9, -10 and the inputs instead of '-3 and above' and 'any input'."
+     },
+     {
+      "problem": "The summary says the 591 lines are distinct by '(location, kind and type)', but they are also split by compress/decompress phase, and the const merge claim is wrong.",
+      "apply": true,
+      "reason": "Real. verify-more.sh prefixes each line with c or d before sort|uniq -c, so the 591 lines are distinct by (phase, file:line:column, kind, type). Without the phase field I get 497 distinct lines, which matches the reviewer. The by-kind (494/64/33) and by-file (186/146/136/69/52/2) counts are over the 591 phase-split lines; I recomputed them and they hold. Apply: state the 591 as distinct by (compress or decompress, location, kind, type), optionally adding that dropping the phase gives 497, and say the kind/file/type breakdowns count those lines. The const part duplicates problem 1, same fix. 'Most frequent types among the distinct lines' is a correct and useful precision. Note that location here includes the column (file:line:col). Dropping the column too gives 463, so if the issue says 'location' it should mean file:line:column."
+     }
+    ]
+   }
+  },
+  {
+   "id": "holdout",
+   "title": "Holdout arena: 99.5% of paca -10's saving vs xz -6 comes from two generated files",
+   "body": "## Summary\n\nThe README labels the holdout arena \"Blind Holdout (14.92 MB, 7 unseen domains)\" ([README.md:20](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/README.md#L20)) and reports `paca -10` at 1.941 bpb, -11.1% against `xz -6` ([README.md:29](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/README.md#L29)). In the repository's own `codec/arena_v4_results.json`, 449,925 of the 452,154 bytes that `-10` saves against `xz -6` (99.5%) come from two files, `tabular.csv` and `tensors.bin`. The 452,154 figure is a net total: it already subtracts the two files where `-10` is larger than `xz -6` (`binary.macho` and `source.code`). The two files named above are produced by seeded `random.Random` generators in `corpora/build_corpus.py`. This is a suggestion about how the result is reported, not a bug report.\n\n## Environment\n\nThe numbers below are computed only from the committed JSON at d49c133aa4135e4f18faa2f7c0c2eee39333343d (paca v4). The JSON's own `environment` block records macOS arm64, `xz` 5.8.4 and `brotli` 1.2.1. The script reads the JSON and runs no codec. Nothing was re-measured, and nothing was tested on macOS, x86-64 or Windows (the steps below were run on Linux aarch64 with Python 3, which is enough because only the JSON is read).\n\n## Steps to reproduce\n\nRequires `curl` and `python3`. This is one block and works from an empty directory.\n\n<details>\n<summary>Shell block (includes holdout_share.py, which reads the JSON only and runs no codec)</summary>\n\n```sh\ncat > holdout_share.py <<'EOF'\n#!/usr/bin/env python3\n\"\"\"Per-file view of paca's published holdout arena (codec/arena_v4_results.json at d49c133).\n\nPrints, for each holdout file, the bytes paca -10 (and -9) save or lose against xz -6 and brotli -11, the share of\n-10's total saving that each file contributes, and the totals with and without the two generated files\n(tabular.csv, tensors.bin). Reads only the JSON; runs no codec.\n\nusage: python3 holdout_share.py path/to/arena_v4_results.json\n\"\"\"\nimport json\nimport sys\n\nGENERATED = (\"tabular.csv\", \"tensors.bin\")  # written by random.Random generators in corpora/build_corpus.py\nREAL = (\"binary.macho\", \"prose.txt\", \"source.code\", \"web.html\")  # built from real installed files (one copied verbatim, the others rendered or concatenated)\n# structured.json mixes real Botocore JSON with a generated JSONL telemetry log, so it is in neither tuple.\nCODECS = (\"paca-v4-10\", \"paca-v4-9\", \"xz-6\", \"brotli-11\")\n\n\ndef main(path):\n    with open(path, encoding=\"utf-8\") as f:\n        arena = json.load(f)\n    codecs = arena[\"splits\"][\"holdout\"][\"codecs\"]\n    per = {c: {r[\"file\"]: r for r in codecs[c][\"files\"]} for c in CODECS}\n    files = list(per[\"xz-6\"])\n    raw = {n: per[\"xz-6\"][n][\"raw_bytes\"] for n in files}\n    size = {c: {n: per[c][n][\"compressed_bytes\"] for n in files} for c in CODECS}\n    saved = {n: size[\"xz-6\"][n] - size[\"paca-v4-10\"][n] for n in files}\n    total_saved = sum(saved.values())\n\n    print(f\"{'file':<18}{'raw':>10}{'xz-6':>10}{'brotli-11':>11}{'paca-9':>10}{'paca-10':>10}\"\n          f\"{'-10 saves vs xz-6':>19}{'share':>8}\")\n    for n in files:\n        print(f\"{n:<18}{raw[n]:>10}{size['xz-6'][n]:>10}{size['brotli-11'][n]:>11}{size['paca-v4-9'][n]:>10}\"\n              f\"{size['paca-v4-10'][n]:>10}{saved[n]:>19}{100 * saved[n] / total_saved:>7.1f}%\")\n    gen = sum(saved[n] for n in GENERATED)\n    print(f\"\\n-10 saves {total_saved} bytes vs xz-6 on the holdout; {gen} of them \"\n          f\"({100 * gen / total_saved:.1f}%) come from {' and '.join(GENERATED)}.\")\n\n    rest = [n for n in files if n not in GENERATED]\n    rest_raw = sum(raw[n] for n in rest)\n    print(f\"\\nWithout {' and '.join(GENERATED)} ({len(rest)} files, {rest_raw} bytes), bits per byte:\")\n    for c in CODECS:\n        tot = sum(size[c][n] for n in rest)\n        print(f\"  {c:<11} {tot:>9} bytes  {8 * tot / rest_raw:.4f} bpb\")\n    for c in CODECS:\n        tot_all = sum(size[c][n] for n in files)\n        print(f\"  all 7 files: {c:<11} {tot_all:>9} bytes  {8 * tot_all / sum(raw.values()):.4f} bpb\")\n\n    real_raw = sum(raw[n] for n in REAL)\n    print(f\"\\nOnly the files built from real installed files ({', '.join(REAL)}; {real_raw} bytes):\")\n    for c in CODECS:\n        tot = sum(size[c][n] for n in REAL)\n        print(f\"  {c:<11} {tot:>9} bytes  {8 * tot / real_raw:.4f} bpb\")\n\n\nif __name__ == \"__main__\":\n    main(sys.argv[1])\nEOF\ncurl -sSLO https://raw.githubusercontent.com/runablehq/paca/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/arena_v4_results.json\npython3 holdout_share.py arena_v4_results.json\n```\n\n</details>\n\n## Actual\n\nOutput (sizes in bytes; \"-10 saves vs xz-6\" is negative where `-10` is larger):\n\n```\nfile                     raw      xz-6  brotli-11    paca-9   paca-10  -10 saves vs xz-6   share\nbinary.macho         2338368    692008     716871    707700    707700             -15692   -3.5%\nprose.txt            2097152    502092     496388    509135    498107               3985    0.9%\nsource.code          2097152    340488     335044    353453    350400              -9912   -2.2%\nstructured.json      2097152    206840     197471    200447    188909              17931    4.0%\ntabular.csv          2097152    383336     390678    199436    199436             183900   40.7%\ntensors.bin          2097152   1633772    1648895   1367747   1367747             266025   58.8%\nweb.html             2097152    313204     305834    319370    307287               5917    1.3%\n\n-10 saves 452154 bytes vs xz-6 on the holdout; 449925 of them (99.5%) come from tabular.csv and tensors.bin.\n\nWithout tabular.csv and tensors.bin (5 files, 10726976 bytes), bits per byte:\n  paca-v4-10    2052403 bytes  1.5306 bpb\n  paca-v4-9     2090105 bytes  1.5588 bpb\n  xz-6          2054632 bytes  1.5323 bpb\n  brotli-11     2051608 bytes  1.5301 bpb\n  all 7 files: paca-v4-10    3619586 bytes  1.9406 bpb\n  all 7 files: paca-v4-9     3657288 bytes  1.9608 bpb\n  all 7 files: xz-6          4071740 bytes  2.1831 bpb\n  all 7 files: brotli-11     4091181 bytes  2.1935 bpb\n\nOnly the files built from real installed files (binary.macho, prose.txt, source.code, web.html; 8629824 bytes):\n  paca-v4-10    1863494 bytes  1.7275 bpb\n  paca-v4-9     1889658 bytes  1.7517 bpb\n  xz-6          1847792 bytes  1.7129 bpb\n  brotli-11     1854137 bytes  1.7188 bpb\n```\n\nIn short:\n\n- All 7 files: `-10` is 1.9406 bpb against 2.1831 for `xz -6` (-11.1%), which matches the README.\n- Without the two generated files: `-10` is 1.5306 bpb, `xz -6` is 1.5323 and `brotli -11` is 1.5301. That is near parity (`-10` is within 0.2% of `xz -6` in bytes). This five-file subtotal still includes `structured.json`, which contains a generated JSONL log, and on which `-10` saves 17,931 bytes against `xz -6`.\n- On the four files built from real installed files (binary.macho, prose.txt, source.code, web.html): `-10` is 1.7275 bpb, `xz -6` is 1.7129 and `brotli -11` is 1.7188. Here `-10` is the largest of the three.\n\n## Cause\n\n`tensors.bin` and `tabular.csv` are written from seeded `random.Random` generators in `corpora/build_corpus.py`:\n\n- [`_generate_tensors`, lines 466-532](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/corpora/build_corpus.py#L466-L532), called with holdout seed 9871 from [`build_tensors`, line 537](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/corpora/build_corpus.py#L535-L537)\n- [`_generate_tabular_holdout`, lines 594-637](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/corpora/build_corpus.py#L594-L637), called with seed 8309 from [`build_tabular`, line 642](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/corpora/build_corpus.py#L640-L642)\n\nThe module docstring ([lines 10-13](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/corpora/build_corpus.py#L10-L13)) already describes them as \"realistic deterministic scientific ML tensors (FP32/BF16) and relational tabular database records\", so the generation is documented in the corpus builder. The README table does not say it. `structured.json` is a mix of real Botocore JSON and a generated JSONL log ([lines 266-374](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/corpora/build_corpus.py#L266-L374)), so I left it out of both the \"real\" and the \"generated\" groups. It is included in the five-file subtotal.\n\n## Suggested changes (reporting only)\n\n1. Show per-file results, or a subtotal without the generated files, next to the 1.941 bpb headline.\n2. Label generated domains in the README table, for example \"5 real + 2 generated\".\n3. Optionally, say that the holdout files come from the same generator script as the training files (different seeds, and a different tabular schema and tensor distributions).\n\nThis only concerns how the headline is reported. The measurements in the JSON are not disputed. Seeded generators are a reasonable way to cover tensor and tabular data. The suggestion is that the headline should make clear how much of the gain comes from those two files.\n\n## Notes\n\n- This file-level view uses only the published JSON. Absolute sizes may differ for other `xz` or `brotli` builds, but I did not check that.\n",
+   "changes": [
+    "Fixed docstring permalink to #L10-L13 and quoted the exact phrase 'realistic deterministic scientific ML tensors (FP32/BF16) and relational tabular database records' (no slash).",
+    "Removed the 'Related: {{bcj}}, ...' bullet (no sibling issue numbers are known); the issue does not depend on them.",
+    "Corrected Cause line ranges: _generate_tensors 466-532 (build_tensors 535-537 holds seed 9871), _generate_tabular_holdout 594-637 (build_tabular 640-642 holds seed 8309), structured.json 266-374; link text and URL fragments updated.",
+    "Reworded suggestion 3: same generator script, different seeds, different tabular schema and tensor distributions.",
+    "Replaced 'copied from real system files' with 'built from real installed files' in the prose, the script comment and the script print line (re-ran the edited script on the pinned JSON; output matches apart from that label).",
+    "Summary now says 452,154 is a net total that subtracts binary.macho and source.code, where -10 is larger.",
+    "Changed 'parity' to 'near parity (within 0.2% of xz -6 bytes)' and noted that structured.json still contains a generated part and saves 17,931 bytes.",
+    "Environment now states the JSON's own environment block (macOS arm64, xz 5.8.4, brotli 1.2.1) and that nothing was re-measured.",
+    "Made Steps a single self-contained shell block (heredoc for holdout_share.py, then curl and python3), inside <details>, with 'Requires curl and python3'; removed the trailing script details block.",
+    "Reworded the 'not in question' sentence to 'This only concerns how the headline is reported. The measurements in the JSON are not disputed.'"
+   ],
+   "unresolved": [
+    "Related: placeholders ({{bcj}}, {{crc}}, {{gcc}}, {{ubsan}}, {{testc}}) were removed per the approved fix because no issue numbers exist yet. The task rules say the placeholders are substituted at posting, so if the poster expects them, re-add the bullet there; the issue does not depend on it.",
+    "The Steps block was verified on Linux aarch64 in spirit only: the edited script was run locally on Windows against the pinned JSON (reads JSON only), not on the VM; the VM log has the original script's output, which differs only in the 'Only the files ...' label line.",
+    "The README table row at README.md:29 is quoted as 'paca -10 ... 1.941, -11.1% against xz -6'; the README row does not name 'xz -6' in that line, so the xz -6 identification rests on facts.md and the matching 2.183 figure (2.1831 here)."
+   ],
+   "checks": [
+    {
+     "verdict": "fix",
+     "fixes": [
+      {
+       "severity": "blocking",
+       "problem": "The docstring permalink (build_corpus.py L3-L11) does not contain the quoted words. The text 'realistic deterministic' is in lines 12-13 (\"Mach-O compiled binaries) supplemented by realistic deterministic scientific ML / tensors (FP32/BF16) and relational tabular database records.\"). Lines 3-11 end at 'real ARM64'. The link points at text that does not support the quote.",
+       "fix": "Change the permalink to #L3-L13 (or #L10-L13). Also quote it more exactly: the docstring says 'realistic deterministic scientific ML tensors (FP32/BF16) and relational tabular database records'."
+      },
+      {
+       "severity": "blocking",
+       "problem": "The draft contains unfilled placeholders: 'Related: {{bcj}}, {{crc}}, {{gcc}}, {{ubsan}}, {{testc}}.' If posted as is, the issue would show literal braces.",
+       "fix": "Replace each with the real issue number once the sibling issues exist, or delete the line."
+      },
+      {
+       "severity": "minor",
+       "problem": "Line ranges are slightly off. `_generate_tensors` ends at line 532, and 535-537 is `build_tensors`, which holds the seed 9871 (so 466-537 is defensible but mixes two functions). `_generate_tabular_holdout` ends at 637. Line 640 is `def build_tabular` and the seed 8309 call is at line 642, outside 594-640. The structured.json range 266-369 stops mid-return in `build_structured_json`, which ends at about 375.",
+       "fix": "Use 466-532 plus 535-537 for tensors, and 594-637 plus 640-642 for tabular (so the seed 8309 line is covered). Use 266-375 for structured.json, or cite 266 and 319-375 separately."
+      },
+      {
+       "severity": "minor",
+       "problem": "Suggestion 3 says the holdout files are generated 'by the same script as the training files, with different seeds'. The source shows more than seeds differ. Tabular uses a separate function (`_generate_tabular_holdout`) with a different schema (market ticks vs e-commerce orders). Tensors take a `holdout` flag with different distributions. Seeds are 4201/9871 and 7101/8309.",
+       "fix": "Say 'with different seeds and, for tabular, a different schema', or just 'by the same script as the training files'."
+      },
+      {
+       "severity": "minor",
+       "problem": "'Copied from real system files' (prose, and the script's REAL comment 'copied or extracted') is loose. Only binary.macho is a verbatim copy (shutil.copyfile of a gnutls dylib). prose.txt is man pages rendered through mandoc plus .md/.rst docs. source.code and web.html are concatenations of many files truncated to 2 MiB. facts.md also describes these as being 'from' real files.",
+       "fix": "Write 'built from real system files' or 'taken from real system files (binary copied verbatim, others concatenated or rendered)'. Apply the same wording in the script comment and print line."
+      },
+      {
+       "severity": "minor",
+       "problem": "The 99.5% figure is a net share of the byte difference. binary.macho (-15,692) and source.code (-9,912) offset part of the saving, so the two files' shares sum to 99.5% and the other files net to 0.5%. The title reads as if the other files contribute almost nothing positive, but structured.json (+17,931), web.html (+5,917) and prose.txt (+3,985) do save bytes.",
+       "fix": "Add a clause that the figure is net of files where -10 is larger, for example 'net of the two files where -10 is larger than xz -6'. The title is still arithmetically correct."
+      },
+      {
+       "severity": "minor",
+       "problem": "'At parity' for the 5-file subtotal (-10 1.5306, xz-6 1.5323, brotli-11 1.5301) includes structured.json, which is 25% generated JSONL, and where -10 saves 17,931 bytes against xz -6. The draft discloses the inclusion. The environment section says 'nothing was tested on macOS', but the JSON itself was produced on macOS arm64 (the JSON's environment block, with xz 5.8.4 and brotli 1.2.1).",
+       "fix": "Either say 'near parity (within 0.2% of xz -6 bytes)' or note that structured.json still contains a generated part. In Environment, state that the committed JSON was produced by the paca authors on macOS arm64 with xz 5.8.4 and brotli 1.2.1 (from its environment field), and that the author did not re-run it."
+      }
+     ]
+    },
+    {
+     "verdict": "fix",
+     "fixes": [
+      {
+       "severity": "minor",
+       "problem": "Permalink line ranges in the Cause section are off. At d49c133, _generate_tensors is lines 466-532 (build_tensors starts at 535), _generate_tabular_holdout is lines 594-637 (build_tabular starts at 640), and the structured.json logic is _generate_jsonl_logs 266-316 plus build_structured_json 319-374. The draft's 466-537, 594-640 and 266-369 spill into neighbouring functions or cut one off.",
+       "fix": "Use #L466-L532 for _generate_tensors, #L594-L637 for _generate_tabular_holdout, and for structured.json either two links (#L266-L316 and #L319-L374) or a single #L266-L374. Update both the link text and the URL fragment."
+      },
+      {
+       "severity": "minor",
+       "problem": "Suggested change 3 says the holdout files are generated by the same script as the training files 'with different seeds'. This understates the source. The tabular holdout docstring says 'Distinct relational schema (financial market & telemetry ticks)' (train is an e-commerce ledger), and build_tensors metadata says 'distinct seeds & distributions'. A maintainer could read the draft as overlooking that, which is slightly uncharitable and not fully accurate.",
+       "fix": "Reword to something like: 'Optionally, say that the holdout files come from the same generator script as the training files (different seeds, and a different tabular schema and tensor distributions).' Alternatively drop item 3."
+      },
+      {
+       "severity": "minor",
+       "problem": "The Steps block is not a single copy-paste block from an empty directory. It needs a manual 'save the script from the details block at the end' step. Prerequisites (curl, python3) are also not stated.",
+       "fix": "Make the block self-contained: 'Requires curl and python3.' then `cat > holdout_share.py <<'EOF' ... EOF`, then the curl and python3 commands. Put the whole block inside <details> if length is a concern. Verified: the raw URL fetches a file byte-identical to the pinned blob, and the script prints exactly the output quoted in the draft."
+      },
+      {
+       "severity": "minor",
+       "problem": "Wording 'copied from real system files' (summary text, script comments, third bullet group) is imprecise. prose.txt is rendered man pages and docs, source.code is concatenated stdlib files and SDK headers, web.html is installed HTML manuals. Only binary.macho is a plain copy (build_corpus.py shutil.copyfile).",
+       "fix": "Say 'taken from real installed files' or 'real files (man pages, stdlib and headers, HTML manuals, a shared library)' in the prose and in the script's output line and comments."
+      },
+      {
+       "severity": "minor",
+       "problem": "The docstring quote is loose. The draft says it describes them as 'realistic deterministic' tensors and records. The actual text is 'realistic deterministic scientific ML tensors (FP32/BF16) and relational tabular database records' (lines 9-10, inside lines 3-11).",
+       "fix": "Quote the exact phrase, or paraphrase without quotation marks."
+      },
+      {
+       "severity": "minor",
+       "problem": "'The codec results themselves are not in question' sits oddly next to the finding that -10 is largest of the three codecs on the four real files. A reader could take it as softening or contradicting the evidence.",
+       "fix": "Reword to something like: 'This only concerns how the headline is reported. The measurements in the JSON are not disputed.'"
+      }
+     ]
+    }
+   ],
+   "rulings": {
+    "rulings": [
+     {
+      "problem": "Docstring permalink build_corpus.py#L3-L11 does not contain the quoted words 'realistic deterministic'.",
+      "apply": true,
+      "reason": "Confirmed at the pinned commit d49c133 (fetched via gh api; matches the local copy). Line 11 ends at 'real ARM64'. Line 12 reads 'Mach-O compiled binaries) supplemented by realistic deterministic scientific ML' and line 13 reads 'tensors (FP32/BF16) and relational tabular database records.' The docstring closes at line 14. The link should be #L10-L13: that range starts at 'Prioritizes real system files' and includes the quoted phrase, and #L3-L13 also works. The more exact quote is accurate when the line break is joined: 'realistic deterministic scientific ML tensors (FP32/BF16) and relational tabular database records'. The reviewer's problem text shows 'scientific ML / tensors'. That slash is only how they marked the line break and is not in the source, so it must not appear in the issue. Suggested wording: The module docstring ([lines 10-13](.../build_corpus.py#L10-L13)) already describes them as \"realistic deterministic scientific ML tensors (FP32/BF16) and relational tabular database records\"."
+     },
+     {
+      "problem": "Unfilled placeholders 'Related: {{bcj}}, {{crc}}, {{gcc}}, {{ubsan}}, {{testc}}.' would render as literal braces.",
+      "apply": true,
+      "reason": "Confirmed in the draft text. Nothing in facts.md or bench/issues defines or substitutes these tokens, so posted as is they would appear as literal '{{bcj}}' and so on. Fill them with the real issue numbers once the sibling issues are filed. Any that are not filed yet should be left out, and if none are filed, delete the whole 'Related:' bullet. The issue does not depend on them."
+     }
+    ]
+   }
+  },
+  {
+   "id": "testc",
+   "title": "make test-c exits 0 and prints PASS even when the round trip fails",
+   "body": "`make test-c` runs its commands as a single shell line joined with `;`, so a failing `cmp -s` does not stop the target. The last command is `echo \"    PASS (C CLI round-trip)\"`, so the target prints PASS and exits 0 whenever `cmp` fails (reproduced below), including when `codec/paca` produces wrong output. The banner says \"Round-trip & corruption smoke test\", but no corruption case is run. Reported in case it is useful.\n\n## Environment\n\n- Linux aarch64: GCP c4a-standard-4 (Neoverse-V2), Ubuntu 24.04.5 LTS\n- paca v4, commit d49c133aa4135e4f18faa2f7c0c2eee39333343d\n- The repro needs no build, so the compiler does not matter\n- Not tested: macOS, x86-64, Windows\n\n## Steps to reproduce\n\nThe block replaces `codec/paca` with a short `sh` stand-in. It ignores its input and writes \"garbage\" to its last argument. It stands for a codec that is badly broken. It needs no build, only `git`, `make` and a POSIX shell with coreutils.\n\nThe run on the VM used a `git worktree` of a clone at that commit, with the same stand-in file. The block below uses a plain clone and checkout of the same commit instead.\n\n```sh\ngit clone -q https://github.com/runablehq/paca && cd paca\ngit checkout -q d49c133aa4135e4f18faa2f7c0c2eee39333343d\nprintf '#!/bin/sh\\n# stand-in for a broken codec: writes the same garbage for c and d\\nfor last; do :; done\\necho garbage > \"$last\"\\n' > codec/paca\nchmod +x codec/paca\nmake test-c; echo \"make test-c exit $?\"\n```\n\n## Expected\n\n`make test-c` fails (non-zero exit) when the decoded file differs from the input.\n\n## Actual\n\n```\n==> [C CLI] Round-trip & corruption smoke test\n    PASS (C CLI round-trip)\nmake test-c exit 0\n```\n\n## Cause\n\nThe recipe is [Makefile lines 87-95](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/Makefile#L87-L95). Each command is separated by `;` inside one shell invocation:\n\n- [Line 93](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/Makefile#L93) runs `cmp -s \"$$tmp/in.bin\" \"$$tmp/dec.bin\"`. Its exit status is discarded.\n- [Line 94](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/Makefile#L94) runs `rm -rf \"$$tmp\"`.\n- [Line 95](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/Makefile#L95) runs the `echo`, which succeeds, so the whole recipe succeeds.\n\nReading the recipe, the same should apply to the two `./codec/paca` calls on lines 91 and 92: if either fails, the recipe still continues to the PASS line. I only ran the case where both calls exit 0 and `cmp` fails.\n\nNothing in the recipe corrupts a stream, so the \"corruption\" part of the banner is not covered. `test-c` is also the first target of `make test` ([line 85](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/Makefile#L85)), so from the Makefile `make test` should inherit the same behaviour for the C CLI. I did not run `make test`.\n\n## Suggested fix\n\n1. Stop on the first failing command (`set -e`) and clean up with a `trap`. Report a `cmp` mismatch explicitly.\n2. Add a real corruption case: change one byte of `out.paca` and expect `paca d` to exit non-zero. `paca_cli.c` prints an error and returns 1 when the stream is invalid ([lines 185-189](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_cli.c#L185-L189)) or decompression fails ([lines 198-202](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_cli.c#L198-L202)). I did not run `paca d` on a corrupted `-3` stream, so I have not verified that a one-byte change reaches either path.\n\nAn untested outline of the first part (the existing `printf` payload line stays as it is, shown here as `...`):\n\n```make\ntest-c:\n\t@echo \"==> [C CLI] Round-trip & corruption smoke test\"\n\t@set -e; tmp=$$(mktemp -d); trap 'rm -rf \"$$tmp\"' EXIT; \\\n\tprintf \"...\" > \"$$tmp/in.bin\"; \\\n\t./codec/paca -3 c \"$$tmp/in.bin\" \"$$tmp/out.paca\"; \\\n\t./codec/paca d \"$$tmp/out.paca\" \"$$tmp/dec.bin\"; \\\n\tcmp -s \"$$tmp/in.bin\" \"$$tmp/dec.bin\" || { echo \"    FAIL (C CLI round-trip)\"; exit 1; }; \\\n\techo \"    PASS (C CLI round-trip)\"\n```\n\nThe corruption step could follow the same pattern. A short shell or Python helper script may be easier to read than a long Make recipe.\n\n## Notes\n\n- I only checked `test-c`. I did not check whether other `Makefile` targets or scripts use the same `;` pattern.\n- I did not verify that flipping the last byte makes `paca d` exit non-zero at `-3`. Item 2 assumes it does, as the error messages in [`paca_cli.c` line 187](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_cli.c#L187) and [line 200](https://github.com/runablehq/paca/blob/d49c133aa4135e4f18faa2f7c0c2eee39333343d/codec/paca_cli.c#L200) suggest. Please adjust the corruption step if a different byte or level is a better choice.\n- A related report: the original-data CRC32C in the header is never checked by `paca d`: {{crc}}.",
+   "changes": [
+    "Blocking: reworded the last Notes bullet to 'the original-data CRC32C in the header is never checked by paca d' (placeholder {{crc}} kept for posting).",
+    "Narrowed 'always prints PASS' to 'prints PASS and exits 0 whenever cmp fails (reproduced below)'.",
+    "Marked the lines 91-92 and make test statements as following from the recipe, not run.",
+    "Environment: dropped '(fresh clone)'; Steps now states the VM run used a git worktree of a clone at that commit, and that the block uses a plain clone and checkout.",
+    "Changed 'needs only git and make' to 'no build, only git, make and a POSIX shell with coreutils'.",
+    "Cause/Suggested fix: linked paca_cli.c lines 185-189 and 198-202 (verified against the commit) and moved the 'not verified at -3' caveat beside item 2.",
+    "Shortened the sketch to the set -e/trap round-trip part only, dropped the dd/printf corruption quoting, kept it labelled untested.",
+    "Title shortened to 66 characters, single claim.",
+    "'two-line sh stand-in' changed to 'short sh stand-in'.",
+    "Notes: removed 'payload CRC32C' and reworded to say the sketch assumes a flipped byte makes paca d exit non-zero, with links to paca_cli.c #L187 and #L200.",
+    "Split the first paragraph into short sentences, kept 'Reported in case it is useful.', dropped the unverified 'cheap to fix'."
+   ],
+   "unresolved": [
+    "Did not run the exact clone, checkout and stand-in sequence on the VM, or the sketch recipe, or a stand-in that exits 1, or paca d on a corrupted -3 stream: no VM access here and paca code must not run locally. The text states these as not run or not verified instead.",
+    "paca_cli.c line citations differ from the reviewer's 187-188/198-201: the orig_len and dec_len conditions are at lines 185 and 198, messages at 187 and 200, returns at 188 and 201, so I cited 185-189 and 198-202."
+   ],
+   "checks": [
+    {
+     "verdict": "fix",
+     "fixes": [
+      {
+       "severity": "blocking",
+       "problem": "The last Notes bullet still contains the unresolved placeholder `{{crc}}`. The issue cannot be posted with it, and the cross-reference is unchecked. It calls the CRC issue one 'about decoding with exit status 0 despite wrong output'. That fits issue 2 only partly (original-data CRC32C never checked), and issue 1 is the one that produces wrong output.",
+       "fix": "Replace `{{crc}}` with the real issue number once it exists, or drop the bullet. If it stays, word it as 'a related report: the original-data CRC32C in the header is never checked by `paca d`'."
+      },
+      {
+       "severity": "minor",
+       "problem": "'the target always prints PASS and exits 0' is broader than what was run. Only one failure path was tested: both stand-in calls exit 0 and `cmp` fails. The claims that a failing `./codec/paca` on lines 91-92 also ends in PASS, and that `make test` inherits the behaviour, follow from shell and make semantics but were not run in repros.log section F. The log shows only the output quoted in the issue.",
+       "fix": "Say 'prints PASS and exits 0 whenever `cmp` fails (reproduced below)'. Mark the lines 91-92 and `make test` statements as following from the recipe, not as run, or add a stand-in that exits 1 and run it."
+      },
+      {
+       "severity": "minor",
+       "problem": "The 'Steps to reproduce' commands are not the ones that were run. verify-repros.sh section F ran in a `git worktree add --detach` of a clone already built with `make CC=clang`, with the stand-in written over a worktree that had no `codec/paca`. The issue shows `git clone` plus `git checkout`. The Environment bullet's '(fresh clone)' is therefore slightly loose. 'It needs only `git` and `make`' also leaves out `sh`, `mktemp`, `cmp` and `rm`, which the recipe uses.",
+       "fix": "Either run the exact clone, checkout and stand-in sequence from the issue once on the VM, or word it as 'run from a fresh worktree of a clone at that commit'. Change 'needs only git and make' to 'needs no build, only git, make and the usual POSIX tools'."
+      },
+      {
+       "severity": "minor",
+       "problem": "The Cause section says `paca_cli.c` 'returns 1 for such input' (corrupted streams). Lines 187-188 (`orig_len == PACA_ERROR`) and 198-201 (`dec_len == PACA_ERROR || dec_len != orig_len`) do print those messages and return 1. Nobody ran `paca d` on a corrupted -3 stream, so it is unverified that a last-byte flip reaches either path. The Notes bullet admits this, but the Suggested fix item 2 states it as likely.",
+       "fix": "Cite `paca_cli.c` lines 187-188 and 198-201 in the permalink. Move the 'not verified at -3' caveat up beside item 2, or test the flip on the VM and report the result."
+      },
+      {
+       "severity": "minor",
+       "problem": "The sketch recipe is marked 'untested', which is honest, but its quoting is non-trivial. It uses `$$(( ))`, `$$(printf '%03o' ...)`, `printf \"\\\\$$(...)\"` and a trap with `$$tmp`. It also hardcodes `-3` and flips the last byte. A reader could take it as working.",
+       "fix": "Run the sketch once under the stand-in and under the real binary, or keep it short and say only that it is an untested outline."
+      }
+     ]
+    },
+    {
+     "verdict": "fix",
+     "fixes": [
+      {
+       "severity": "minor",
+       "problem": "The title is 91 characters, over the 90 limit. It also joins two claims with a semicolon.",
+       "fix": "Shorten it, for example: 'make test-c always prints PASS and exits 0; round-trip failures are ignored, no corruption case' or 'make test-c exits 0 and prints PASS even when the round trip fails'."
+      },
+      {
+       "severity": "minor",
+       "problem": "The text calls the stand-in a 'two-line sh stand-in'. The file the block writes has four lines: shebang, comment, for loop, echo. The VM script wrote the same file, so only the description is inaccurate.",
+       "fix": "Say 'a short sh stand-in' and drop 'two-line'."
+      },
+      {
+       "severity": "minor",
+       "problem": "Notes says 'the payload CRC32C catches it, as paca_cli.c suggests'. paca_cli.c lines 187 and 200 only print 'invalid or corrupted PACA stream' and 'decompression failed (corrupted payload or CRC mismatch)'. They do not mention CRC32C or a payload CRC. The sibling {{crc}} issue is about a CRC not being verified, so the assumption may conflict with it.",
+       "fix": "Reword to: 'The sketch assumes a flipped byte makes paca d exit non-zero, as the error messages in paca_cli.c suggest (lines 187 and 200). I did not verify this.' Remove 'payload CRC32C'. Optionally link the paca_cli.c lines with commit permalinks (#L187 and #L200), since the Suggested fix cites them without links."
+      },
+      {
+       "severity": "minor",
+       "problem": "The 'Needs only git and make' claim leaves out the standard tools the recipe uses (mktemp, cmp, printf, rm). These are present on any Linux shell, so this is low risk.",
+       "fix": "Optional: say 'needs only git, make and a POSIX shell with coreutils'."
+      },
+      {
+       "severity": "minor",
+       "problem": "The first paragraph runs the reproduction summary into personal-sounding phrasing ('I am reporting this in case it is useful. The check is cheap to fix.'). The tone is courteous and acceptable. The paragraph is also dense.",
+       "fix": "Optional polish: split it into short sentences and keep 'Reported in case it is useful.'"
+      }
+     ]
+    }
+   ],
+   "rulings": {
+    "rulings": [
+     {
+      "problem": "The last Notes bullet still contains the unresolved placeholder `{{crc}}`, and its description of the CRC issue ('decoding with exit status 0 despite wrong output') is loose: that issue is about the original-data CRC32C never being checked, while issue 1 is the one that produces the wrong output.",
+      "apply": true,
+      "reason": "The placeholder is real. It is the literal last line of the draft, and the issue cannot be posted with it. facts.md (Issue 2) describes that report as 'original-data CRC32C never checked': paca_codec.c:1860 has `(void)hdr.orig_crc32;`, and paca_cli.c:189-203 only compares dec_len with orig_len. On the VM, flipping the stored field still gave exit 0 and correct data. The wrong bytes themselves come from issue 1, the inverted x86 BCJ test. So the reviewer's wording is more accurate: 'a related report: the original-data CRC32C in the header is never checked by `paca d`'. Apply it: put in the real issue number once it exists, or drop the bullet if that issue is not filed. Do not post the placeholder or the current wording."
+     }
+    ]
+   }
+  }
+ ],
+ "consistency": {
+  "problems": [
+   {
+    "issue": "bcj",
+    "problem": "The Environment section describes the machine as a bare 'Linux aarch64 VM (Neoverse-V2)'. The crc, gcc and testc issues say 'GCP c4a-standard-4 (Neoverse-V2)'. The same VM is described differently, and a reader comparing the issues could take them for different machines.",
+    "fix": "Change the first Environment sentence to: 'Linux aarch64: GCP c4a-standard-4 (Neoverse-V2), Ubuntu 24.04.5 LTS, kernel 7.0.0-1018-gcp, gcc 13.3.0, clang 18.1.3, zstd from Ubuntu.'"
+   },
+   {
+    "issue": "bcj",
+    "problem": "The 'Not tested' paragraph is garbled and makes a claim facts.md does not support. 'that is' equates PACA_USE_NEON=0 builds with 'non-aarch64 targets such as x86-64 and any build with PORTABLE=1'. It also states that the NEON fast-skip in x86_bcj_lzma_exact 'is compiled out' on those builds, which nothing in facts.md or the repros covers.",
+    "fix": "Replace the sentence with: 'Not tested: macOS, x86-64, Windows, and builds without NEON (non-aarch64 targets, PORTABLE=1). Whether the bug behaves the same on those builds was not checked.' Drop the 'compiled out' sentence unless it was read from the source and can be cited with a permalink."
+   },
+   {
+    "issue": "crc",
+    "problem": "The Suggested fix says 'In the current source every frame writer stores the CRC32C of the input (paca_codec.c L481, L813, L1409)'. The Cause section says -1 writes a PTB5 frame that has no original-data CRC. 'Every frame writer' contradicts that. The three cited lines are all in paca_codec.c.",
+    "fix": "Change to: 'In paca_codec.c every v3 and Ultra frame writer stores the CRC32C of the input (L481, L813, L1409); the -1 PTB5 writer does not (see Cause).'"
+   },
+   {
+    "issue": "ubsan",
+    "problem": "The Notes say level -1 printed no reports on 'the two inputs above and two x86-64 binaries'. Elsewhere the issue says the x86-64 input is a '64 KiB slice of an x86-64 binary'. facts.md says the inputs were w64k and c++.exe, and w64k is a slice of c++.exe, so 'two x86-64 binaries' is inaccurate and does not match the details block. The whole c++.exe is not mentioned anywhere else in this issue.",
+    "fix": "Change to: 'Level -1 printed no reports in any run I logged (README.md, seq 1 300000, a 64 KiB slice of an x86-64 binary, and the whole 3.3 MB c++.exe).'"
+   },
+   {
+    "issue": "gcc",
+    "problem": "In the Notes, the claims that the existing CI job uses gcc 13.3.0 'the same version used here' and that its log 'shows the same 21 warnings before the assembly error' are not in facts.md. facts.md records only the assembler errors and the Makefile:74 failure for that run. If nobody read the CI log for the compiler version and warning count, these are unverified numbers.",
+    "fix": "Check the CI log for the compiler version and warning count. If they are confirmed, keep the text. If not, reduce the bullet to: 'The existing CI job \"Linux ARM64 (Make + CMake)\" builds with the default cc and fails with the same six errors (linked run). CODEC_CFLAGS has no -Werror (Makefile:64), so warnings do not fail the build.'"
+   }
+  ]
+ }
+}

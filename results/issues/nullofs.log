@@ -1,0 +1,7 @@
+ubsan build exit 0
+c3f768dbc130e06f1b368fbaad848ca2f641b5f77a4e050a81f94cb41224192d  first1m
+-3: round trip FAIL; non-alignment reports:
+-6: round trip FAIL; non-alignment reports:
+-8: round trip FAIL; non-alignment reports:
+-9: round trip FAIL; non-alignment reports:
+-10: round trip ok; non-alignment reports:

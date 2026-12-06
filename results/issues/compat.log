@@ -1,0 +1,19 @@
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+unpatched build exit 0
+fixed build exit 0
+w64k -3: streams identical: no | unpatched round trip: 3 bytes wrong | fixed decoder on unpatched stream: exit 0, 27 bytes wrong | unpatched decoder on fixed stream: exit 0, 24 bytes wrong
+w64k -6: streams identical: no | unpatched round trip: 3 bytes wrong | fixed decoder on unpatched stream: exit 0, 27 bytes wrong | unpatched decoder on fixed stream: exit 0, 24 bytes wrong
+w64k -8: streams identical: no | unpatched round trip: 3 bytes wrong | fixed decoder on unpatched stream: exit 0, 27 bytes wrong | unpatched decoder on fixed stream: exit 0, 24 bytes wrong
+w64k -9: streams identical: no | unpatched round trip: 3 bytes wrong | fixed decoder on unpatched stream: exit 0, 27 bytes wrong | unpatched decoder on fixed stream: exit 0, 24 bytes wrong
+cxx.exe -3: streams identical: no | unpatched round trip: 11 bytes wrong | fixed decoder on unpatched stream: exit 0, 1111 bytes wrong | unpatched decoder on fixed stream: exit 0, 1271 bytes wrong
+cxx.exe -6: streams identical: no | unpatched round trip: 11 bytes wrong | fixed decoder on unpatched stream: exit 0, 1115 bytes wrong | unpatched decoder on fixed stream: exit 0, 1274 bytes wrong
+cxx.exe -8: streams identical: no | unpatched round trip: 11 bytes wrong | fixed decoder on unpatched stream: exit 0, 1115 bytes wrong | unpatched decoder on fixed stream: exit 0, 1274 bytes wrong
+cxx.exe -9: streams identical: no | unpatched round trip: 11 bytes wrong | fixed decoder on unpatched stream: exit 0, 1111 bytes wrong | unpatched decoder on fixed stream: exit 0, 1271 bytes wrong
+readme.txt -3: streams identical: yes | unpatched round trip: 0 bytes wrong | fixed decoder on unpatched stream: exit 0, 0 bytes wrong | unpatched decoder on fixed stream: exit 0, 0 bytes wrong
+readme.txt -6: streams identical: yes | unpatched round trip: 0 bytes wrong | fixed decoder on unpatched stream: exit 0, 0 bytes wrong | unpatched decoder on fixed stream: exit 0, 0 bytes wrong
+readme.txt -8: streams identical: yes | unpatched round trip: 0 bytes wrong | fixed decoder on unpatched stream: exit 0, 0 bytes wrong | unpatched decoder on fixed stream: exit 0, 0 bytes wrong
+readme.txt -9: streams identical: yes | unpatched round trip: 0 bytes wrong | fixed decoder on unpatched stream: exit 0, 0 bytes wrong | unpatched decoder on fixed stream: exit 0, 0 bytes wrong
+nums.txt -3: streams identical: yes | unpatched round trip: 0 bytes wrong | fixed decoder on unpatched stream: exit 0, 0 bytes wrong | unpatched decoder on fixed stream: exit 0, 0 bytes wrong
+nums.txt -6: streams identical: yes | unpatched round trip: 0 bytes wrong | fixed decoder on unpatched stream: exit 0, 0 bytes wrong | unpatched decoder on fixed stream: exit 0, 0 bytes wrong
+nums.txt -8: streams identical: yes | unpatched round trip: 0 bytes wrong | fixed decoder on unpatched stream: exit 0, 0 bytes wrong | unpatched decoder on fixed stream: exit 0, 0 bytes wrong
+nums.txt -9: streams identical: yes | unpatched round trip: 0 bytes wrong | fixed decoder on unpatched stream: exit 0, 0 bytes wrong | unpatched decoder on fixed stream: exit 0, 0 bytes wrong

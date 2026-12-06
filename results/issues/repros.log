@@ -1,0 +1,229 @@
+== environment
+Linux 7.0.0-1018-gcp aarch64
+Ubuntu 24.04.5 LTS
+gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+Ubuntu clang version 18.1.3 (1ubuntu1)
+Model name:                              Neoverse-V2
+zstd: /usr/bin/zstd
+== clone and clang build (make CC=clang)
+d49c133 2026-12-05 19:35:20 +0530 PACA v4: 100% 4-Arena Pareto Sweep (PACA-Turbo
+make CC=clang exit 0 warnings 0
+625968 /home/hzext/iss.0Eh6/paca/codec/paca
+== fixed build: only line 724 flipped to LZMA's test
+ codec/paca_transforms.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+-                if (!kMaskToAllowed[mask] || (b != 0x00u && b != 0xFFu)) {
++                if (!kMaskToAllowed[mask] || (b == 0x00u || b == 0xFFu)) {
+fixed build exit 0
+== A: input
+a804b652af7176620c99906e9e58d90f8447838a4489b6cedc451ad8492de201  mingw-w64-x86_64-gcc-16.2.0-7-any.pkg.tar.zst
+48119238 bytes
+0f36486da5c5e1222441926cf0b8068575e59d09c2c8f9605e389748f3f2f413  mingw64/bin/c++.exe
+bd5e510014af05fba79ee069c3599a769f912c58c29929d5090b1666903a09ed  w64k
+== A: the exact snippet from the issue
+level 6: exit 0, 3 bytes differ
+level 8: exit 0, 3 bytes differ
+level 9: exit 0, 3 bytes differ
+== A: unpatched, every level, 64 KiB window and the whole c++.exe
+  -1 w64k: c_exit=0 d_exit=0 in=65536 packed=44186 out=65536 differing_bytes=0 first_diff=none c_sec=0.0    
+  -1 cxx.exe: c_exit=0 d_exit=0 in=3303828 packed=2105264 out=3303828 differing_bytes=0 first_diff=none c_sec=0.0    
+  -2 w64k: c_exit=0 d_exit=0 in=65536 packed=38542 out=65536 differing_bytes=0 first_diff=none c_sec=0.0    
+  -2 cxx.exe: c_exit=0 d_exit=0 in=3303828 packed=1977013 out=3303828 differing_bytes=0 first_diff=none c_sec=0.0    
+  -3 w64k: c_exit=0 d_exit=0 in=65536 packed=32927 out=65536 differing_bytes=3 first_diff=32768 c_sec=0.0    
+  -3 cxx.exe: c_exit=0 d_exit=0 in=3303828 packed=1650651 out=3303828 differing_bytes=11 first_diff=279748 c_sec=0.1    
+  -4 w64k: c_exit=0 d_exit=0 in=65536 packed=32927 out=65536 differing_bytes=3 first_diff=32768 c_sec=0.0    
+  -4 cxx.exe: c_exit=0 d_exit=0 in=3303828 packed=1650651 out=3303828 differing_bytes=11 first_diff=279748 c_sec=0.1    
+  -5 w64k: c_exit=0 d_exit=0 in=65536 packed=32927 out=65536 differing_bytes=3 first_diff=32768 c_sec=0.0    
+  -5 cxx.exe: c_exit=0 d_exit=0 in=3303828 packed=1650651 out=3303828 differing_bytes=11 first_diff=279748 c_sec=0.1    
+  -6 w64k: c_exit=0 d_exit=0 in=65536 packed=31756 out=65536 differing_bytes=3 first_diff=32768 c_sec=0.0    
+  -6 cxx.exe: c_exit=0 d_exit=0 in=3303828 packed=1634279 out=3303828 differing_bytes=11 first_diff=279748 c_sec=0.2    
+  -7 w64k: c_exit=0 d_exit=0 in=65536 packed=31247 out=65536 differing_bytes=3 first_diff=32768 c_sec=0.0    
+  -7 cxx.exe: c_exit=0 d_exit=0 in=3303828 packed=1470861 out=3303828 differing_bytes=11 first_diff=279748 c_sec=1.0    
+  -8 w64k: c_exit=0 d_exit=0 in=65536 packed=30919 out=65536 differing_bytes=3 first_diff=32768 c_sec=0.1    
+  -8 cxx.exe: c_exit=0 d_exit=0 in=3303828 packed=1523066 out=3303828 differing_bytes=11 first_diff=279748 c_sec=1.1    
+  -9 w64k: c_exit=0 d_exit=0 in=65536 packed=31070 out=65536 differing_bytes=3 first_diff=32768 c_sec=0.0    
+  -9 cxx.exe: c_exit=0 d_exit=0 in=3303828 packed=1438120 out=3303828 differing_bytes=11 first_diff=279748 c_sec=1.5    
+  -10 w64k: c_exit=0 d_exit=0 in=65536 packed=30371 out=65536 differing_bytes=0 first_diff=none c_sec=0.0    
+  -10 cxx.exe: c_exit=0 d_exit=0 in=3303828 packed=1336810 out=3303828 differing_bytes=0 first_diff=none c_sec=1.7    
+== A: differing offsets in the 64 KiB window at -9 (cmp -l: 1-based offset, original octal, decoded octal)
+32768  51  54
+32769 272  72
+32770   0   1
+== A: fixed build, every level
+  -1 w64k: c_exit=0 d_exit=0 in=65536 packed=44186 out=65536 differing_bytes=0 first_diff=none c_sec=0.0    
+  -1 cxx.exe: c_exit=0 d_exit=0 in=3303828 packed=2105264 out=3303828 differing_bytes=0 first_diff=none c_sec=0.0    
+  -2 w64k: c_exit=0 d_exit=0 in=65536 packed=38542 out=65536 differing_bytes=0 first_diff=none c_sec=0.0    
+  -2 cxx.exe: c_exit=0 d_exit=0 in=3303828 packed=1977013 out=3303828 differing_bytes=0 first_diff=none c_sec=0.0    
+  -3 w64k: c_exit=0 d_exit=0 in=65536 packed=32913 out=65536 differing_bytes=0 first_diff=none c_sec=0.0    
+  -3 cxx.exe: c_exit=0 d_exit=0 in=3303828 packed=1649796 out=3303828 differing_bytes=0 first_diff=none c_sec=0.1    
+  -4 w64k: c_exit=0 d_exit=0 in=65536 packed=32913 out=65536 differing_bytes=0 first_diff=none c_sec=0.0    
+  -4 cxx.exe: c_exit=0 d_exit=0 in=3303828 packed=1649796 out=3303828 differing_bytes=0 first_diff=none c_sec=0.1    
+  -5 w64k: c_exit=0 d_exit=0 in=65536 packed=32913 out=65536 differing_bytes=0 first_diff=none c_sec=0.0    
+  -5 cxx.exe: c_exit=0 d_exit=0 in=3303828 packed=1649796 out=3303828 differing_bytes=0 first_diff=none c_sec=0.1    
+  -6 w64k: c_exit=0 d_exit=0 in=65536 packed=31745 out=65536 differing_bytes=0 first_diff=none c_sec=0.0    
+  -6 cxx.exe: c_exit=0 d_exit=0 in=3303828 packed=1633409 out=3303828 differing_bytes=0 first_diff=none c_sec=0.2    
+  -7 w64k: c_exit=0 d_exit=0 in=65536 packed=31221 out=65536 differing_bytes=0 first_diff=none c_sec=0.0    
+  -7 cxx.exe: c_exit=0 d_exit=0 in=3303828 packed=1470052 out=3303828 differing_bytes=0 first_diff=none c_sec=1.0    
+  -8 w64k: c_exit=0 d_exit=0 in=65536 packed=30904 out=65536 differing_bytes=0 first_diff=none c_sec=0.1    
+  -8 cxx.exe: c_exit=0 d_exit=0 in=3303828 packed=1522222 out=3303828 differing_bytes=0 first_diff=none c_sec=1.1    
+  -9 w64k: c_exit=0 d_exit=0 in=65536 packed=31055 out=65536 differing_bytes=0 first_diff=none c_sec=0.0    
+  -9 cxx.exe: c_exit=0 d_exit=0 in=3303828 packed=1437287 out=3303828 differing_bytes=0 first_diff=none c_sec=1.5    
+  -10 w64k: c_exit=0 d_exit=0 in=65536 packed=30371 out=65536 differing_bytes=0 first_diff=none c_sec=0.0    
+  -10 cxx.exe: c_exit=0 d_exit=0 in=3303828 packed=1336810 out=3303828 differing_bytes=0 first_diff=none c_sec=1.7    
+== B: header fields and CRC32C (field at offset 16 vs CRC32C of the original and of what paca d wrote)
+  -6 d_exit=0
+  b6.p: magic=b'PACA' version=3 header_crc_ok=True orig_crc_field=b1a7e23d crc32c(w64k)=b1a7e23d equal=True
+  b6.p: magic=b'PACA' version=3 header_crc_ok=True orig_crc_field=b1a7e23d crc32c(b6.o)=7d40d57d equal=False
+  -8 d_exit=0
+  b8.p: magic=b'PACA' version=3 header_crc_ok=True orig_crc_field=b1a7e23d crc32c(w64k)=b1a7e23d equal=True
+  b8.p: magic=b'PACA' version=3 header_crc_ok=True orig_crc_field=b1a7e23d crc32c(b8.o)=7d40d57d equal=False
+  -9 d_exit=0
+  b9.p: magic=b'PACA' version=3 header_crc_ok=True orig_crc_field=b1a7e23d crc32c(w64k)=b1a7e23d equal=True
+  b9.p: magic=b'PACA' version=3 header_crc_ok=True orig_crc_field=b1a7e23d crc32c(b9.o)=7d40d57d equal=False
+  -10 d_exit=0
+  b10.p: magic=b'PACA' version=4 header_crc_ok=True orig_crc_field=b1a7e23d crc32c(w64k)=b1a7e23d equal=True
+  b10.p: magic=b'PACA' version=4 header_crc_ok=True orig_crc_field=b1a7e23d crc32c(b10.o)=b1a7e23d equal=True
+== B: tampered original-CRC field on a file that round-trips (paca/README.md)
+  r6.t: orig_crc_field now 55c30d4e, header CRC re-signed
+  -6 tampered stream: paca d exit 0, output identical to input: yes
+  r8.t: orig_crc_field now 55c30d4e, header CRC re-signed
+  -8 tampered stream: paca d exit 0, output identical to input: yes
+  r9.t: orig_crc_field now 55c30d4e, header CRC re-signed
+  -9 tampered stream: paca d exit 0, output identical to input: yes
+  r10.t: orig_crc_field now 55c30d4e, header CRC re-signed
+  -10 tampered stream: paca d exit 0, output identical to input: yes
+  -1 frame magic: PTB5
+== A2: MinGW tar from byte 100,000,000 (50 MB)
+c67bbe83c76660aa5c6b7567e173ce6871a2ae8f670bb999f6c93a81e8949142  at100M
+  unpatched -9: exit 124 after 300 s (124 = killed by timeout 300)
+== A2: which tar members overlap bytes 100,000,000..150,000,000, and which of them hang alone (-9, 60 s)
+166
+  ok -9 c_exit=0 21.8 s: mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0/cc1plus.exe (42085234 bytes)
+  ok -9 c_exit=0 1.3 s: mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0/collect2.exe (2350947 bytes)
+  ok -9 c_exit=0 0.1 s: mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0/g++-mapper-server.exe (233484 bytes)
+  ok -9 c_exit=0 0.0 s: mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0/include/avx10_2satcvtintrin.h (91840 bytes)
+  ok -9 c_exit=0 0.0 s: mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0/include/avx2intrin.h (70021 bytes)
+  ok -9 c_exit=0 0.0 s: mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0/include/avx512bwintrin.h (103681 bytes)
+  ok -9 c_exit=0 0.0 s: mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0/include/avx512dqintrin.h (93248 bytes)
+  ok -9 c_exit=0 0.1 s: mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0/include/avx512fintrin.h (529582 bytes)
+  ok -9 c_exit=0 0.1 s: mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0/include/avx512fp16intrin.h (215780 bytes)
+  ok -9 c_exit=0 0.0 s: mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0/include/avx512fp16vlintrin.h (97767 bytes)
+  ok -9 c_exit=0 0.1 s: mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0/include/avx512vlbwintrin.h (164528 bytes)
+  ok -9 c_exit=0 0.1 s: mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0/include/avx512vlintrin.h (434714 bytes)
+  ok -9 c_exit=0 0.1 s: mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0/install-tools/fixincl.exe (187580 bytes)
+  ok -9 c_exit=0 1.6 s: mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0/libgcc.a (3030766 bytes)
+  ok -9 c_exit=0 1.5 s: mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0/lto-wrapper.exe (3207684 bytes)
+  ok -9 c_exit=0 18.4 s: mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0/lto1.exe (35769010 bytes)
+== A2: fixed build on the 50 MB slice
+  -6 at100M: c_exit=0 d_exit=0 in=50000000 packed=17570988 out=50000000 differing_bytes=0 first_diff=none c_sec=3.1    
+  -8 at100M: c_exit=0 d_exit=0 in=50000000 packed=14990303 out=50000000 differing_bytes=0 first_diff=none c_sec=24.4    
+  -9 at100M: c_exit=0 d_exit=0 in=50000000 packed=14753309 out=50000000 differing_bytes=0 first_diff=none c_sec=25.3    
+== C: default build (gcc) on a second worktree
+make (gcc) exit 2
+codec/paca_turbo_arm64.S:214: Error: unknown mnemonic `tbl.16b' -- `tbl.16b v0,{v0},v1'
+codec/paca_turbo_arm64.S:304: Error: unknown mnemonic `tbl.16b' -- `tbl.16b v0,{v0},v1'
+codec/paca_turbo_arm64.S:411: Error: unknown mnemonic `tbl.16b' -- `tbl.16b v0,{v0},v1'
+codec/paca_turbo_arm64.S:574: Error: unknown mnemonic `tbl.16b' -- `tbl.16b v0,{v0},v1'
+codec/paca_turbo_arm64.S:782: Error: unknown mnemonic `tbl.16b' -- `tbl.16b v0,{v0},v1'
+codec/paca_turbo_arm64.S:872: Error: unknown mnemonic `tbl.16b' -- `tbl.16b v0,{v0},v1'
+make: *** [Makefile:74: codec/paca_turbo_arm64.o] Error 1
+== C: proposed fix (standard tbl syntax), built with gcc and with clang
+ codec/paca_turbo_arm64.S | 12 ++++++------
+ 1 file changed, 6 insertions(+), 6 deletions(-)
+patched, gcc: exit 0 warnings 21
+patched, clang: exit 0 warnings 0
+  w64k -1: clang-unpatched vs gcc-patched compressed bytes identical: yes; gcc-patched decodes the clang stream: ok; clang-patched decodes it: ok
+  r.txt -1: clang-unpatched vs gcc-patched compressed bytes identical: yes; gcc-patched decodes the clang stream: ok; clang-patched decodes it: ok
+  cxx.exe -1: clang-unpatched vs gcc-patched compressed bytes identical: yes; gcc-patched decodes the clang stream: ok; clang-patched decodes it: ok
+  -1 r.txt: c_exit=0 d_exit=0 in=12361 packed=7701 out=12361 differing_bytes=0 first_diff=none c_sec=0.0    
+  -2 r.txt: c_exit=0 d_exit=0 in=12361 packed=6001 out=12361 differing_bytes=0 first_diff=none c_sec=0.0    
+  -3 r.txt: c_exit=0 d_exit=0 in=12361 packed=5561 out=12361 differing_bytes=0 first_diff=none c_sec=0.0    
+  -4 r.txt: c_exit=0 d_exit=0 in=12361 packed=5561 out=12361 differing_bytes=0 first_diff=none c_sec=0.0    
+  -5 r.txt: c_exit=0 d_exit=0 in=12361 packed=5561 out=12361 differing_bytes=0 first_diff=none c_sec=0.0    
+  -6 r.txt: c_exit=0 d_exit=0 in=12361 packed=5473 out=12361 differing_bytes=0 first_diff=none c_sec=0.0    
+  -7 r.txt: c_exit=0 d_exit=0 in=12361 packed=6042 out=12361 differing_bytes=0 first_diff=none c_sec=0.0    
+  -8 r.txt: c_exit=0 d_exit=0 in=12361 packed=5390 out=12361 differing_bytes=0 first_diff=none c_sec=0.0    
+  -9 r.txt: c_exit=0 d_exit=0 in=12361 packed=6021 out=12361 differing_bytes=0 first_diff=none c_sec=0.0    
+  -10 r.txt: c_exit=0 d_exit=0 in=12361 packed=5544 out=12361 differing_bytes=0 first_diff=none c_sec=0.0    
+== D: UBSan build, make CC="clang -fsanitize=undefined -fno-sanitize=function -g"
+ubsan build exit 0
+  r.txt -1 round trip ok; compress: 0 reports; decompress: 0 reports
+  r.txt -3 round trip ok; compress: 84 reports; decompress: 82 reports
+  r.txt -6 round trip ok; compress: 87 reports; decompress: 82 reports
+  r.txt -8 round trip ok; compress: 80 reports; decompress: 82 reports
+  r.txt -9 round trip ok; compress: 144 reports; decompress: 75 reports
+  r.txt -10 round trip ok; compress: 145 reports; decompress: 67 reports
+  nums.txt -1 round trip ok; compress: 0 reports; decompress: 0 reports
+  nums.txt -3 round trip ok; compress: 132 reports; decompress: 99 reports
+  nums.txt -6 round trip ok; compress: 130 reports; decompress: 90 reports
+  nums.txt -8 round trip ok; compress: 145 reports; decompress: 96 reports
+  nums.txt -9 round trip ok; compress: 212 reports; decompress: 91 reports
+  nums.txt -10 round trip ok; compress: 212 reports; decompress: 91 reports
+  w64k -1 round trip ok; compress: 0 reports; decompress: 0 reports
+  w64k -3 round trip FAIL; compress: 84 reports; decompress: 82 reports
+  w64k -6 round trip FAIL; compress: 94 reports; decompress: 82 reports
+  w64k -8 round trip FAIL; compress: 94 reports; decompress: 82 reports
+  w64k -9 round trip FAIL; compress: 151 reports; decompress: 73 reports
+  w64k -10 round trip ok; compress: 69 reports; decompress: 67 reports
+  cxx.exe -1 round trip ok; compress: 0 reports; decompress: 0 reports
+  cxx.exe -3 round trip FAIL; compress: 93 reports; decompress: 82 reports
+  cxx.exe -6 round trip FAIL; compress: 119 reports; decompress: 89 reports
+  cxx.exe -8 round trip FAIL; compress: 102 reports; decompress: 82 reports
+  cxx.exe -9 round trip FAIL; compress: 282 reports; decompress: 114 reports
+  cxx.exe -10 round trip ok; compress: 68 reports; decompress: 67 reports
+== D: distinct reports (location: kind), with count
+     29 codec/paca_fast_lz.c:99:8: runtime error: member access within misaligned address ADDR for type 'pf_seq_tans_cache_t'
+     29 codec/paca_fast_lz.c:99:8: runtime error: member access within misaligned address ADDR for type 'pf_reuse_t'
+     29 codec/paca_fast_lz.c:99:15: runtime error: store to misaligned address ADDR for type 'bool'
+     29 codec/paca_fast_lz.c:98:8: runtime error: member access within misaligned address ADDR for type 'pf_seq_tans_cache_t'
+     29 codec/paca_fast_lz.c:98:8: runtime error: member access within misaligned address ADDR for type 'pf_reuse_t'
+     29 codec/paca_fast_lz.c:98:15: runtime error: store to misaligned address ADDR for type 'bool'
+     29 codec/paca_fast_lz.c:97:8: runtime error: member access within misaligned address ADDR for type 'pf_reuse_t'
+     29 codec/paca_fast_lz.c:97:8: runtime error: member access within misaligned address ADDR for type 'paca_tans_o1_cache_t'
+     29 codec/paca_fast_lz.c:97:15: runtime error: store to misaligned address ADDR for type 'bool'
+     29 codec/paca_fast_lz.c:96:8: runtime error: member access within misaligned address ADDR for type 'pf_reuse_t'
+     29 codec/paca_fast_lz.c:96:8: runtime error: member access within misaligned address ADDR for type 'paca_tans_o0_cache_t'
+     29 codec/paca_fast_lz.c:96:15: runtime error: store to misaligned address ADDR for type 'bool'
+     29 codec/paca_fast_lz.c:101:8: runtime error: member access within misaligned address ADDR for type 'pf_reuse_t'
+     29 codec/paca_fast_lz.c:101:8: runtime error: member access within misaligned address ADDR for type 'paca_img2d_reuse_t'
+     29 codec/paca_fast_lz.c:101:21: runtime error: store to misaligned address ADDR for type 'bool'
+     29 codec/paca_fast_lz.c:101:14: runtime error: member access within misaligned address ADDR for type 'paca_tans_o1_cache_t'
+     29 codec/paca_fast_lz.c:100:8: runtime error: member access within misaligned address ADDR for type 'pf_seq_tans_cache_t'
+     29 codec/paca_fast_lz.c:100:8: runtime error: member access within misaligned address ADDR for type 'pf_reuse_t'
+     29 codec/paca_fast_lz.c:100:15: runtime error: store to misaligned address ADDR for type 'bool'
+     23 codec/paca_codec.c:225:8: runtime error: member access within misaligned address ADDR for type 'paca_lz_reuse_t'
+     23 codec/paca_codec.c:225:8: runtime error: member access within misaligned address ADDR for type 'paca_img2d_reuse_t'
+     23 codec/paca_codec.c:225:21: runtime error: store to misaligned address ADDR for type 'bool'
+     23 codec/paca_codec.c:225:14: runtime error: member access within misaligned address ADDR for type 'paca_tans_o1_cache_t'
+     23 codec/paca_codec.c:224:8: runtime error: member access within misaligned address ADDR for type 'paca_tans_o15_cache_t'
+     23 codec/paca_codec.c:224:8: runtime error: member access within misaligned address ADDR for type 'paca_lz_reuse_t'
+     23 codec/paca_codec.c:224:16: runtime error: store to misaligned address ADDR for type 'bool'
+     23 codec/paca_codec.c:223:8: runtime error: member access within misaligned address ADDR for type 'paca_tans_o1_cache_t'
+     23 codec/paca_codec.c:223:8: runtime error: member access within misaligned address ADDR for type 'paca_lz_reuse_t'
+     23 codec/paca_codec.c:223:15: runtime error: store to misaligned address ADDR for type 'bool'
+     23 codec/paca_codec.c:222:8: runtime error: member access within misaligned address ADDR for type 'paca_tans_gram_cache_t'
+     23 codec/paca_codec.c:222:8: runtime error: member access within misaligned address ADDR for type 'paca_lz_reuse_t'
+     23 codec/paca_codec.c:222:19: runtime error: store to misaligned address ADDR for type 'bool'
+     23 codec/paca_codec.c:221:52: runtime error: store to misaligned address ADDR for type 'bool'
+     23 codec/paca_codec.c:221:36: runtime error: member access within misaligned address ADDR for type 'paca_lz_reuse_t'
+     23 codec/paca_codec.c:221:33: runtime error: member access within misaligned address ADDR for type 'paca_tans_o1_cache_t'
+     23 codec/paca_codec.c:220:52: runtime error: store to misaligned address ADDR for type 'bool'
+     23 codec/paca_codec.c:220:36: runtime error: member access within misaligned address ADDR for type 'paca_lz_reuse_t'
+     23 codec/paca_codec.c:220:33: runtime error: member access within misaligned address ADDR for type 'paca_tans_o0_cache_t'
+     23 codec/paca_codec.c:219:8: runtime error: member access within misaligned address ADDR for type 'paca_tans_o0_cache_t'
+     23 codec/paca_codec.c:219:8: runtime error: member access within misaligned address ADDR for type 'paca_lz_reuse_t'
+== D: the same build without -fno-sanitize=function
+build exit 0
+  -3 c_exit=0 d_exit=1 round trip FAIL; f.c:codec/paca_fast_lz.c:96:8: runtime error: member access within misaligned address ADDR for type 'pf_reuse_t', which requires 64 byte alignment
+f.d:codec/paca_codec.c:212:8: runtime error: member access within misaligned address ADDR for type 'paca_lz_reuse_t', which requires 64 byte alignment
+  -6 c_exit=0 d_exit=1 round trip FAIL; f.c:codec/paca_fast_lz.c:96:8: runtime error: member access within misaligned address ADDR for type 'pf_reuse_t', which requires 64 byte alignment
+f.d:codec/paca_codec.c:212:8: runtime error: member access within misaligned address ADDR for type 'paca_lz_reuse_t', which requires 64 byte alignment
+  -8 c_exit=0 d_exit=1 round trip FAIL; f.c:codec/paca_fast_lz.c:96:8: runtime error: member access within misaligned address ADDR for type 'pf_reuse_t', which requires 64 byte alignment
+f.d:codec/paca_codec.c:212:8: runtime error: member access within misaligned address ADDR for type 'paca_lz_reuse_t', which requires 64 byte alignment
+  -9 c_exit=0 d_exit=1 round trip FAIL; f.c:codec/paca_codec.c:212:8: runtime error: member access within misaligned address ADDR for type 'paca_lz_reuse_t', which requires 64 byte alignment
+f.d:codec/paca_codec.c:212:8: runtime error: member access within misaligned address ADDR for type 'paca_lz_reuse_t', which requires 64 byte alignment
+== F: make test-c with a codec/paca that writes garbage
+==> [C CLI] Round-trip & corruption smoke test
+    PASS (C CLI round-trip)
+make test-c exit 0
+== done

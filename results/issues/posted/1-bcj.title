@@ -1,0 +1,1 @@
+x86 BCJ filter skip test is inverted: wrong output at -3 to -9, encoder runs past 60 s

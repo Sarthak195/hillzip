@@ -1,0 +1,1 @@
+Linux aarch64: default gcc build fails, GNU as rejects tbl.16b in paca_turbo_arm64.S
