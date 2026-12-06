@@ -156,7 +156,7 @@ static inline __attribute__((always_inline)) int seqs_run(dec_t *sp, dtab_t *tab
     for (int t = 0; t < NTAB; t++) kind[t] = hb_get(&hb, 2);
     for (int k = 0; k < NS; k++) {
         slog[k] = (int)hb_get(&hb, 4);
-        if (slog[k] > FSE_MAXLOG || (slog[k] && slog[k] < FSE_MINLOG)) return -1;
+        if (slog[k] > fse_cap(k) || (slog[k] && slog[k] < FSE_MINLOG)) return -1;
     }
     for (int t = 0; t < NTAB; t++) {
         int k = fse_stream(t);

@@ -165,7 +165,7 @@ int seqs_encode(buf_t *out, const hf_seq *s, uint32_t n, unsigned *mode) {
         c0 = c0 - 1 < FSE_MINLOG ? FSE_MINLOG : c0 - 1 > FSE_MAXLOG ? FSE_MAXLOG : c0 - 1;
         int cand[FSE_MAXLOG + 2], nc = 0;
         cand[nc++] = 0;
-        for (int tl = FSE_MINLOG; tl <= FSE_MAXLOG; tl++) cand[nc++] = tl;
+        for (int tl = FSE_MINLOG; tl <= fse_cap(k); tl++) cand[nc++] = tl;
         (void)c0;
         double bestc = 1e30;
         slog[k] = -1;
