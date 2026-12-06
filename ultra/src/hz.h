@@ -6,8 +6,8 @@
 
 #define HZ_MAGIC0 'H'
 #define HZ_MAGIC1 'U'
-#define HZ_VERSION 4
-#define HZ_HEADER_SIZE 15 /* "HU" + version byte + u64 LE original size + u32 LE CRC32C of the original data; a u32 LE filter side length and the side bytes follow */
+#define HZ_VERSION 5
+#define HZ_HEADER_SIZE 15 /* "HU" + version byte + u64 LE original size + u32 LE CRC32C of the original data; a u32 LE filter side length and the side bytes, then a u32 LE word-transform side length and its bytes (0: none), follow */
 
 /* Tunables. Fields marked FORMAT change the bitstream: the decoder uses the
  * same defaults, so they must be changed together (and HZ_VERSION bumped).

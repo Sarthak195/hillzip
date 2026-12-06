@@ -1,5 +1,7 @@
 /* main.c: CLI ("hz c" / "hz d", stdin to stdout), stream header (magic "HU" for the ultra track, version, u64 size, u32 CRC32C) and I/O.
- * Body after the filter side bytes (nothing for an empty input): a mode byte, then
+ * After the filter side bytes come a u32 LE word-transform side length and its bytes (0: no transform; the encoder
+ * uses the transform only when no block is BWT, since BWT codes the raw text better);
+ * the body then codes the transformed data (the input itself without a transform), nothing for an empty input: a mode byte, then
  *   0: one LZ stream of the whole input;
  *   1: blocks of BWT_MAX_BLOCK bytes (the last one shorter), each a type byte (0 LZ, 1 BWT), a u32 LE
  *      payload length and the payload. */
@@ -8,6 +10,7 @@
 #include <string.h>
 #include "hz.h"
 #include "filter.h"
+#include "wrt.h"
 #include "crc.h"
 #include "bwt.h"
 
@@ -99,29 +102,39 @@ static int do_compress(void) {
     if (read_all(stdin, &in, &n) < 0) { fprintf(stderr, "hz: failed to read input\n"); return 1; }
     hz_params p = hz_params_default();
     p.tune = 1; /* per-file model tuning (lc/lp/pb and adaptation ladders) */
-    uint8_t *side, *body; size_t sn, bn;
+    uint8_t *side, *body, *tb = NULL, *wside = NULL; size_t sn, bn, tn = 0, wsn = 0;
     if (n >= 0xFFFFFFF0u) { fprintf(stderr, "hz: input too large (limit is just under 4 GiB)\n"); return 1; } /* lz_compress match positions are 32-bit */
-    uint32_t crc = hz_crc32c(in, n); /* of the original data: filter_encode rewrites the buffer in place */
-    if (filter_encode(in, n, &side, &sn) < 0) { fprintf(stderr, "hz: out of memory\n"); return 1; }
+    uint32_t crc = hz_crc32c(in, n); /* of the original data: the transforms rewrite the data */
+    if (wrt_encode(in, n, &tb, &tn, &wside, &wsn) < 0) { fprintf(stderr, "hz: out of memory\n"); return 1; }
+    uint8_t *lzin = in; size_t lzn = n; /* the word transform leaves in untouched; the filters rewrite lzin in place */
+    if (filter_encode(lzin, lzn, &side, &sn) < 0) { fprintf(stderr, "hz: out of memory\n"); return 1; }
     /* blocks: LZ or BWT each; when none is BWT, the whole input is one LZ stream (mode 0) */
-    size_t nb = n ? (n + BWT_MAX_BLOCK - 1) / BWT_MAX_BLOCK : 0, anybwt = 0;
+    size_t nb = lzn ? (lzn + BWT_MAX_BLOCK - 1) / BWT_MAX_BLOCK : 0, anybwt = 0;
     blk_out *bo = (blk_out *)calloc(nb ? nb : 1, sizeof *bo);
     if (!bo) { fprintf(stderr, "hz: out of memory\n"); return 1; }
     for (size_t b = 0; b < nb; b++) {
-        size_t off = b * BWT_MAX_BLOCK, m = n - off < BWT_MAX_BLOCK ? n - off : BWT_MAX_BLOCK;
-        if (choose_block(in + off, m, &p, &bo[b]) < 0) { fprintf(stderr, "hz: out of memory\n"); return 1; }
+        size_t off = b * BWT_MAX_BLOCK, m = lzn - off < BWT_MAX_BLOCK ? lzn - off : BWT_MAX_BLOCK;
+        if (choose_block(lzin + off, m, &p, &bo[b]) < 0) { fprintf(stderr, "hz: out of memory\n"); return 1; }
         anybwt |= bo[b].type == 1;
+    }
+    if (tb && !anybwt) { /* all LZ: code the word-transformed data instead, as one LZ stream */
+        for (size_t b = 0; b < nb; b++) { free(bo[b].buf); bo[b].buf = NULL; }
+        free(side);
+        lzin = tb; lzn = tn; nb = 0;
+        if (filter_encode(lzin, lzn, &side, &sn) < 0) { fprintf(stderr, "hz: out of memory\n"); return 1; }
+    } else if (tb) { /* a BWT block: drop the transform */
+        free(tb); free(wside); tb = NULL; wside = NULL; tn = 0; wsn = 0;
     }
     uint8_t mode = anybwt ? 1 : 0;
     if (!anybwt) {
         if (nb == 1 && bo[0].buf) { body = bo[0].buf; bn = bo[0].len; bo[0].buf = NULL; }
-        else if (lz_compress(in, n, &p, &body, &bn) < 0) { fprintf(stderr, "hz: out of memory\n"); return 1; }
+        else if (lz_compress(lzin, lzn, &p, &body, &bn) < 0) { fprintf(stderr, "hz: out of memory\n"); return 1; }
         for (size_t b = 0; b < nb; b++) free(bo[b].buf);
     } else {
         bn = 0;
         for (size_t b = 0; b < nb; b++) {
-            size_t off = b * BWT_MAX_BLOCK, m = n - off < BWT_MAX_BLOCK ? n - off : BWT_MAX_BLOCK;
-            if (!bo[b].buf && lz_compress(in + off, m, &p, &bo[b].buf, &bo[b].len) < 0) { fprintf(stderr, "hz: out of memory\n"); return 1; }
+            size_t off = b * BWT_MAX_BLOCK, m = lzn - off < BWT_MAX_BLOCK ? lzn - off : BWT_MAX_BLOCK;
+            if (!bo[b].buf && lz_compress(lzin + off, m, &p, &bo[b].buf, &bo[b].len) < 0) { fprintf(stderr, "hz: out of memory\n"); return 1; }
             if (bo[b].len > 0xFFFFFFFFu) { fprintf(stderr, "hz: block too large\n"); return 1; }
             bn += 5 + bo[b].len;
         }
@@ -140,9 +153,12 @@ static int do_compress(void) {
     for (int i = 0; i < 8; i++) hdr[3 + i] = (uint8_t)((uint64_t)n >> (8 * i));
     for (int i = 0; i < 4; i++) hdr[11 + i] = (uint8_t)(crc >> (8 * i));
     for (int i = 0; i < 4; i++) hdr[HZ_HEADER_SIZE + i] = (uint8_t)(sn >> (8 * i));
-    if (write_all(hdr, sizeof hdr) < 0 || write_all(side, sn) < 0 || (n && write_all(&mode, 1) < 0) || write_all(body, bn) < 0 || fflush(stdout) != 0) {
+    uint8_t wh[4];
+    for (int i = 0; i < 4; i++) wh[i] = (uint8_t)(wsn >> (8 * i));
+    if (write_all(hdr, sizeof hdr) < 0 || write_all(side, sn) < 0 || write_all(wh, 4) < 0 || write_all(wside, wsn) < 0 || (lzn && write_all(&mode, 1) < 0) || write_all(body, bn) < 0 || fflush(stdout) != 0) {
         fprintf(stderr, "hz: write error\n"); return 1;
     }
+    free(tb); free(wside);
     free(side); free(body); free(in);
     return 0;
 }
@@ -180,8 +196,8 @@ static int do_decompress(void) {
     for (int i = 0; i < 8; i++) size |= (uint64_t)in[3 + i] << (8 * i);
     if (size > (uint64_t)SIZE_MAX / 2) { fprintf(stderr, "hz: declared size too large\n"); return 1; }
     if (size == 0) {
-        if (n != HZ_HEADER_SIZE + 4) { fprintf(stderr, "hz: trailing data after empty stream\n"); return 1; }
-        if (in[HZ_HEADER_SIZE] | in[HZ_HEADER_SIZE + 1] | in[HZ_HEADER_SIZE + 2] | in[HZ_HEADER_SIZE + 3]) { fprintf(stderr, "hz: corrupt empty stream\n"); return 1; }
+        if (n != HZ_HEADER_SIZE + 8) { fprintf(stderr, "hz: trailing data after empty stream\n"); return 1; }
+        if (in[HZ_HEADER_SIZE] | in[HZ_HEADER_SIZE + 1] | in[HZ_HEADER_SIZE + 2] | in[HZ_HEADER_SIZE + 3] | in[HZ_HEADER_SIZE + 4] | in[HZ_HEADER_SIZE + 5] | in[HZ_HEADER_SIZE + 6] | in[HZ_HEADER_SIZE + 7]) { fprintf(stderr, "hz: corrupt empty stream\n"); return 1; }
         if (want != hz_crc32c(NULL, 0)) { fprintf(stderr, "hz: checksum mismatch\n"); return 1; }
         free(in);
         return fflush(stdout) != 0;
@@ -196,8 +212,25 @@ static int do_decompress(void) {
     if (sn > n - used) { fprintf(stderr, "hz: corrupt or truncated stream\n"); return 1; }
     const uint8_t *side = in + used;
     used += sn;
-    if (used >= n || decode_body(in + used + 1, n - used - 1, in[used], out, (size_t)size, &p) < 0 || filter_decode(out, (size_t)size, side, sn) < 0) {
-        fprintf(stderr, "hz: corrupt or truncated stream\n"); return 1;
+    if (n - used < 4) { fprintf(stderr, "hz: corrupt or truncated stream\n"); return 1; }
+    size_t wsn = 0;
+    for (int i = 0; i < 4; i++) wsn |= (size_t)in[used + i] << (8 * i);
+    used += 4;
+    if (wsn > n - used) { fprintf(stderr, "hz: corrupt or truncated stream\n"); return 1; }
+    const uint8_t *wside = in + used;
+    used += wsn;
+    if (wsn == 0) {
+        if (used >= n || decode_body(in + used + 1, n - used - 1, in[used], out, (size_t)size, &p) < 0 || filter_decode(out, (size_t)size, side, sn) < 0) {
+            fprintf(stderr, "hz: corrupt or truncated stream\n"); return 1;
+        }
+    } else {
+        size_t tn = wrt_side_tlen(wside, wsn);
+        uint8_t *tb = tn >= 1 && tn <= (size_t)size + (size_t)size / 4 + 4096 ? (uint8_t *)malloc(tn) : NULL; /* the encoder never expands by more */
+        if (!tb) { fprintf(stderr, "hz: corrupt stream or out of memory\n"); return 1; }
+        if (used >= n || decode_body(in + used + 1, n - used - 1, in[used], tb, tn, &p) < 0 || filter_decode(tb, tn, side, sn) < 0 || wrt_decode(tb, tn, wside, wsn, out, (size_t)size) < 0) {
+            fprintf(stderr, "hz: corrupt or truncated stream\n"); return 1;
+        }
+        free(tb);
     }
     if (hz_crc32c(out, (size_t)size) != want) { fprintf(stderr, "hz: checksum mismatch (data corrupt)\n"); return 1; }
     if (write_all(out, (size_t)size) < 0 || fflush(stdout) != 0) { fprintf(stderr, "hz: write error\n"); return 1; }
