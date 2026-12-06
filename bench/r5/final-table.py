@@ -62,24 +62,33 @@ def cov(a):
     return not (a['stopped'] or a['broken'] or a['missing'])
 
 
+def why(a):  # why a codec has no full total on a set
+    return 'wrong output' if a['broken'] else 'stalled' if a['stopped'] else 'rows missing'
+
+
 for s, lab in sets:
     tin = sum(insz[s].values())
     whos = [w for w in ORDER if w in S[s]]
     full = [w for w in whos if cov(S[s][w])]
     best = min((S[s][w]['bytes'] for w in full), default=None)
-    L.append(f"\n### {lab}: {len(insz[s])} files, {tin:,} bytes\n")
+    L.append(f"\n### {lab}: {len(insz[s])} file{"s" if len(insz[s]) != 1 else ""}, {tin:,} bytes\n")
     L.append('| Codec | Bytes | Bits per byte | Compress MB/s | Decompress MB/s | Note |')
     L.append('|---|---:|---:|---:|---:|---|')
     for w in whos:
         a = S[s][w]
+        note = '; '.join(f"{lbl} on {', '.join(a[k])}" for k, lbl in (('stopped', 'stalled'), ('broken', 'wrong output'),
+                                                                     ('missing', 'rows missing')) if a[k])
+        if not a['fileset']:
+            L.append(f"| {NAMES[w]} | n/a | n/a | n/a | n/a | {note} |")
+            continue
         b = f"{a['bytes']:,}"
         if cov(a) and a['bytes'] == best:
             b = f"**{b}**"
-        bpb = 8 * a['bytes'] / sum(insz[s][f] for f in a['fileset']) if a['fileset'] else 0
+        if not cov(a):
+            b += f" ({a['files']} of {len(insz[s])} files)"
+            note += '; the other files only'
+        bpb = 8 * a['bytes'] / sum(insz[s][f] for f in a['fileset'])
         c, d = a['c'], a['d']
-        note = '; '.join(f"{k} on {', '.join(a[k])}" for k in ('stopped', 'broken', 'missing') if a[k])
-        if note:
-            note += ' (not in the totals)'
         L.append(f"| {NAMES[w]} | {b} | {bpb:.3f} | {c[0]:.2f} ({c[1]:.2f} to {c[2]:.2f}) | "
                  f"{d[0]:.1f} ({d[1]:.1f} to {d[2]:.1f}) | {note} |")
 
@@ -98,7 +107,7 @@ for title, key, fmt in (('Bytes', 'bytes', '{:,}'), ('Compress MB/s, average', '
             if w not in S[s]:
                 cells.append('')
             elif w not in full:
-                cells.append('stopped' if S[s][w]['stopped'] else 'incomplete')
+                cells.append(why(S[s][w]))
             else:
                 v = fmt.format(vals[w])
                 cells.append(f"**{v}**" if vals[w] == top else v)
@@ -129,7 +138,7 @@ for s, lab in sets:
     for a, b in PAIRS:
         A, B = S[s].get(a), S[s].get(b)
         if not A or not B or not cov(A) or not cov(B):
-            cells.append('n/a' if not A or not B else 'one did not finish')
+            cells.append('n/a' if not A or not B else '; '.join(f"{NAMES[x]}: {why(X)}" for x, X in ((a, A), (b, B)) if not cov(X)))
             continue
         cells.append(f"{100 * (A['bytes'] / B['bytes'] - 1):+.2f}%, c {A['c'][0] / B['c'][0]:.2f}x, d {A['d'][0] / B['d'][0]:.2f}x")
     L.append(f"| {lab} | " + ' | '.join(cells) + ' |')

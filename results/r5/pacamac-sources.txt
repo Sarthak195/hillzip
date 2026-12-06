@@ -1,0 +1,19 @@
+# Homebrew macOS arm64 (tahoe) bottles used to rebuild paca's web.html and binary.macho (bench/r5/pacamac-build.py),
+# fetched 2026-12-06 from formulae.brew.sh and ghcr.io; each bottle's SHA-256 was checked against Homebrew's formula JSON.
+# formula version bottle_sha256
+gettext 1.0 3af5392939e50a6ef73e42799fc3ead6ef72fe0040c0a45183d04a4008306d6a
+glib 2.90.2 4ead3a7743d291c1ce010e9033b528c687b31035d6b737ec4df5ca2d20b63d0e
+gnutls 3.8.14 5509d03e9fe545ff0848d3a5ee1c23a2e6ae077e6755cd0b04cca4b2d15b7872
+lame 4.0 b0fe0cfb39c74a53b7635833fe3293a62c886b084bc5ccc8ed7cd177803182e4
+libpq 19.0 6b63fb160d9cc1fd4788b130da24af96a7b9b5a779edbc5072f4d683d5e5ab47
+libunistring 1.5 b803434415743b204ffc6bc5415ebfceeaf3dbcb86c0c4ea8a6fc63d2a04f441
+openssl@3 3.5.10 1fed5d2f0cda8d96635396c25ef1e277ec4c8adac3f452d1b0d0eea460280e8b
+pcre2 10.49 475d36ffae1f472554eac1fd96ca3ead3840c3d8fd2d34b257d2d7c4c1e5a17f
+readline 8.3.6 15cdd69af824537192843db389cbfd2459b3797cf4f36c906f8f8ab617d7d59f
+zstd 1.6.0 406c93bb4ed7d09e857ba4d00e30fb72c2f6e7d610bd5e888a498b9269c957c4
+# output file sha256 (identical on hzb, hzb2, hzb3 under /srv/pc/{train,holdout}-mac)
+train/web.html 2097152 3956b662d41159ddf47fc0d9def5e9b0579b7efb1c39c328a02afbdff83b629b
+train/binary.macho 2038928 b227a146d1aafc93d89fae1ec760dd44b83689abe90f370c4f5edf6b804a7544
+holdout/web.html 2097152 482228c4ed7907c30f514bbf752316da31d09590914f2d9e4939f012ce6d95d9
+holdout/binary.macho 2358448 07a1e2eff304a18342406c9a33d0554cd493d6c8000a87d9e5a739ef3a484697
+# paca's published sizes (corpora/MANIFEST.json): train binary.macho 2038976, holdout binary.macho 2338368, web.html 2097152 each
