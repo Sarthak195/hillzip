@@ -49,6 +49,7 @@ typedef struct {
     int hash_bits;   /* log2 of hash head table size */
     int window_log;  /* log2 of max match distance window (<= HF_WINDOW_LOG) */
     int lazy;        /* lazy lookahead steps per match */
+    int passes;      /* parse passes per block (0: the encoder's default) */
 } hf_params;
 
 hf_params hf_params_default(void);

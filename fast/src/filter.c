@@ -14,6 +14,9 @@
 #define FLT_BLK ((size_t)1 << 18)
 #define FLT_SAMPLE ((size_t)1 << 15)
 #define FLT_TRIAL FLT_BLK
+#ifndef F_TRIAL_PASSES
+#define F_TRIAL_PASSES 1 /* the trials only compare sizes: one parse pass is enough */
+#endif
 enum { FM_NONE = 0, FM_BCJ = 1, FM_TD = 2, FM_S16 = 8, FM_S16_2D = 9, FM_S16_ST = 10 }; /* FM_TD + k: stride FLT_STRIDE[k]; FM_S16_2D carries a u16 row width */
 static const unsigned char FLT_STRIDE[] = { 1, 2, 3, 4, 6, 8 };
 #define FLT_NSTRIDE ((int)sizeof FLT_STRIDE)
@@ -244,6 +247,7 @@ static double h0_lane(const uint8_t *p, size_t n, unsigned s, uint16_t *cnt /* 8
 /* size of a quick pass of fast's own coder over a sample: the final test that a transform really pays */
 static size_t trial_size(const uint8_t *s, size_t n) {
     hf_params p = hf_params_default();
+    p.passes = F_TRIAL_PASSES;
     p.chain_depth = 8; p.nice_len = 32; p.hash_bits = 16; p.window_log = 18;
     uint8_t *o; size_t on;
     if (hf_compress(s, n, &p, &o, &on) < 0) return (size_t)-1;

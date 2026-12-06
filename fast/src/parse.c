@@ -38,6 +38,9 @@ static double tt[8]; static inline double now(void){struct timespec t;clock_gett
 #ifndef F_KMASK
 #define F_KMASK 7 /* a block without a context plan searches for one every F_KMASK + 1 blocks */
 #endif
+#ifndef F_MLT
+#define F_MLT 512
+#endif
 #ifndef F_GAP
 #define F_GAP 30 /* permille: a pass whose parse the real tables code at most this much (relative) below the DP's price is the last */
 #endif
@@ -46,7 +49,7 @@ static double tt[8]; static inline double now(void){struct timespec t;clock_gett
 #endif
 
 hf_params hf_params_default(void) {
-    hf_params p = { .chain_depth = F_DEPTH, .nice_len = F_NICE, .hash_bits = F_HBITS, .window_log = HF_WINDOW_LOG, .lazy = 0 };
+    hf_params p = { .chain_depth = F_DEPTH, .nice_len = F_NICE, .hash_bits = F_HBITS, .window_log = HF_WINDOW_LOG, .lazy = 0, .passes = 0 };
     return p;
 }
 
@@ -64,6 +67,7 @@ typedef struct {
     int cx;                                 /* literals priced by the context tables clit (the decoder's tables), else by lit */
     uint16_t clit[LC_MAXK][HF_LIT_ALPHA];
     uint8_t ctab[2 * 16 * 256];
+    uint16_t mlp[NMC][F_MLT];               /* match length price (code and extra bits) by ml table context and length value, for the short ones */
 } prices_t;
 
 /* Hook for the literal price (job F2R): price of the literal at cur[0], in 1/PS bit. Today a block-wide order-0
@@ -82,6 +86,13 @@ static inline uint32_t pr_of(const prices_t *p, uint32_t oc, uint32_t ofv) {
     uint32_t r = p->t[T_OF + oc][c] + of_xbits(c) * PS;
     if (hi >= 16) r += p->t[T_LO][low];
     return r;
+}
+/* pr_of for the four match length classes (table contexts oc0 .. oc0 + 3) of one offset value: the code and the extra bits are shared. */
+static inline void pr_of4(const prices_t *p, uint32_t oc0, uint32_t ofv, uint32_t out[4]) {
+    uint32_t low, hi = of_hi(ofv, &low), c = of_code(hi);
+    uint32_t r = of_xbits(c) * PS;
+    if (hi >= 16) r += p->t[T_LO][low];
+    for (uint32_t k = 0; k < 4; k++) out[k] = p->t[T_OF + oc0 + k][c] + r;
 }
 /* of table ctx for a sequence with literal length ll and match length value m (= len - 3), derived like of_ctx. */
 static inline uint32_t of_ctxv(uint32_t llnz, uint32_t m) { return (m < 2 ? m : m < 4 ? 2u : 3u) + (llnz ? 4u : 0u); }
@@ -169,21 +180,39 @@ static int fill_cache(enc_t *e, size_t bs, uint32_t L) {
 /* Relax the lengths lo..hi of one candidate with distance d from node n. bp: price before the sequence's own
  * ml/of/next-ll fields; mt: ml table; ofv: offset value; oc0: ll-nonzero part of the of context;
  * l0: price of the next ll = 0 under a context made from this match (index: match length value >= 8). */
-static inline void relax(node_t *nd, uint32_t i, uint32_t bp, const prices_t *pr, const uint16_t *mt, uint32_t llnz,
+static inline void relax(node_t *nd, uint32_t i, uint32_t bp, const prices_t *pr, const uint16_t *mt, const uint16_t *mlp, uint32_t llnz,
                          uint32_t ofv, const uint32_t l0[2], uint32_t lo, uint32_t hi, uint32_t d) {
     uint32_t ofp[4];
-    for (uint32_t c = 0; c < 4; c++) ofp[c] = pr_of(pr, c + (llnz ? 4u : 0u), ofv);
-    for (uint32_t l = lo; l <= hi; l++) {
-        uint32_t m = l - HF_MINMATCH, c = m < 2 ? m : m < 4 ? 2u : 3u;
-        uint32_t p = bp + ofp[c] + pr_ml(mt, m) + l0[m >= 8];
-        node_t *t = &nd[i + l];
-        if (p < t->price) { t->price = p; t->len = l; t->dist = d; }
+    pr_of4(pr, llnz ? 4u : 0u, ofv, ofp);
+    /* the price of a length is the same for lengths of one segment except for the ml code part (mlp): segments of the
+     * match length value m = l - 3: 0 | 1 | 2..3 | 4..7 | 8.. (of context class, and l0 for m >= 8) */
+    static const uint32_t send[5] = { 3, 4, 6, 10, 0xFFFFFFFFu };
+    static const uint8_t scl[5] = { 0, 1, 2, 3, 3 }, sl0[5] = { 0, 0, 0, 0, 1 };
+    uint32_t l = lo;
+    for (int g = 0; g < 5 && l <= hi; g++) {
+        if (l > send[g]) continue;
+        const uint32_t e = hi < send[g] ? hi : send[g], b = bp + ofp[scl[g]] + l0[sl0[g]];
+        const uint32_t e1 = e - HF_MINMATCH < F_MLT ? e : HF_MINMATCH + F_MLT - 1;
+        for (; l <= e1; l++) {
+            uint32_t p = b + mlp[l - HF_MINMATCH];
+            node_t *t = &nd[i + l];
+            if (p < t->price) { t->price = p; t->len = l; t->dist = d; }
+        }
+        for (; l <= e; l++) {
+            uint32_t p = b + pr_ml(mt, l - HF_MINMATCH);
+            node_t *t = &nd[i + l];
+            if (p < t->price) { t->price = p; t->len = l; t->dist = d; }
+        }
     }
 }
 
 /* Forward DP over the block: nd[i] holds the cheapest known way to code the first i bytes. Each node carries the
  * context inputs of the sequence coder (its literal run and the previous match's classes), so a sequence is priced
  * with the tables the coder will select. */
+static void build_mlp(prices_t *pr) {
+    for (uint32_t c = 0; c < NMC; c++) for (uint32_t m = 0; m < F_MLT; m++) pr->mlp[c][m] = (uint16_t)pr_ml(pr->t[T_ML + c], m);
+}
+
 static void run_dp(enc_t *e, size_t bs, uint32_t L, const prices_t *pr, const uint32_t rep0[HF_NREP]) {
     node_t *nd = e->nd;
     const uint8_t *in = e->in + bs;
@@ -216,12 +245,12 @@ static void run_dp(enc_t *e, size_t bs, uint32_t L, const prices_t *pr, const ui
         }
         /* price of the next sequence's ll = 0 after a match from here, by the match length class */
         const uint32_t l0[2] = { pr_ll(pr, llnz, 0), pr_ll(pr, llnz + 2u, 0) };
-        const uint16_t *mt = ml_tab(pr, n->ll);
+        const uint16_t *mt = ml_tab(pr, n->ll), *mlp = pr->mlp[ml_ctx(n->ll)];
         if (rbest >= nice || mainlen >= nice) {
             uint32_t len, dist, ofv;
             if (rbest >= mainlen) { len = rbest; dist = n->rep[rbi]; ofv = rbi; }
             else { len = mainlen; dist = mm[nm - 1].dist; ofv = dist + 2; }
-            relax(nd, i, base, pr, mt, llnz, ofv, l0, len, len, dist);
+            relax(nd, i, base, pr, mt, mlp, llnz, ofv, l0, len, len, dist);
             i += len;
             continue;
         }
@@ -238,13 +267,13 @@ static void run_dp(enc_t *e, size_t bs, uint32_t L, const prices_t *pr, const ui
         }
         for (uint32_t r = 0; r < HF_NREP; r++) {
             if (!rl[r]) continue;
-            relax(nd, i, base, pr, mt, llnz, r, l0, HF_MINMATCH, rl[r], n->rep[r]);
+            relax(nd, i, base, pr, mt, mlp, llnz, r, l0, HF_MINMATCH, rl[r], n->rep[r]);
         }
         uint32_t lo = HF_MINMATCH;
         for (uint32_t k = 0; k < nm; k++) {
             const uint32_t d = mm[k].dist, hi = mm[k].len;
             if (d == n->rep[0] || d == n->rep[1] || d == n->rep[2]) { lo = hi + 1; continue; }
-            if (hi >= lo) relax(nd, i, base, pr, mt, llnz, d + 2, l0, lo, hi, d);
+            if (hi >= lo) relax(nd, i, base, pr, mt, mlp, llnz, d + 2, l0, lo, hi, d);
             lo = hi + 1;
         }
         i++;
@@ -319,6 +348,7 @@ int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, 
     void *sst0 = malloc(seqs_state_size()), *sst1 = malloc(seqs_state_size());
     if (!sst0 || !sst1 || !e.m || !e.nd || !e.stk || !e.ms || !e.mc || !seqs || !lits || !pr || !st) goto fail;
     int have_seq_prices = 0;
+    const int npass = p->passes > 0 ? p->passes : F_PASSES;
     unsigned bno = 0;
     size_t raw_at = 0, raw_n = 0; /* pending run of stored blocks: [raw_at, raw_at + raw_n) */
     for (size_t bs = 0; bs < n;) {
@@ -334,17 +364,17 @@ int hf_compress(const uint8_t *in, size_t n, const hf_params *p, uint8_t **out, 
         seqs_state_get(sst0); plan0 = lastplan; /* every trial starts from the tables the previous block left */
         const int search_now = bno % F_SEARCH == 0 || (plan0.K < 2 && (bno & F_KMASK) == 0);
         bno++;
-        for (int pass = 0; pass < F_PASSES; pass++) {
-            TM(1, run_dp(&e, bs, L, pr, e.rep));
+        for (int pass = 0; pass < npass; pass++) {
+            TM(1, (build_mlp(pr), run_dp(&e, bs, L, pr, e.rep)));
             uint32_t nlits, nseq; TM(2, nseq = extract(&e, bs, L, e.rep, seqs, lits, &nlits, rep_try));
             trial.n = 0;
             seqs_state_set(sst0); lastplan = plan0;
             /* a pass that is going to be the last one gets the full literal-plan search; the earlier ones refit the previous plan */
-            int eb; TM(3+(pass>0), eb = emit_block(&trial, &lastplan, in + bs, bs, lits, nlits, seqs, nseq, pass == 0 ? &plan0 : &used, pass == F_PASSES - 1 && search_now, &used)); if (eb) goto fail;
+            int eb; TM(3+(pass>0), eb = emit_block(&trial, &lastplan, in + bs, bs, lits, nlits, seqs, nseq, pass == 0 ? &plan0 : &used, pass == npass - 1 && search_now, &used)); if (eb) goto fail;
             /* the DP priced this parse with the tables of the previous pass (or block); when the real tables code it at about that
              * price, a second pass would find next to nothing: this was the last pass */
-            int last = pass == F_PASSES - 1 || (nseq && ((int64_t)(e.nd[L].price / (PS * 8)) - (int64_t)trial.n) * 1000 < (int64_t)F_GAP * (int64_t)trial.n);
-            if (last && pass < F_PASSES - 1 && search_now) { /* the full literal-plan search the skipped pass would have done, on this parse */
+            int last = pass == npass - 1 || (nseq && ((int64_t)(e.nd[L].price / (PS * 8)) - (int64_t)trial.n) * 1000 < (int64_t)F_GAP * (int64_t)trial.n);
+            if (last && pass < npass - 1 && search_now) { /* the full literal-plan search the skipped pass would have done, on this parse */
                 trial.n = 0; seqs_state_set(sst0); lastplan = plan0;
                 TM(4, eb = emit_block(&trial, &lastplan, in + bs, bs, lits, nlits, seqs, nseq, &plan0, 1, &used)); if (eb) goto fail;
             }
