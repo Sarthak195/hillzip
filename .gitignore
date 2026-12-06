@@ -5,3 +5,5 @@ build/
 /heldout/
 *.log
 .DS_Store
+# machine-local files kept with the project: paca reference clone (ext), climb worktrees and score files (wt), scripts
+/local/

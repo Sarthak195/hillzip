@@ -11,7 +11,7 @@ const STANDARD = { model: 'sonnet', effort: 'high' }
 const HARD = { model: 'opus', effort: 'high' }
 const A = args
 const REPO = 'C:/Users/Sarthak/Documents/hillzip'
-const WT = 'C:/Users/Sarthak/Documents/hillzip-wt'
+const WT = 'C:/Users/Sarthak/Documents/hillzip/local/wt'
 const R = A.round
 
 const RESULT = {
