@@ -211,8 +211,8 @@ static inline __attribute__((always_inline)) int seqs_run(dec_t *sp, dtab_t *tab
         pc = ((el.nstate >> 14) & 1) | ((em.nstate >> 12) & 2); /* = ll_ctx(el.vbase, em.vbase) */ \
         /* refill only if the window cannot hold the extra bits */ \
         if (r.consumed + el.xbits + em.xbits + eo.xbits > 64) rb_refill(&r); \
-        q[J].ll = el.vbase + rb_get(&r, el.xbits); \
-        q[J].ml = em.vbase + rb_get(&r, em.xbits); \
+        q[J].ll = el.vbase; if (UNLIKELY(el.xbits)) q[J].ll += rb_get(&r, el.xbits); \
+        q[J].ml = em.vbase; if (UNLIKELY(em.xbits)) q[J].ml += rb_get(&r, em.xbits); \
         uint32_t d_ = rep_sel(rep, of_join(eo.vbase + rb_get(&r, eo.xbits), low)); \
         q[J].d = d_; \
         ppos += q[J].ll; \
