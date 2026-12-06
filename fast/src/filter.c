@@ -17,7 +17,9 @@
 #ifndef F_TRIAL_PASSES
 #define F_TRIAL_PASSES 1 /* the trials only compare sizes: one parse pass is enough */
 #endif
-enum { FM_NONE = 0, FM_BCJ = 1, FM_TD = 2, FM_S16 = 8, FM_S16_2D = 9, FM_S16_ST = 10 }; /* FM_TD + k: stride FLT_STRIDE[k]; FM_S16_2D carries a u16 row width */
+enum { FM_NONE = 0, FM_BCJ = 1, FM_TD = 2, FM_S16 = 8, FM_S16_2D = 9, FM_S16_ST = 10, FM_S16_PL = 16 }; /* FM_TD + k: stride FLT_STRIDE[k]; FM_S16_2D and FM_S16_PL + k carry a u16 row width */
+#define FLT_NPL 5 /* FM_S16_PL + k (k < FLT_NPL): 2D predictor ((4 + k) * (left + above) - 2k * aboveleft) / 8: k = 0 averages the two neighbours (noisy images), k = 4 is the plane a + b - c */
+static inline int has_arg(unsigned mode) { return mode == FM_S16_2D || (mode >= FM_S16_PL && mode < FM_S16_PL + FLT_NPL); }
 static const unsigned char FLT_STRIDE[] = { 1, 2, 3, 4, 6, 8 };
 #define FLT_NSTRIDE ((int)sizeof FLT_STRIDE)
 
@@ -104,28 +106,49 @@ static void td_inv(uint8_t *p, size_t n, unsigned s, uint8_t *tmp) {
  * with rows of w words (images). */
 static inline unsigned rd16(const uint8_t *p, size_t i) { return (unsigned)p[2 * i] | (unsigned)p[2 * i + 1] << 8; }
 
-static inline unsigned s16_pred(const uint8_t *x, size_t i, unsigned w, unsigned ch) {
+static inline unsigned pl_pred(unsigned a, unsigned b, unsigned c, int k) {
+    int v = ((4 + k) * (int)(a + b) - 2 * k * (int)c) >> 3;
+    return (unsigned)(v < 0 ? 0 : v > 65535 ? 65535 : v);
+}
+
+/* k < 0: median edge detector, else the pl_pred family */
+static inline unsigned s16_pred(const uint8_t *x, size_t i, unsigned w, unsigned ch, int k) {
     unsigned a = i >= ch ? rd16(x, i - ch) : 0;
     if (!w) return a;
     unsigned b = i >= w ? rd16(x, i - w) : a;
     unsigned c = i > w ? rd16(x, i - w - 1) : b;
+    if (k >= 0) return pl_pred(a, b, c, k);
     unsigned mx = a > b ? a : b, mn = a < b ? a : b;
     return c >= mx ? mn : c <= mn ? mx : a + b - c;
 }
 
-static void s16_fwd(uint8_t *p, size_t n, unsigned w, unsigned ch, uint8_t *tmp) {
+static void s16_fwd(uint8_t *p, size_t n, unsigned w, unsigned ch, int k, uint8_t *tmp) {
     size_t m = n / 2;
     if (m < 2) return;
     uint8_t *lo = tmp, *hi = tmp + m;
     for (size_t i = 0; i < m; i++) {
-        uint16_t d = (uint16_t)(rd16(p, i) - s16_pred(p, i, w, ch));
+        uint16_t d = (uint16_t)(rd16(p, i) - s16_pred(p, i, w, ch, k));
         uint16_t z = (uint16_t)((uint16_t)(d << 1) ^ (uint16_t)((int16_t)d >> 15));
         lo[i] = (uint8_t)z; hi[i] = (uint8_t)(z >> 8);
     }
     memcpy(p, tmp, 2 * m);
 }
 
-static void s16_inv(uint8_t *p, size_t n, unsigned w, unsigned ch, uint8_t *tmp) {
+/* Interior of the plane-family inverse: dependency chain through the left neighbour a. */
+static inline __attribute__((always_inline)) void pl_run(uint16_t *o, const uint8_t *lo, const uint8_t *hi, size_t i, size_t m, size_t w, size_t ch, int k) {
+    unsigned a = o[i - ch];
+    for (; i < m; i++) {
+        unsigned z = (unsigned)(lo[i] | hi[i] << 8), d = (z >> 1) ^ (0u - (z & 1));
+        /* ((4 + k)(a + b) - 2kc) >> 3 == a + (((k - 4) a + (4 + k) b - 2kc) >> 3): the part that does not depend on a is off the chain */
+        int t = (4 + k) * (int)o[i - w] - 2 * k * (int)o[i - w - 1];
+        int v = k == 0 ? (int)(a + o[i - w]) >> 1 : (int)a + (((k - 4) * (int)a + t) >> 3);
+        v = v < 0 ? 0 : v > 65535 ? 65535 : v;
+        a = (uint16_t)((unsigned)v + d);
+        o[i] = (uint16_t)a;
+    }
+}
+
+static void s16_inv(uint8_t *p, size_t n, unsigned w, unsigned ch, int k, uint8_t *tmp) {
     size_t m = n / 2;
     if (m < 2) return;
     const uint8_t *lo = p, *hi = p + m;
@@ -135,7 +158,7 @@ static void s16_inv(uint8_t *p, size_t n, unsigned w, unsigned ch, uint8_t *tmp)
     for (; i < pre; i++) {
         uint16_t z = (uint16_t)(lo[i] | hi[i] << 8);
         uint16_t d = (uint16_t)((z >> 1) ^ (uint16_t)(0 - (z & 1)));
-        uint16_t x = (uint16_t)(s16_pred(tmp, i, w, ch) + d);
+        uint16_t x = (uint16_t)(s16_pred(tmp, i, w, ch, k) + d);
         tmp[2 * i] = (uint8_t)x; tmp[2 * i + 1] = (uint8_t)(x >> 8);
     }
     /* Interior: no edge tests. The median edge detector is clamp(a + b - c, min(a, b), max(a, b)), a short dependency chain through a. */
@@ -144,6 +167,14 @@ static void s16_inv(uint8_t *p, size_t n, unsigned w, unsigned ch, uint8_t *tmp)
         for (; i < m; i++) {
             unsigned z = (unsigned)(lo[i] | hi[i] << 8), d = (z >> 1) ^ (0u - (z & 1));
             o[i] = (uint16_t)(o[i - ch] + d);
+        }
+    } else if (k >= 0) {
+        switch (k) { /* one copy of the loop per k, so the weights are constants */
+        case 0: pl_run(o, lo, hi, i, m, w, ch, 0); break;
+        case 1: pl_run(o, lo, hi, i, m, w, ch, 1); break;
+        case 2: pl_run(o, lo, hi, i, m, w, ch, 2); break;
+        case 3: pl_run(o, lo, hi, i, m, w, ch, 3); break;
+        default: pl_run(o, lo, hi, i, m, w, ch, 4); break;
         }
     } else {
         unsigned a = o[i - ch];
@@ -211,6 +242,20 @@ static int width_still_pays(const uint8_t *p, size_t n, unsigned w, uint16_t *wb
     return lag_mean(wbuf, cnt, w) <= 1.5 * lag_mean(wbuf, cnt, 1);
 }
 
+/* order-0 entropy (bits) of the two byte planes of the zigzagged residuals of 2D predictor k over a block: ranks the predictors cheaply */
+static double pl_proxy(const uint8_t *p, size_t n, unsigned w, int k, uint32_t *cnt /* 512 */) {
+    size_t m = n / 2;
+    memset(cnt, 0, 512 * sizeof *cnt);
+    for (size_t i = 0; i < m; i++) {
+        uint16_t d = (uint16_t)(rd16(p, i) - s16_pred(p, i, w, 1, k));
+        uint16_t z = (uint16_t)((uint16_t)(d << 1) ^ (uint16_t)((int16_t)d >> 15));
+        cnt[z & 255]++; cnt[256 + (z >> 8)]++;
+    }
+    double bits = 0, lm = log2((double)m);
+    for (int q = 0; q < 512; q++) if (cnt[q]) bits -= cnt[q] * (log2((double)cnt[q]) - lm);
+    return bits;
+}
+
 /* ---- statistics ---- */
 /* order-1 conditional entropy of the raw bytes, bits per byte */
 static double h1_raw(const uint8_t *p, size_t n, uint16_t *cnt /* 65536 */) {
@@ -258,17 +303,19 @@ static size_t trial_size(const uint8_t *s, size_t n) {
 /* one block's filter: mode plus an argument (row width for FM_S16_2D) */
 static void apply_fwd(uint8_t *p, size_t L, unsigned mode, unsigned arg, uint32_t base, uint8_t *tmp) {
     if (mode == FM_BCJ) bcj_scan(p, L, base, 1, NULL, NULL);
-    else if (mode == FM_S16) s16_fwd(p, L, 0, 1, tmp);
-    else if (mode == FM_S16_ST) s16_fwd(p, L, 0, 2, tmp);
-    else if (mode == FM_S16_2D) s16_fwd(p, L, arg, 1, tmp);
+    else if (mode == FM_S16) s16_fwd(p, L, 0, 1, -1, tmp);
+    else if (mode == FM_S16_ST) s16_fwd(p, L, 0, 2, -1, tmp);
+    else if (mode == FM_S16_2D) s16_fwd(p, L, arg, 1, -1, tmp);
+    else if (mode >= FM_S16_PL && mode < FM_S16_PL + FLT_NPL) s16_fwd(p, L, arg, 1, (int)(mode - FM_S16_PL), tmp);
     else if (mode >= FM_TD && mode < FM_TD + FLT_NSTRIDE) td_fwd(p, L, FLT_STRIDE[mode - FM_TD], tmp);
 }
 
 static void apply_inv(uint8_t *p, size_t L, unsigned mode, unsigned arg, uint32_t base, uint8_t *tmp) {
     if (mode == FM_BCJ) bcj_scan(p, L, base, 2, NULL, NULL);
-    else if (mode == FM_S16) s16_inv(p, L, 0, 1, tmp);
-    else if (mode == FM_S16_ST) s16_inv(p, L, 0, 2, tmp);
-    else if (mode == FM_S16_2D) s16_inv(p, L, arg, 1, tmp);
+    else if (mode == FM_S16) s16_inv(p, L, 0, 1, -1, tmp);
+    else if (mode == FM_S16_ST) s16_inv(p, L, 0, 2, -1, tmp);
+    else if (mode == FM_S16_2D) s16_inv(p, L, arg, 1, -1, tmp);
+    else if (mode >= FM_S16_PL && mode < FM_S16_PL + FLT_NPL) s16_inv(p, L, arg, 1, (int)(mode - FM_S16_PL), tmp);
     else if (mode >= FM_TD && mode < FM_TD + FLT_NSTRIDE) td_inv(p, L, FLT_STRIDE[mode - FM_TD], tmp);
 }
 
@@ -287,15 +334,16 @@ int filter_encode(uint8_t *buf, size_t n, uint8_t **side, size_t *side_n) {
     uint16_t *args = (uint16_t *)calloc(nb, sizeof *args);
     uint8_t *tmp = (uint8_t *)malloc(FLT_BLK);
     uint16_t *cnt = (uint16_t *)malloc(65536 * sizeof *cnt);
+    uint32_t cnt32[512];
     uint8_t *tab = (uint8_t *)malloc(2 * 65536);
     uint8_t *smp = (uint8_t *)calloc(FLT_BLK + HF_SLACK, 1);
     uint16_t *wbuf = (uint16_t *)malloc(FLT_SAMPLE_W * sizeof *wbuf);
     int rc = -1, any = 0;
     if (!modes || !args || !tmp || !cnt || !tab || !smp || !wbuf) goto done;
-    int hk = -1, hage = 0;           /* stride that last won/lost a trial, and how many blocks reused it */
+    int hk = -1, hage = 0, hmax = 16;           /* stride that last won/lost a trial, and how many blocks reused it */
     unsigned hmode = FM_NONE, harg = 0;
     int bage = -1, bok = 0;          /* blocks since the last BCJ trial (-1: none in progress) and its verdict */
-    size_t budget = n / 4 + ((size_t)1 << 20); /* bytes the trials may compress: bounds the encoder slowdown */
+    size_t budget = n / 3 + ((size_t)1 << 20); /* bytes the trials may compress: bounds the encoder slowdown */
     for (size_t b = 0; b < nb; b++) {
         uint8_t *p = buf + b * FLT_BLK;
         size_t L = n - b * FLT_BLK < FLT_BLK ? n - b * FLT_BLK : FLT_BLK;
@@ -334,14 +382,20 @@ int filter_encode(uint8_t *buf, size_t n, uint8_t **side, size_t *side_n) {
          * The verdict carries over to the following blocks that nominate the same stride. */
         /* a reused image width is checked against this block's sample: when it stops fitting (a second image of another
          * width), the verdict is dropped and the block is searched afresh */
-        if (!(hk == bk && hage < 16 && !(hmode == FM_S16_2D && !width_still_pays(p, L, harg, wbuf)))) {
-            unsigned cm[4], ca[4], nc = 0;
+        if (!(hk == bk && hage < hmax && !(has_arg(hmode) && !width_still_pays(p, L, harg, wbuf)))) {
+            unsigned cm[5], ca[5], nc = 0;
             if (FLT_STRIDE[bk] == 2 || FLT_STRIDE[bk] == 4) {
                 /* 16-bit samples: mono, interleaved stereo, and (mono) images with a detected row width */
                 cm[nc] = FM_S16; ca[nc++] = 0;
                 cm[nc] = FM_S16_ST; ca[nc++] = 0;
                 unsigned w = FLT_STRIDE[bk] == 2 ? find_width(p, L, wbuf) : 0;
-                if (w) { cm[nc] = FM_S16_2D; ca[nc++] = w; }
+                hmax = FLT_STRIDE[bk] == 2 && !w ? 2 : 16; /* no row width in this block: look again soon, an image may start a block later */
+                if (w) {
+                    cm[nc] = FM_S16_2D; ca[nc++] = w;
+                    int bk2 = 0; double bb = 1e300;
+                    for (int k = 0; k < FLT_NPL; k++) { double e = pl_proxy(p, L, w, k, cnt32); if (e < bb) { bb = e; bk2 = k; } }
+                    cm[nc] = FM_S16_PL + (unsigned)bk2; ca[nc++] = w;
+                }
                 if (FLT_STRIDE[bk] == 4) { cm[nc] = (unsigned)(FM_TD + bk); ca[nc++] = 0; }
             } else { cm[nc] = (unsigned)(FM_TD + bk); ca[nc++] = 0; }
             hmode = FM_NONE; harg = 0; hk = bk; hage = 0;
@@ -362,13 +416,13 @@ int filter_encode(uint8_t *buf, size_t n, uint8_t **side, size_t *side_n) {
     }
     if (any) {
         size_t sn = nb;
-        for (size_t b = 0; b < nb; b++) if (modes[b] == FM_S16_2D) sn += 2;
+        for (size_t b = 0; b < nb; b++) if (has_arg(modes[b])) sn += 2;
         uint8_t *s = (uint8_t *)malloc(sn);
         if (!s) goto done;
         size_t o = 0;
         for (size_t b = 0; b < nb; b++) {
             s[o++] = modes[b];
-            if (modes[b] == FM_S16_2D) { s[o++] = (uint8_t)args[b]; s[o++] = (uint8_t)(args[b] >> 8); }
+            if (has_arg(modes[b])) { s[o++] = (uint8_t)args[b]; s[o++] = (uint8_t)(args[b] >> 8); }
         }
         *side = s; *side_n = sn;
     }
@@ -388,7 +442,7 @@ int filter_decode(uint8_t *buf, size_t n, const uint8_t *side, size_t side_n) {
     for (size_t b = 0; b < nb; b++) {
         if (o >= side_n) goto done;
         unsigned mode = side[o++], arg = 0;
-        if (mode == FM_S16_2D) {
+        if (has_arg(mode)) {
             if (side_n - o < 2) goto done;
             arg = (unsigned)side[o] | (unsigned)side[o + 1] << 8; o += 2;
         } else if (mode != FM_NONE && mode != FM_BCJ && mode != FM_S16 && mode != FM_S16_ST && !(mode >= FM_TD && mode < FM_TD + FLT_NSTRIDE)) goto done;
