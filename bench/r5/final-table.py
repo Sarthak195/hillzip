@@ -104,6 +104,22 @@ for title, key, fmt in (('Bytes', 'bytes', '{:,}'), ('Compress MB/s, average', '
                 cells.append(f"**{v}**" if vals[w] == top else v)
         L.append(f"| {lab} | " + ' | '.join(cells) + ' |')
 
+L.append('\n### Scorecard\n')
+L.append('Silesia: size difference (negative = the hz track is smaller) and speed ratios (hz / target; above 1 = hz is '
+         'faster). Other data sets: on how many of the data sets where both finished every file the hz track wins that count.\n')
+L.append('| Track vs target | Silesia: size | Silesia: compress | Silesia: decompress | Other sets: smaller | '
+         'Other sets: faster compress | Other sets: faster decompress |')
+L.append('|---|---:|---:|---:|---:|---:|---:|')
+for a, b in PAIRS:
+    if 'silesia' not in S or a not in S['silesia'] or b not in S['silesia']:
+        continue
+    A, B = S['silesia'][a], S['silesia'][b]
+    oth = [s for s, _ in sets if s != 'silesia' and a in S[s] and b in S[s] and cov(S[s][a]) and cov(S[s][b])]
+    win = lambda f: sum(f(S[s][a], S[s][b]) for s in oth)
+    L.append(f"| {NAMES[a]} vs {NAMES[b]} | {100 * (A['bytes'] / B['bytes'] - 1):+.2f}% | {A['c'][0] / B['c'][0]:.2f}x | "
+             f"{A['d'][0] / B['d'][0]:.2f}x | {win(lambda x, y: x['bytes'] < y['bytes'])} of {len(oth)} | "
+             f"{win(lambda x, y: x['c'][0] > y['c'][0])} of {len(oth)} | {win(lambda x, y: x['d'][0] > y['d'][0])} of {len(oth)} |")
+
 L.append('\n### Each track against its target\n')
 L.append('Size: negative = the hz track is smaller. Speed: hz speed / target speed (above 1 = hz is faster).\n')
 L.append('| Data set | ' + ' | '.join(f"{NAMES[a]} vs {NAMES[b]}" for a, b in PAIRS) + ' |')
