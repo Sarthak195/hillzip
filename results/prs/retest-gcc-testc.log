@@ -1,0 +1,25 @@
+== #9 gcc: fresh clones of upstream d49c133 and fork fix/gcc-tbl
+gcc: c5ddc89 Use standard AArch64 tbl syntax so GNU as can build the Turbo 
+base  make (gcc): exit 2 tbl-errors 6
+patch make (gcc): exit 0 warnings 21 errors 0
+patch make CC=clang: exit 0 warnings 0
+objdump words: base-clang 3bc7398d  patch-gcc 3bc7398d  patch-clang 3bc7398d  count 718
+gcc -1 readme.md: stream==base-clang yes d=0 exact=yes
+gcc -1 cxx.exe: stream==base-clang yes d=0 exact=yes
+gcc -1 tar50M: stream==base-clang yes d=0 exact=yes
+-1:ok -2:ok -3:ok -4:ok -5:ok -6:ok -7:ok -8:ok -9:ok -10:ok (gcc build, readme.md all levels)
+    PASS (C CLI round-trip)
+== #11 test-c: fork fix/test-c-exit vs upstream d49c133
+tc: 6dc82af Make test-c fail when the round trip fails
+build exit 0
+up real binary:      exit 0   PASS (C CLI round-trip)
+up garbage stand-in: exit 0   PASS (C CLI round-trip)
+up exit-1 stand-in:  exit 0   PASS (C CLI round-trip)
+up copy-all stand-in: exit 0   PASS (C CLI round-trip)
+tc real binary:      exit 0   PASS (C CLI round-trip)
+tc garbage stand-in: exit 2   FAIL (C CLI round-trip)
+tc exit-1 stand-in:  exit 2   FAIL (C CLI compress)
+tc copy-all stand-in: exit 2   FAIL (C CLI accepted a corrupted stream)
+tc make test: exit 0 2 pass lines, 0 FAIL lines
+leftover /tmp/tmp.* dirs: 0
+RETEST_DONE
