@@ -75,18 +75,21 @@ static int read_tables(const uint8_t **pp, const uint8_t *end, int K, hl_t *tab,
     }
     for (int k = 0; k < K; k++) {
         hl_t *t = tab + ((size_t)k << T);
+        const unsigned nent = 1u << T;
         if (single[k] >= 0) {
-            for (unsigned i = 0; i < (1u << T); i++) { t[i].sym = (uint8_t)single[k]; t[i].len = 0; }
+            const uint32_t e = (uint32_t)single[k] | (nexto ? (uint32_t)((unsigned)nexto[single[k]] << T) << 16 : 0u);
+            for (unsigned i = 0; i < nent; i++) memcpy(&t[i], &e, 4);
         } else {
             uint16_t codes[HF_LIT_ALPHA];
             huff_codes(lens[k], HF_LIT_ALPHA, codes);
             for (int s = 0; s < HF_LIT_ALPHA; s++) {
                 unsigned l = lens[k][s];
                 if (!l) continue;
-                for (unsigned i = codes[s]; i < (1u << T); i += 1u << l) { t[i].sym = (uint8_t)s; t[i].len = (uint8_t)l; }
+                /* hl_t is {sym, len, next}: one 32-bit store per entry (little-endian) */
+                const uint32_t e = (uint32_t)s | (uint32_t)l << 8 | (nexto ? (uint32_t)((unsigned)nexto[s] << T) << 16 : 0u);
+                for (unsigned i = codes[s]; i < nent; i += 1u << l) memcpy(&t[i], &e, 4);
             }
         }
-        for (unsigned i = 0; i < (1u << T); i++) t[i].next = nexto ? (uint16_t)((unsigned)nexto[t[i].sym] << T) : 0;
     }
     *Tp = T;
     return 0;
@@ -118,8 +121,19 @@ int lits_ctx_init(lctx_t *lc, const uint8_t **pp, const uint8_t *end, uint32_t n
     for (int s = 0; s < 256; s++) nexto[s] = cmap[cm[s]];
     int T;
     if (read_tables(&p, end, K, lc->tab, &T, nexto)) return -1;
-    for (int q = 0; q < ((cmode & 24) ? 16 : 1); q++) for (int s = 0; s < 256; s++) lc->first[q][s] = (uint16_t)((unsigned)cmap[lc_ctx(cmode, cm, (unsigned)s | (unsigned)q << 8 | 1u << 16)] << T);
-    if (!(cmode & 24)) for (int q = 1; q < 16; q++) memcpy(lc->first[q], lc->first[0], sizeof lc->first[0]);
+    /* first[q][s]: table offset for a run's first literal, by the byte before the previous (top 4 bits, q) and the previous byte (s); see lc_ctx */
+    if (cmode & 8) {
+        for (int q4 = 0; q4 < 4; q4++) {
+            for (int s = 0; s < 256; s++) lc->first[q4 * 4][s] = (uint16_t)((unsigned)cmap[LC_BASE + cm[s] + 64 * q4] << T);
+            for (int q = 1; q < 4; q++) memcpy(lc->first[q4 * 4 + q], lc->first[q4 * 4], sizeof lc->first[0]);
+        }
+    } else if (cmode & 16) {
+        for (int q = 0; q < 16; q++) for (int s = 0; s < 256; s++) lc->first[q][s] = (uint16_t)((unsigned)cmap[LC_BASE + ((s >> 4) << 4 | q)] << T);
+    } else {
+        const int off = (cmode & 4) ? LC_BASE : 0;
+        for (int s = 0; s < 256; s++) lc->first[0][s] = (uint16_t)((unsigned)cmap[off + cm[s]] << T);
+        for (int q = 1; q < 16; q++) memcpy(lc->first[q], lc->first[0], sizeof lc->first[0]);
+    }
     lc->mask = (1u << T) - 1;
     lc->valid = 1;
 stream:;
