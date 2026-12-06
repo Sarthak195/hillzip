@@ -1,0 +1,3 @@
+5280
+exit 0: 96 cases
+exit 1: 5184 cases
