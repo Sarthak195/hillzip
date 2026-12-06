@@ -6,11 +6,15 @@
  *    and recent flag history), their probabilities averaged;
  *  - otherwise the symbol through a binary tree under two order-1 contexts (the previous symbol,
  *    and the symbol before the previous run), averaged.
- * Decoder: the inverse transform walks the text forward through one table of (next row, symbol)
- * entries, in BWT_CHAINS independent chains that start at evenly spaced text positions (their rows
- * are stored), so the cache misses of the walk overlap instead of queueing.
+ * Decoder: the symbol counts are stored, so each decoded symbol goes straight into its bucket of a
+ * table of (next row, symbol) entries (32-bit, or 64-bit for blocks of 16 MiB and more). The inverse
+ * transform walks the text forward through that table in BWT_CHAINS independent chains that start at
+ * evenly spaced text positions (their rows are stored), so the cache misses of the walk overlap
+ * instead of queueing. Costs on the bench core: about 9 ns per byte to decode (half entropy decoding,
+ * half the walk), about 12 MB/s to encode.
  *
- * Block payload: u32 primary row, u8 chain count k, k x u32 chain start rows, range coder stream. */
+ * Block payload: u32 primary row, u8 chain count k, k x u32 chain start rows, a 32-byte bitmap of
+ * the symbols present, a LEB128 count per present symbol, then the range coder stream. */
 #include <stdlib.h>
 #include <string.h>
 #include "bwt.h"
@@ -21,11 +25,6 @@
 
 #ifndef BWT_CHAINS
 #define BWT_CHAINS 32
-#endif
-#ifdef BWT_PROF
-#include <time.h>
-double bwt_prof[4];
-static double bwt_now(void) { struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
 #endif
 
 /* ---------------- SA-IS ---------------- */
@@ -187,13 +186,6 @@ HZ_AI int bw_bit2(rc_enc *e, rc_dec *d, const int dec, uint16_t *pa, int ra, uin
     return bit;
 }
 
-HZ_AI int bw_bit1(rc_enc *e, rc_dec *d, const int dec, uint16_t *pa, int ra, int bit) {
-    uint32_t p = *pa;
-    if (dec) bit = bw_dbit(d, p); else bw_ebit(e, p, bit);
-    upd(pa, bit, ra);
-    return bit;
-}
-
 /* Code L[0..n). Encoder: reads L. Decoder: L is NULL; the symbol c at index i belongs to row
  * i + (i >= primary), and the entry row << 8 | c is appended to c's bucket in tab (32-bit entries,
  * or 64-bit when wide; next[c] is the bucket's fill point, end[c] its end; an overfull bucket sets
@@ -215,11 +207,7 @@ HZ_AI void bw_code(rc_enc *e, rc_dec *d, const int dec, bw_model *m, const uint8
             unsigned t = 1;
             uint16_t *ta = m->syma[prev], *tbb = m->symb[q];
             for (int k = 7; k >= 0; k--) {
-#ifdef BW_ONE
-                int b = bw_bit1(e, d, dec, &ta[t], BW_SA, (c >> k) & 1); (void)tbb;
-#else
                 int b = bw_bit2(e, d, dec, &ta[t], BW_SA, &tbb[t], BW_SB, (c >> k) & 1);
-#endif
                 t = (t << 1) | (unsigned)b;
             }
             c = t & 255;
@@ -360,22 +348,13 @@ int bwt_decode_block(const uint8_t *in, size_t in_n, uint8_t *out, size_t n) {
     rc_dec d;
     if (rc_dec_init(&d, ip, (size_t)(iend - ip)) < 0) goto done;
     model_init(m);
-#ifdef BWT_PROF
-    double t0_ = bwt_now();
-#endif
     /* row 0 (the sentinel's) loops on itself; a forged chain start can only make garbage, never stray */
     if (wide) { ((uint64_t *)tab)[0] = 0; bw_code_dec64(&d, m, n, tab, next, S + 1, primary, &bad); }
     else { ((uint32_t *)tab)[0] = 0; bw_code_dec32(&d, m, n, tab, next, S + 1, primary, &bad); }
-#ifdef BWT_PROF
-    double t1_ = bwt_now(); bwt_prof[0] += t1_ - t0_;
-#endif
     /* n symbols went into buckets of total size n with none overfull: every row is written */
     if (d.err || bad) goto done;
     if (wide) WALK(uint64_t);
     else WALK(uint32_t);
-#ifdef BWT_PROF
-    bwt_prof[1] += bwt_now() - t1_;
-#endif
     rc = 0;
 done:
     free(m); free(tab);

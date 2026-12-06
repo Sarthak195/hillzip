@@ -52,7 +52,6 @@ static int choose_block(const uint8_t *in, size_t n, const hz_params *p, blk_out
     size_t sn = n < 2 * BWT_SAMPLE ? n : BWT_SAMPLE, so = (n - sn) / 2;
     size_t ls = lz_size(in + so, sn, p), bs = bwt_size(in + so, sn);
     if (ls == (size_t)-1 || bs == (size_t)-1) return -1;
-    if (getenv("HZ_BWT_DEBUG")) fprintf(stderr, "block n=%zu sample lz=%zu bwt=%zu\n", n, ls, bs);
     if (bwt_excess(sn, (double)ls, (double)bs) <= -0.02 * (double)ls) return 0; /* clearly LZ on the sample */
     uint8_t *bb; size_t bn;
     if (bwt_encode_block(in, n, &bb, &bn) < 0) return -1;
@@ -64,7 +63,6 @@ static int choose_block(const uint8_t *in, size_t n, const hz_params *p, blk_out
         if (ex <= 0) { free(bb); o->buf = lb; o->len = ln; return 0; }
         free(lb);
     }
-    if (getenv("HZ_BWT_DEBUG")) fprintf(stderr, "  full bwt=%zu lz_est=%.0f excess=%.0f\n", bn, lest, ex);
     if (ex <= 0) { free(bb); return 0; }
     o->type = 1; o->buf = bb; o->len = bn;
     return 0;
