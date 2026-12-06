@@ -10,19 +10,33 @@ static void spread(const uint16_t *norm, int alpha, int tlog, uint8_t *tsym) {
         for (int i = 0; i < norm[s]; i++) { tsym[pos] = (uint8_t)s; pos = (pos + step) & mask; }
 }
 
-void fse_build_dt(const uint16_t *norm, int alpha, int tlog, int map, fd_t *dt) {
+/* k: stream (0 ll, 1 ml, 2 of, 3 lo). The unused top bits of nstate carry what the next table choice needs, so the decoder selects a
+ * context row without comparisons: ll entries hold ml_ctx(value base) in bits 11-13 and "literal length > 0" in bit 14; ml entries hold
+ * the offset context part in bits 11-12 and "match length base >= 8" in bit 13. */
+void fse_build_dt(const uint16_t *norm, int alpha, int tlog, int k, fd_t *dt) {
     uint8_t tsym[1 << FSE_MAXLOG];
     uint16_t next[FSE_MAXALPHA];
+    uint64_t base[FSE_MAXALPHA]; /* value base, extra bit count and context bits, packed like an fd_t */
     uint32_t L = 1u << tlog;
     spread(norm, alpha, tlog, tsym);
-    for (int s = 0; s < alpha; s++) next[s] = norm[s];
+    for (int s = 0; s < alpha; s++) {
+        next[s] = norm[s];
+        uint32_t vb, xb, aux = 0;
+        if (k == 3) { vb = (uint32_t)s; xb = 0; }
+        else if (k == 2) { vb = of_base((uint32_t)s); xb = of_xbits((uint32_t)s); }
+        else {
+            vb = vcode_base((uint32_t)s); xb = vcode_xbits((uint32_t)s);
+            if (k == 0) aux = ml_ctx(vb) | (uint32_t)(vb != 0) << 3;
+            else aux = (vb < 2 ? vb : vb < 4 ? 2u : 3u) | (uint32_t)(vb >= 8) << 2;
+        }
+        base[s] = (uint64_t)vb | (uint64_t)xb << 32 | (uint64_t)aux << 59;
+    }
+    const int bias = tlog - 31;
     for (uint32_t u = 0; u < L; u++) {
         uint32_t s = tsym[u], n = next[s]++;
-        int nb = tlog - highbit(n);
-        if (map == 2) { dt[u].vbase = s; dt[u].xbits = 0; }
-        else if (map == 1) { dt[u].vbase = of_base(s); dt[u].xbits = (uint8_t)of_xbits(s); }
-        else { dt[u].vbase = vcode_base(s); dt[u].xbits = (uint8_t)vcode_xbits(s); }
-        dt[u].nb = (uint8_t)nb; dt[u].nstate = (uint16_t)((n << nb) - L);
+        uint32_t nb = (uint32_t)(__builtin_clz(n) + bias); /* tlog - highbit(n) */
+        uint64_t e = base[s] | (uint64_t)nb << 40 | (uint64_t)((n << nb) - L) << 48;
+        memcpy(&dt[u], &e, 8); /* little-endian layout of fd_t: vbase, xbits, nb, nstate */
     }
 }
 

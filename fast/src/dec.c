@@ -149,13 +149,13 @@ static inline __attribute__((always_inline)) int seqs_run(dec_t *sp, dtab_t *tab
         uint16_t norm[FSE_MAXALPHA];
         if (kind[t] == 0) {
             if (!slog[k] || read_norm(&hb, norm, alpha[k], slog[k])) return -1;
-            fse_build_dt(norm, alpha[k], slog[k], k == 3 ? 2 : k == 2, tabs->dt[t]);
+            fse_build_dt(norm, alpha[k], slog[k], k, tabs->dt[t]);
             tabs->tlog[t] = slog[k]; tabs->valid[t] = 1;
         } else if (kind[t] == 2) {
             unsigned sym = hb_get(&hb, 7);
             if ((int)sym >= alpha[k]) return -1;
             memset(norm, 0, sizeof norm); norm[sym] = (uint16_t)(1u << slog[k]);
-            fse_build_dt(norm, alpha[k], slog[k], k == 3 ? 2 : k == 2, tabs->dt[t]);
+            fse_build_dt(norm, alpha[k], slog[k], k, tabs->dt[t]);
             tabs->tlog[t] = slog[k]; tabs->valid[t] = 1;
         } else if (kind[t] == 1 && (!tabs->valid[t] || tabs->tlog[t] != slog[k])) return -1;
     }
@@ -172,7 +172,7 @@ static inline __attribute__((always_inline)) int seqs_run(dec_t *sp, dtab_t *tab
     const fd_t *dlo = tabs->dt[T_LO];
     rb_refill(&r);
     uint32_t sl = rb_get(&r, (unsigned)slog[0]), sm = rb_get(&r, (unsigned)slog[1]), so = rb_get(&r, (unsigned)slog[2]), sx = rb_get(&r, (unsigned)slog[3]);
-    uint32_t plb = 0, pmb = 0;
+    uint32_t pc = 0; /* ll_ctx of the previous sequence */
     /* Sequences are decoded in chunks into a small array (stage 1), their distances are resolved with a prefetch of each
      * match source (stage 2), then they are executed (stage 3). This keeps the serial FSE chain free of the copy loops'
      * mispredicted branches and gives the prefetches a chunk's worth of lead time. */
@@ -182,14 +182,11 @@ static inline __attribute__((always_inline)) int seqs_run(dec_t *sp, dtab_t *tab
     struct { uint32_t ll, ml, d; } q[CH];
 #define SEQ(LAST, J) do { \
         rb_refill(&r); \
-        uint32_t cl = ll_ctx(plb, pmb); \
-        fd_t el = dl[cl][sl]; \
+        fd_t el = dl[pc][sl]; \
         if (!(LAST)) sl = (el.nstate + rb_get(&r, el.nb)) & FSE_MAXSTATE; \
-        uint32_t cm = ml_ctx(el.vbase); \
-        fd_t em = dm[cm][sm]; \
+        fd_t em = dm[(el.nstate >> 11) & 7][sm]; \
         if (!(LAST)) sm = (em.nstate + rb_get(&r, em.nb)) & FSE_MAXSTATE; \
-        uint32_t co = of_ctx(el.vbase, em.vbase); \
-        fd_t eo = dof[co][so]; \
+        fd_t eo = dof[((em.nstate >> 11) & 3) | ((el.nstate >> 12) & 4)][so]; \
         if (!(LAST)) so = (eo.nstate + rb_get(&r, eo.nb)) & FSE_MAXSTATE; \
         uint32_t low = 0; \
         if (eo.vbase >= 16) { \
@@ -197,7 +194,7 @@ static inline __attribute__((always_inline)) int seqs_run(dec_t *sp, dtab_t *tab
             low = ex.vbase; \
             sx = (ex.nstate + rb_get(&r, ex.nb)) & FSE_MAXSTATE; \
         } \
-        plb = el.vbase; pmb = em.vbase; \
+        pc = ((el.nstate >> 14) & 1) | ((em.nstate >> 12) & 2); /* = ll_ctx(el.vbase, em.vbase) */ \
         /* refill only if the window cannot hold the extra bits */ \
         if (r.consumed + el.xbits + em.xbits + eo.xbits > 64) rb_refill(&r); \
         q[J].ll = el.vbase + rb_get(&r, el.xbits); \
