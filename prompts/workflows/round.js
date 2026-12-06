@@ -4,6 +4,7 @@ export const meta = {
   phases: [
     { title: 'Propose', detail: 'one agent per approved job, each in its own git worktree, scored by the trusted VM scorer' },
     { title: 'Integrate', detail: 're-score claims, combine improvers, merge into main, append the climb journal' },
+    { title: 'Port', detail: 'round 5 on: carry the ideas accepted on one track to another, each kept only under that track own rule' },
   ],
 }
 
@@ -45,7 +46,7 @@ Rules:
 - Generic only: no detection of specific corpus files (no file sizes, hashes, magic strings or tables tuned on Silesia content). A held-out corpus you cannot see checks that gains generalise.
 - Output stays self-contained. The decoder stays bounds-checked on malformed input: it never crashes and never reads or writes out of bounds. Single-threaded C (gnu11), libc and libm only. ARM NEON intrinsics are allowed only with a portable #else path.
 - Do not modify bench/. Makefile changes are limited to the CFLAGS of your own track.
-- Keep speeds a few % above the gates: the three VMs differ by up to about 6% and timings jitter, and the integrator re-measures every claim on one fixed VM.
+- Keep speeds a few % above the gates: the three VMs differ by up to about 6% and timings jitter, and the integrator re-measures every claim ${A.scoreAll ? 'on all three VMs and uses the averages' : 'on one fixed VM'}.
 - Never touch main, other worktrees, or sudo. /srv on the VM holds the held-out corpus and is readable by root only: do not list or read it.
 - Never open or edit prompts.md, anything under prompts/, or results/: they hold the owner's notes and held-out data, which must stay unseen. Never edit README.md or bench/. If you have questions for the owner, or suggestions, put them in your returned summary or notes; the main agent asks the owner.
 - Git: stage explicit paths (never -A or .), use conventional commit messages, and commit after each working step. Do not use em-dashes in anything you write (code comments, commits).`
@@ -87,7 +88,7 @@ What to do: ${job.detail}
 The current best for this track on main: ${bestLine(job.track)}
 Per-file picture of the current best against the competitor (bytes):
 ${A.perfile[job.track] || 'n/a'}
-Past attempts, one JSON line each: ${REPO}/climb/${job.track}.jsonl. Read it first, and do not repeat a failed idea without a concrete reason.
+Past attempts, one JSON line each: ${REPO}/climb/${(A.journalOf || {})[job.track] || job.track}.jsonl${(A.journalOf || {})[job.track] ? ` (the ${A.journalOf[job.track]} track's journal: your track started as a copy of it)` : ''}. Read it first, and do not repeat a failed idea without a concrete reason.
 ${setup}
 Loop: implement, run \`bench/score ${job.track} ${wt}\`, adjust. Use at most ${job.maxRuns} score runs. Keep the best variant you measured committed at the branch tip, even if it does not beat the current best; the attempt is still recorded.
 ${ret}`
@@ -113,7 +114,7 @@ function integratorPrompt(track, cands) {
 
 You integrate round ${R} for track "${track}". ${cur}
 Candidate results from this round's jobs follow. They are claims: only scores you run yourself count.
-${A.integratorTimeLimit ? A.integratorTimeLimit + '\n' : ''}${A.scoreAll ? `Measure everything with \`bench/score-all\` (give it a Bash timeout of 1800000 ms; if a call is cut off by the timeout, run it again). It scores the tree on all three VMs at once and prints one JSON object: c_mbps and d_mbps are the averages over the VMs (c and d also give min and max, per_vm each VM's result), and ok needs a round trip and identical sizes on every VM and average speeds that clear the track's gates. Every comparison below uses those averages. Every score you run, in every step below, is \`${SC} ...\`. If a VM cannot be reached, stop, and report it in notes with improved false.
+${A.integratorTimeLimit ? A.integratorTimeLimit + '\n' : ''}${A.scoreAll ? `Measure everything with \`bench/score-all\` (give it a Bash timeout of 600000 ms; it returns within about 9 minutes). If its err starts with "busy", a VM stayed busy too long: that is not a measurement, so run it again. It scores the tree on all three VMs at once and prints one JSON object: c_mbps and d_mbps are the averages over the VMs (c and d also give min and max, per_vm each VM's result), and ok needs a round trip and identical sizes on every VM and average speeds that clear the track's gates. Every comparison below uses those averages. Every score you run, in every step below, is \`${SC} ...\`. If a VM cannot be reached, stop, and report it in notes with improved false.
 ` : ''}${A.scoreAll && b ? `Before step 1, score main's ${track} code: \`${SC} ${track} ${REPO}\`. Its total_out must equal ${b.total_out}; if it does not, stop, and report it in notes with improved false. Use its ok, c_mbps and d_mbps as the current best's in the rule below. If its ok is false, or its c_mbps or d_mbps is more than 6% below the values above, wait 90 s and score it again, up to 3 tries in all: the VMs have short slow spells. Use the first try that is within 6%. If none is, stop, and report it in notes with improved false.
 ` : ''}${!A.scoreAll && host ? `Measure everything on one VM, so every comparison shares a machine: every score you run, in every step below, is \`${SC} ...\`. If that VM cannot be reached, do not switch VMs: stop, and report it in notes with improved false.
 ` : ''}${!A.scoreAll && host && b ? `Before step 1, score main's ${track} code on that VM: \`${SC} ${track} ${REPO}\`. Its total_out must equal ${b.total_out}; if it does not, stop, and report it in notes with improved false. Use its ok, c_mbps and d_mbps as the current best's in the rule below. If its ok is false, or its c_mbps or d_mbps is more than 6% below the values above, wait 90 s and score it again, up to 4 tries in all (busy results do not count): the VMs have short slow spells. Use the first try that is within 6%. If none is, that VM is not measuring normally: stop, and report it in notes with improved false.
@@ -160,14 +161,17 @@ await parallel((A.tracks || ['max', 'fast']).map(track => async () => {
 // Round 5 on: A.port = {from, to}. The ideas accepted on track "from" (ultra, a copy of max at the round's start) are
 // ported to track "to" (max) by one more integrator, which keeps each only if "to"'s own gates and rule still pass.
 const P = A.port, src = P && integration[P.from]
-if (src && src.improved && src.accepted.length) {
+if (src && src.improved && src.accepted.length && A.baseCommit) {
   phase('Port')
   const ids = src.accepted.filter(id => (results.find(r => r.id === id) || {}).track === P.from)
   const cands = ids.map(id => { const r = results.find(x => x.id === id); const j = A.jobs.find(x => x.id === id) || {}
     return { id, branch: r.branch, commit: r.commit, idea: j.idea, claimed_on_track: P.from, claimed_total_out: r.total_out } })
+  // if the target track also integrated in this run, the port starts from its new main code
+  const t = integration[P.to]
+  if (t && t.improved) A.best[P.to] = { commit: t.main_commit, total_out: t.total_out, c_mbps: t.c_mbps, d_mbps: t.d_mbps, ok: t.ok }
   const rw = `sed -e 's#^diff --git a/${P.from}/\\(.*\\) b/${P.from}/#diff --git a/${P.to}/\\1 b/${P.to}/#' -e 's#^\\(---\\|+++\\) \\([ab]\\)/${P.from}/#\\1 \\2/${P.to}/#'`
-  const portNote = `This step ports, it does not propose. Track "${P.from}" started round ${R} as a copy of "${P.to}" (main ${A.baseCommit}); its integrator accepted these jobs and merged them into main: ${ids.join(', ')} (final merge branch climb/r${R}-${P.from}-merge, which shows how their conflicts were resolved). Each candidate below is one of those jobs; it has no worktree for your track, so instead of step 1's re-score of a worktree, build each port yourself: in your merge worktree, apply the job's change to ${P.to}/ as a patch, \`git diff ${A.baseCommit} <its commit> -- ${P.from}/ | ${rw} | git apply --3way\`, resolve any conflict so the idea works in ${P.to}/, keep ${P.to}'s own stream magic and header, then score it. Steps 1 and 2 become: start climb/r${R}-${P.to}-merge at main, port the candidates one at a time in the order ${ids.join(', ')}, and keep each port only if the result improves on the running candidate by the rule below; otherwise \`git reset --hard\` back. ${P.note || ''}`
-  integration[P.to] = await agent(integratorPrompt(P.to, cands).replace('Steps:\n', `${portNote}\nSteps:\n`),
+  const portNote = `This step ports, it does not propose. Track "${P.from}" started round ${R} as a copy of "${P.to}" (main ${A.baseCommit}); its integrator accepted these jobs and merged them into main: ${ids.join(', ')} (final merge branch climb/r${R}-${P.from}-merge, which shows how their conflicts were resolved). Each candidate below is one of those jobs; it has no worktree for your track, so instead of step 1's re-score of a worktree, build each port yourself: in your merge worktree, apply the job's change to ${P.to}/ as a patch, \`git diff --no-renames --binary ${A.baseCommit} <its commit> -- ${P.from}/ | ${rw} | git apply --3way\`, resolve any conflict so the idea works in ${P.to}/, keep ${P.to}'s own stream magic and header, then score it. Steps 1 and 2 become: start climb/r${R}-${P.to}-merge at main, port the candidates one at a time in the order ${ids.join(', ')}, and keep each port only if the result improves on the running candidate by the rule below; otherwise \`git reset --hard\` back. ${P.note || ''}`
+  if (ids.length) integration[P.to] = await agent(integratorPrompt(P.to, cands).replace('Steps:\n', () => `${portNote}\nSteps:\n`),
     { ...((A.integratorTier || {})[P.to] === 'hard' ? HARD : STANDARD), label: `r${R}:port-${P.from}-to-${P.to}`, phase: 'Port', schema: INTEG })
   const it = integration[P.to]
   if (it) log(`${P.to} (ported from ${P.from}): improved=${it.improved} total_out=${it.total_out} c=${it.c_mbps} d=${it.d_mbps} accepted=[${it.accepted.join(',')}]`)

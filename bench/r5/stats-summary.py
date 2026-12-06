@@ -4,8 +4,9 @@ Every row is one codec on one file in one pass on one VM: one compress time and 
 and codec, a compress sample is the whole set's input bytes over the summed compress CPU time of one pass on one VM,
 and a decompress sample the same for one decompress run, so a codec gets VMs x passes compress samples and
 VMs x passes x RD decompress samples. The tables give the average, minimum and maximum of those samples (MB/s of CPU
-time, 1 MB = 1e6 bytes). A file on which a codec stopped (failed or timed out) on any VM is left out of that codec's
-totals on that set and named in the round-trip column. Sizes must be identical on every VM and pass; any difference is
+time, 1 MB = 1e6 bytes). A file on which a codec stopped (failed or timed out), did not round-trip, or has no row for
+some VM and pass is left out of that codec's totals on that set and named in the round-trip column; "vs xz -9e" is
+given only when both rows cover the same files. Sizes must be identical on every VM and pass; any difference is
 reported."""
 import collections, json, sys
 
@@ -42,7 +43,9 @@ for s in sets:
         W = [r for r in R if r['who'] == who]
         stopped = sorted({r['file'] for r in W if r['stopped']})
         broken = sorted({r['file'] for r in W if not r['stopped'] and not r['ok']})
-        good = [f for f in files if f not in stopped]
+        runs = {(r['vm'], r['pass']) for r in W}   # every (VM, pass) this codec ran; each file needs a row in each
+        missing = sorted(f for f in files if f not in stopped and len({(r['vm'], r['pass']) for r in W if r['file'] == f}) < len(runs))
+        good = [f for f in files if f not in stopped and f not in broken and f not in missing]
         sizes = collections.defaultdict(set)
         for r in W:
             if not r['stopped']:
@@ -63,14 +66,16 @@ for s in sets:
                     vd.append(tin / 1e6 / max(sum(P[f]['d'][i] for f in good), 1e-9))
             per_vm[vm] = (stat(vc), stat(vd), len(vc), len(vd))
             cs += vc; ds += vd
-        res[who] = dict(bytes=out, files=len(good), c=stat(cs), d=stat(ds), nc=len(cs), nd=len(ds), stopped=stopped,
-                        broken=broken, varying=varying, per_vm=per_vm)
+        res[who] = dict(bytes=out, files=len(good), fileset=good, c=stat(cs), d=stat(ds), nc=len(cs), nd=len(ds),
+                        stopped=stopped, broken=broken, missing=missing, varying=varying, per_vm=per_vm)
     xz = res.get('xz-9e')
     for who in order:
         a = res[who]
-        vs = f"{100 * (a['bytes'] / xz['bytes'] - 1):+.2f}%" if xz and xz['files'] == a['files'] and xz['bytes'] else ''
-        rt = 'all files' if not a['stopped'] and not a['broken'] else '; '.join(
-            ([f"stopped on {', '.join(a['stopped'])}"] if a['stopped'] else []) + ([f"BROKEN on {', '.join(a['broken'])}"] if a['broken'] else []))
+        vs = f"{100 * (a['bytes'] / xz['bytes'] - 1):+.2f}%" if xz and xz['fileset'] == a['fileset'] and xz['bytes'] else ''
+        notes = [f"{k} on {', '.join(a[k])}" for k in ('stopped', 'broken', 'missing') if a[k]]
+        rt = 'all files' if not notes else '; '.join(notes).replace('broken on', 'BROKEN on').replace('missing on', 'rows missing on')
+        if notes:
+            rt += ' (left out of this row)'
         if a['varying']:
             rt += f"; SIZE DIFFERS between runs on {', '.join(a['varying'])}"
         print(f"| {who} | {a['bytes']:,} | {vs} | {fmt(a['c'], 2)} | {fmt(a['d'], 1)} | {a['nc']} / {a['nd']} | {rt} |")

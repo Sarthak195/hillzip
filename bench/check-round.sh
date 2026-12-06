@@ -7,7 +7,7 @@
 set -uo pipefail
 BASE=$1; R=$2
 echo "== files outside the tracks and climb/ changed since $BASE (must be empty):"
-git diff --name-only "$BASE" HEAD -- . ':!max' ':!fast' ':!climb'
+git diff --name-only "$BASE" HEAD -- . ':!max' ':!fast' ':!ultra' ':!climb'
 echo "== integrator commits (non-merge) on climb/r$R-*-merge:"
 for b in $(git for-each-ref --format='%(refname:short)' "refs/heads/climb/r$R-*-merge"); do
   echo "-- $b"; git log --no-merges --format='   %h %s' "$b" --not $(git for-each-ref --format='%(refname:short)' "refs/heads/climb/r$R-*" | grep -v -- '-merge$')

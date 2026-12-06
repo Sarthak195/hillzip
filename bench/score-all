@@ -3,20 +3,21 @@
 # usage: bench/score-all <max|fast|ultra> [tree=.]   -> one JSON object on stdout
 # Runs bench/score pinned to each VM (HZ_HOST), all at the same time; each run holds its own VM's exclusive lock,
 # so no two measurements share a VM. A VM that answers "busy" is asked again until HZ_ALLWAIT seconds (default
-# 1800) have passed. Output: ok (round trip on every VM, identical sizes on every VM, and the AVERAGE speeds clear
+# 300, so a whole call stays under a 10-minute tool timeout) have passed; then err starts with "busy", which is not
+# a measurement: run it again. Output: ok (round trip on every VM, identical sizes on every VM, and the AVERAGE speeds clear
 # the track's gates), total_out, c_mbps and d_mbps (averages over the VMs), c and d ({avg, min, max}),
 # per_vm (each VM's result), gates, files (from the first VM), err.
 set -uo pipefail
-TRACK=${1:?usage: bench/score-all <max|fast|ultra> [tree]}; TREE=${2:-.}
+TRACK=${1:?usage: bench/score-all <max|fast|ultra> [tree]}; TREE=$(cd "${2:-.}" && pwd) || exit 1
 cd "$(dirname "$0")/.." || exit 1
 read -r -a HOSTS <<< "${HZ_HOSTS:-hzb hzb2 hzb3}"
-D=$(mktemp -d); trap 'rm -rf "$D"' EXIT
+D=$(mktemp -d); trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$D"' EXIT
 one() {
   local h=$1 t0=$SECONDS
   while :; do
     HZ_HOST=$h bench/score "$TRACK" "$TREE" > "$D/$h.json" 2> "$D/$h.err"
     grep -q '"err":"busy' "$D/$h.json" || return 0
-    [ $((SECONDS - t0)) -ge "${HZ_ALLWAIT:-1800}" ] && return 0
+    [ $((SECONDS - t0)) -ge "${HZ_ALLWAIT:-300}" ] && return 0
     sleep $((20 + RANDOM % 20))
   done
 }
@@ -39,7 +40,9 @@ c = st([r['c_mbps'] for r in good]); dd = st([r['d_mbps'] for r in good])
 sizes = {r['total_out'] for r in good}
 g = (good[0] if good else per[0]).get('gates', {})
 err = None
-if len(good) < len(per):
+if any('busy' in str(r.get('err')) for r in per if not r.get('roundtrip_ok')):
+    err = 'busy: a VM stayed busy; not a measurement, run again'
+elif len(good) < len(per):
     err = 'no round trip on: ' + ', '.join(f"{r['host']} ({r.get('err')})" for r in per if not r.get('roundtrip_ok'))
 elif len(sizes) > 1:
     err = f'sizes differ between VMs: {sorted(sizes)}'
