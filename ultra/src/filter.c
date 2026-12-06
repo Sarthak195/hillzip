@@ -3,8 +3,10 @@
  *  - TD: byte-plane split at stride s, then a delta inside each plane.
  *  - S16: 16-bit samples predicted from the left (or by the median edge detector for images),
  *    residual zigzagged and split into byte planes.
- *  - REC: fixed-length records (a table of structs, a star catalogue, ...): the span is transposed into one column per
- *    record byte, and every column is stored either raw or as the difference from the previous record's byte.
+ *  - REC: fixed-length records (a table of structs, a star catalogue, ...): columns that are better as the difference from
+ *    the previous record's byte get it, and columns no model compresses move to the end of each record.
+ *  - ND: 32- or 64-bit words (integers, or floats mapped to ordered integers): numeric delta, zigzag, split into byte planes.
+ *  - CSV: rows with one delimiter and a fixed field count become one stream per column.
  * All filters keep the length, so LZ positions stay the same. */
 #include <stdlib.h>
 #include <string.h>
