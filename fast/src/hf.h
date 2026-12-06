@@ -21,7 +21,7 @@
  *        sequence are the block's tail. Repeat offsets persist across blocks. */
 #define HF_MAGIC0 'H'
 #define HF_MAGIC1 'F'
-#define HF_VERSION 2
+#define HF_VERSION 3 /* 3: 2D 16-bit filter rows start from the pixel above, FSE table logs <= 8 */
 #define HF_HEADER_SIZE 15
 
 #define HF_BLOCK_LOG 17
