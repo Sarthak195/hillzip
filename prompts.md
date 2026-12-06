@@ -247,6 +247,15 @@ After the check (section 3b, "paca v4 check"), the agent asked before pushing:
 |---|---|---|
 | The paca v4 check is committed locally as 2 commits on main (5ab867f, dca6d86): a new README section 'paca v4, pushed after the submission', results/v4/, bench/v4/, prompts.md with your prompt and decisions 53-61, and a dated JIT correction in results/paca/NOTES.md. The secret scan is clean, and all 3 VMs are stopped (not deleted). Push to github.com/Sarthak195/hillzip? | Push now (Recommended): Log this question and your answer in prompts.md, commit, then push main to the public repo. The public README then shows that v4 -10 beats max on size, and the one-line cause of paca's MinGW bug. / I'll review first: Leave the commits local. You read the README section and results/v4/summary.md, then tell me what to change or to push. / Don't push: Keep the v4 check local only. The public repo stays at the pre-v4 version. | **Push now (Recommended)** |
 
+**Me (6 Dec, after the v4 check was pushed):**
+> raise multiple issues in paca regarding this along with process to recreate those issues
+
+The agent checked that paca had no newer commit and no open issues, then wrote one script (bench/issues/verify-repros.sh) to run every proposed reproduction from a fresh clone, as hzext, before posting. Starting the VM was blocked by the permission check again, so it asked:
+
+| Question | Options | My answer |
+|---|---|---|
+| Before posting the paca issues, can I start the bench VM hillzip-bench (stopped now) to run each issue's reproduction steps exactly as written? It would build from a fresh clone of runablehq/paca at d49c133 as user hzext. That takes about 30 to 45 min, and I stop the VM afterwards (stop, not delete). The issues: (1) x86 filter corrupts output and can hang the encoder, (2) the decoder never checks the original-data CRC, (3) the default gcc build fails on Linux aarch64, (4) UBSan reports on valid input, (5) the holdout gain comes almost all from two generated files, (6) make test-c always prints PASS. | Start, verify, stop (Recommended): Start hillzip-bench, run bench/issues/verify-repros.sh as hzext, stop the VM, then post issues whose steps were confirmed / Post without re-running: Skip the VM and post using the evidence we already have; the steps as written in the issues would not have been run end to end | **Start, verify, stop (Recommended)** |
+
 
 ## 3b. Round plans I approved
 
@@ -482,6 +491,24 @@ The main agent's checks: its re-score of main on hzb3 matched (48,760,783 B, 2.4
 - **Fuzz.** Two rounds, 51,000 corrupted streams over levels 1, 6, 8, 9 and 10 (24,000 with paca's checksums recomputed so they reach the block decoders). No AddressSanitizer report, crash or hang, through the normal build and through an ASan build of paca's portable C path for -1, -6 and -8. UBSan: misaligned struct accesses and one null-pointer offset on valid streams, nothing new on corrupted ones. Round 1 had two gaps that round 2 closed (decision 60): the checksum repair did not know Turbo frames, and the UBSan build could not decode valid -6, -8 and -9 streams. The agent found the second one only when it read round 1's warnings afterwards: the harness had warned and carried on.
 - **Mistakes on the way, none of which changed a measurement.** Two scripts the agent patched with Python on Windows reached the VMs with Windows line endings, so the first launch measured nothing; the agent caught it in the logs and relaunched. The cleanup before the relaunch killed its own shell (its `pkill -f` pattern matched its own command line). That left a done marker from the failed launch, so the stall watchdog exited and the fuzz jobs started waiting early. The fuzz waits on the same exclusive lock as the benchmarks, so nothing overlapped, and the watchdog was restarted before the MinGW slice ran.
 
+**Issues raised on paca** (6 Dec, at my request in section 3: "raise multiple issues in paca regarding this along with process to recreate those issues"). Posted from my GitHub account as runablehq/paca #1 to #6, after the agent re-ran every reproduction on hillzip-bench from a fresh clone at d49c133, as hzext (`bench/issues/`, `results/issues/`). The VM was stopped afterwards.
+- **Re-running the steps as written changed the issues.** The x86 filter bug affects levels -3 to -9, not only -6, -8 and -9: -3, -4, -5 and -7 had never been tested. The hang does not need the 50 MB slice: its first 1 MiB is enough (prefix bisection), and no single file from the package hangs on its own, because the filter uses the block's position in the input. The fuzz's one null-pointer report did not reproduce on the input the agent re-checked (the first 1 MiB of the MinGW tar). The fuzz's valid set also had Silesia excerpts and random bytes, and the report was never traced to one input, so the UBSan issue leaves it out.
+- **The one-line fix would break old archives.** A follow-up run cross-decoded streams between the unpatched and the fixed build. For x86 input, each decoder reads the other's streams wrong (27 to 1,274 bytes), still with exit 0; other input gives identical streams. So issue #1 proposes a new transform id or format version instead of the bare flip.
+- **The six issues.**
+  - #1: x86 filter skip test reversed, giving wrong output with exit 0 and an encoder that never finishes.
+  - #2: `paca d` never checks the stored CRC32C of the original data.
+  - #3: the default gcc build fails on Linux aarch64; the same error appears in paca's own CI.
+  - #4: UBSan reports misaligned access, from 64-byte-aligned structs allocated with `calloc`.
+  - #5: 99.5% of -10's holdout gain over xz -6 comes from two generated files (a reporting suggestion).
+  - #6: `make test-c` prints PASS even when the round trip fails.
+- **How they were written** (`prompts/workflows/paca-issues.js`, section 5).
+  - A drafter per issue, working from `results/issues/facts.md` and the VM logs.
+  - Then a fact checker and a maintainer-view reviewer per draft.
+  - An Opus judge on each draft with a blocking problem (all six had one).
+  - One fix round, then one consistency pass over all six.
+  - The agent then checked every line reference and CI claim itself and applied the consistency fixes.
+  - The issues name no other project, link nothing in this repo and contain no personal details.
+
 ## 4. Decision log
 
 | # | Decision | Made by | Why |
@@ -547,6 +574,10 @@ The main agent's checks: its re-score of main on hzb3 matched (48,760,783 B, 2.4
 | 59 | Fuzz round 1: levels 1, 6, 8, 9 and 10, 300 cases per family, seed and level, an ASan build of paca's portable C path for -1, -6 and -8, and a tenth seed from the blind MinGW slice | Agent | ASan cannot see inside paca's hand-written assembly or its JIT code, so the portable build puts the same decoders through ASan in C |
 | 60 | One fix round for the fuzz: CRC repair for Turbo frames, and `-fno-sanitize=function` in the UBSan build | Agent | Round 1's repair only knew the PACA frame, so -1 got no repaired cases. clang's function-type check made the UBSan build fail to decode valid -6, -8 and -9 streams (paca's JIT copies compiled code), which hid those levels from UBSan |
 | 61 | Keep "Against paca" as measured against -9, put v4 in its own README section, and point to it from the summary paragraph | Agent | The earlier comparison is still correct for -9; v4 -10 changes which codec is smallest, so the summary now says so |
+| 62 | Raise six issues on paca, each with copy-paste reproduction steps | Me ("raise multiple issues in paca regarding this along with process to recreate those issues") | See section 3b, "Issues raised on paca" |
+| 63 | Re-run every reproduction from a fresh clone on a VM before posting | Agent, VM start approved by me ("Start, verify, stop") | A public issue whose steps do not reproduce wastes the maintainers' time. The re-run widened #1 to levels -3 to -9 and left out a sanitizer finding it could not reproduce from a public input |
+| 64 | Propose a versioned fix for the x86 filter, not the one-line flip | Agent | Cross-decoding showed the flip silently breaks existing x86 archives |
+| 65 | Keep the issues self-contained: no link to this repo, no other project named | Agent | Privacy default for outside services; the steps need nothing from this repo |
 
 ## 5. Agent-written briefs for sub-agents
 
@@ -567,3 +598,4 @@ The exact prompts the main agent gave its sub-agents, in full, are in [`prompts/
 | [final-inside-compressors.md](prompts/agents/final-inside-compressors.md): read both tracks' code and draft the README's "Inside the compressors" section, each claim with a file and line | Sonnet | Draft checked by the main agent against the code before use |
 | [round-04.args.json](prompts/workflows/round-04.args.json) with [round.js](prompts/workflows/round.js) at bbad08f: round 4, four fast jobs aimed at paca -9 with the round's own acceptance rule | Sonnet for all five agents | See section 3b, "Round 4" |
 | [paca-v4-review.js](prompts/workflows/paca-v4-review.js): read-only review of paca v4 (integrity checks, the MinGW corruption, Linux build and JIT, benchmark fairness, decoder safety, v4's own numbers), 2 skeptics per finding that mattered (at most 3 per reader), a judge on split votes or high-severity findings (at most 4), then a synthesis with a VM test plan | Opus for 2 readers (MinGW root cause; JIT and Turbo safety) and the 4 judges, 6 of 46 agents; Sonnet for the other 5 readers, all 34 skeptics and the synthesis | `results/v4/review.json`: 8 findings confirmed, 6 left unresolved at the judge cap (logged by the script). The unresolved explanation of the MinGW corruption was then confirmed on a VM (section 3b) |
+| [paca-issues.js](prompts/workflows/paca-issues.js): six GitHub issues for runablehq/paca. A drafter per issue worked from `results/issues/facts.md` and the VM logs. Each draft then got a fact checker and a maintainer-view reviewer, an Opus judge when a reviewer raised a blocking problem, and one fix round. A final consistency pass covered all six. | Opus for the 6 judges (6 of 31 agents; every draft had at least one blocking problem). Sonnet for the 6 drafters, 12 reviewers, 6 fixers and the consistency pass | `results/issues/workflow-result.json`. The judges upheld every blocking problem, most of them claims that went beyond the logs (an unlogged '100% CPU', a script presented as run when it was assembled). The main agent then checked the line references and CI claims, applied the 5 consistency fixes and posted the issues as #1 to #6 |
