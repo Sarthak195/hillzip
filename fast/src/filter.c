@@ -136,7 +136,11 @@ static inline __attribute__((always_inline)) void pl_run(uint16_t *o, const uint
     unsigned a = o[i - ch];
     for (; i < m; i++) {
         unsigned z = (unsigned)(lo[i] | hi[i] << 8), d = (z >> 1) ^ (0u - (z & 1));
-        a = (uint16_t)(pl_pred(a, o[i - w], o[i - w - 1], k) + d);
+        /* ((4 + k)(a + b) - 2kc) >> 3 == a + (((k - 4) a + (4 + k) b - 2kc) >> 3): the part that does not depend on a is off the chain */
+        int t = (4 + k) * (int)o[i - w] - 2 * k * (int)o[i - w - 1];
+        int v = k == 0 ? (int)(a + o[i - w]) >> 1 : (int)a + (((k - 4) * (int)a + t) >> 3);
+        v = v < 0 ? 0 : v > 65535 ? 65535 : v;
+        a = (uint16_t)((unsigned)v + d);
         o[i] = (uint16_t)a;
     }
 }
