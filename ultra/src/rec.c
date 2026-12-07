@@ -10,7 +10,7 @@
 #define REC_LMAX 4096        /* longest record length looked for */
 #define REC_LMIN 9           /* shortest: shorter strides are the element sizes of the generic coder's word filters */
 #define REC_MINN 65536u      /* smallest input considered */
-#define REC_MINRATE 0.17     /* repeat rate at the record length, at least */
+#define REC_MINRATE 0.18     /* repeat rate at the record length, at least */
 #define REC_MAXPX 0.965      /* the column proxy must be at most this fraction of the order-0 entropy */
 #define REC_MAXREGION ((size_t)256 << 20) /* largest region coded */
 #define REC_NCAND 12         /* stride candidates (by repeat rate) judged by the column-entropy proxy */

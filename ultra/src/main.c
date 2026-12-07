@@ -28,7 +28,7 @@
 #define T_BWT_OUT 50e-9
 /* typed records are tried in full when their estimated size is below this multiple of the generic coder's on a slice */
 #ifndef REC_TRIAL_RATIO
-#define REC_TRIAL_RATIO 1.15
+#define REC_TRIAL_RATIO 1.05
 #endif
 #ifndef REC_SURE_RATIO
 #define REC_SURE_RATIO 0.9
@@ -183,10 +183,11 @@ static int compress_container(uint8_t *in, size_t n, int allow_rec, uint8_t **co
         int r = rec_plan_make(in, n, &rp);
         if (r < 0) return -1;
         if (r == 1) { /* does the typed coding look better than the generic coder on a slice of the records? */
-            size_t so, sl; hz_params p = hz_params_default();
+            size_t so, sl, ls = 0;
             rec_plan_trial(rp, &so, &sl);
-            size_t ls = lz_size(in + so, sl, &p);
-            double lbpb = ls == (size_t)-1 ? 0 : 8.0 * (double)ls / (double)sl;
+            uint8_t *sc = (uint8_t *)malloc(sl), *sb = NULL; /* the generic coder, filters included, on a copy of the slice */
+            if (sc) { memcpy(sc, in + so, sl); if (compress_container(sc, sl, 0, &sb, &ls) < 0) ls = 0; free(sb); free(sc); }
+            double lbpb = ls == 0 ? 0 : 8.0 * (double)ls / (double)sl;
             if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: records plan %.3f bpb, generic on a slice %.3f bpb\n", rec_plan_bpb(rp), lbpb);
             if (lbpb == 0 || rec_plan_bpb(rp) > REC_TRIAL_RATIO * lbpb) { rec_plan_free(rp); rp = NULL; r = 0; }
             else sure = rec_plan_bpb(rp) < REC_SURE_RATIO * lbpb; /* so clearly better that the generic coder is not run on the whole input */
