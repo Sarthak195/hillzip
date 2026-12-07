@@ -1,5 +1,7 @@
 /* filter.c: per-block reversible pre-filters, chosen by cheap statistics.
- *  - x86 BCJ: rel32 targets of CALL/JMP (E8/E9) become absolute addresses.
+ *  - x86 BCJ: rel32 targets of CALL/JMP (E8/E9) become absolute addresses; in x86-64 code also the displacements of
+ *    [rip+disp32] operands (MOV/LEA/CALL/JMP). A 32-bit mask per block says which 8 KiB slices are converted.
+ *  - ARM64 BCJ: BL and ADRP targets become absolute (a 16-bit mask per block says which 16 KiB slices).
  *  - TD: byte-plane split at stride s, then a delta inside each plane.
  *  - S16: 16-bit samples predicted from the left (or by the median edge detector for images),
  *    residual zigzagged and split into byte planes.
@@ -9,7 +11,6 @@
  *  - CSV: rows with one delimiter and a fixed field count become one stream per column.
  * All filters keep the length, so LZ positions stay the same. */
 #include <stdlib.h>
-#include <stdio.h>
 #include <string.h>
 #include <math.h>
 #if defined(__ARM_NEON)
@@ -38,10 +39,7 @@ enum { FM_NONE = 0, FM_BCJ = 1, FM_TD = 2, FM_S16 = 8, FM_S16_2D = 9, FM_S16_ST 
 #define ND_SAMPLE 8192
 #define ND_FRAC 0.97        /* word delta planes need this fraction of the entropy of plain planes to be tried */
 #define REC_NEST 16384 /* records the flag choice looks at */
-#ifndef FLT_SLICE
-#define FLT_SLICE ((size_t)1 << 16)
-#endif
-/* trials of the record, word and delimited-text filters run on a slice this long */
+#define FLT_SLICE ((size_t)1 << 16) /* trials of the record, word and delimited-text filters run on a slice this long */
 #define FLT_RMIN 9     /* shortest record length considered: shorter ones are the strides of the TD and S16 filters */
 #define FLT_RMAX 1024  /* longest record length considered */
 static const unsigned char FLT_STRIDE[] = { 1, 2, 3, 4, 6, 8 };
@@ -50,12 +48,12 @@ static const unsigned char FLT_STRIDE[] = { 1, 2, 3, 4, 6, 8 };
 /* ---- x86 BCJ ----
  * CALL/JMP (E8/E9 rel32): when the top byte of the 32-bit displacement is 00 or FF, the displacement
  * becomes an absolute address (low 25 bits, sign kept in the top byte). Conditional jumps (0F 8x) were
- * tried and are worse as absolute addresses.
+ * tried again with 8 KiB slice masks and are still worse as absolute addresses (+0.4% on nvim x86-64, +3% on a GHC binary).
  * A visited E8/E9 that was not converted looked at the byte 4 positions on. A later conversion within
  * 3 bytes rewrites that byte, and the decoder must still see the opcode as unconverted. So when such
  * opcodes precede a conversion, the address is walked through the (permutation) conversion again until
  * the bytes they inspect are neither 00 nor FF; the decoder walks back the same way.
- * mode 0: statistics only (p is not modified), 1: encode, 2: decode. */
+ * mode 1: encode, 2: decode; only slices whose bit is set in mask are converted. */
 /* per-slice statistics: c candidates, rr/ra repeated as displacement/absolute */
 typedef struct { unsigned c, rr, ra; unsigned sc[32], srr[32], sra[32]; } bstat;
 #define BCJ_M25 0x1FFFFFFu
@@ -109,13 +107,6 @@ static void a64_conv(uint8_t *p, size_t n, uint32_t base, int dec, uint32_t mask
             uint32_t v = w & 0x3FFFFFFu, a = pc >> 2;
             v = (dec ? v - a : v + a) & 0x3FFFFFFu;
             wr32(p + i, 0x94000000u | v);
-#ifdef A64_B
-        } else if ((w >> 26) == 0x05) {
-            uint32_t v = w & 0x3FFFFFFu, a = pc >> 2;
-            v = (dec ? v - a : v + a) & 0x3FFFFFFu;
-            wr32(p + i, 0x14000000u | v);
-#endif
-#ifndef A64_NOADRP
         } else if ((w & 0x9F000000u) == 0x90000000u) {
             uint32_t src = ((w >> 29) & 3) | ((w >> 3) & 0x001FFFFCu);
             if ((src + 0x00020000u) & 0x001C0000u) continue;
@@ -123,7 +114,6 @@ static void a64_conv(uint8_t *p, size_t n, uint32_t base, int dec, uint32_t mask
             src = (dec ? src - a : src + a) & 0x3FFFFu;
             w = (w & 0x9000001Fu) | (src & 3) << 29 | (src & 0x0003FFFCu) << 3 | ((0u - (src & 0x00020000u)) & 0x00E00000u);
             wr32(p + i, w);
-#endif
         }
     }
 }
@@ -234,17 +224,8 @@ static uint32_t slice_mask(const cands *cl, unsigned ns, uint8_t *tab /* 2 * 655
         unsigned s = cl->sl[k];
         sc[s]++; rr[s] += tab[h1] >= 2; ra[s] += tab[65536 + h2] >= 2;
     }
-    static int t0 = -1, td = 8;
-#ifdef HZ_FDBG
-    if (t0 < 0) { const char *e = getenv("HZ_T0"); t0 = e ? atoi(e) : 1; e = getenv("HZ_TD"); td = e ? atoi(e) : 16; }
-#else
-    t0 = 1; td = 16;
-#endif
     uint32_t m = 0;
-    for (unsigned s = 0; s < ns; s++) if ((int)(ra[s] > rr[s] ? ra[s] : rr[s]) >= t0 + (int)(sc[s] / td)) m |= 1u << s;
-#ifdef HZ_FDBG
-    if (getenv("HZ_FST")) { for (unsigned s = 0; s < ns; s++) fprintf(stderr, "%u/%u/%u ", sc[s], rr[s], ra[s]); fprintf(stderr, "m=%x%c", m, 10); }
-#endif
+    for (unsigned s = 0; s < ns; s++) if ((int)(ra[s] > rr[s] ? ra[s] : rr[s]) >= 1 + (int)(sc[s] / 16)) m |= 1u << s;
     return m;
 }
 
@@ -806,23 +787,14 @@ int filter_encode(uint8_t *buf, size_t n, uint8_t **side, size_t *side_n) {
             bstat bx, ba;
             cand_x86(p, L, base, &cl); cand_stat(&cl, tab, &bx);
             cand_a64(p, L, base, &cl); cand_stat(&cl, tab, &ba);
-#ifdef HZ_FDBG
-            if (getenv("HZ_FST")) { unsigned rc = 0; for (size_t i = 0; i + 3 <= L; i++) rc += (p[i] == 0x48 || p[i] == 0x4C) && (p[i + 1] == 0x8D || p[i + 1] == 0x8B || p[i + 1] == 0x89) && (p[i + 2] & 0xC7) == 0x05; fprintf(stderr, "ST c=%u rr=%u ra=%u rip=%u%c", bx.c, bx.rr, bx.ra, rc, 10); }
-#endif
             int px = bx.ra >= bx.rr + 32 + bx.c / 8, pa = ba.ra >= ba.rr + 32 + ba.c / 8 || (size_t)ba.c * 75 >= L; /* dense BL/ADRP words: a trial decides */
             if (px && (!pa || bx.ra - bx.rr >= ba.ra - ba.rr)) bt = rip_count(p, L) >= 32 + L / 8192 ? 3 : 1; /* 3: x86-64 */
             else if (pa) bt = 2;
-#ifdef HZ_FDBG
-            if (getenv("HZ_FORCE_A64")) bt = 2;
-#endif
         }
         if (bt) {
-            if (bt != btyp || bage >= 16 || bage < 0) {
+            if ((bt == 2) != (btyp == 2) || !btyp || bage >= 16 || bage < 0) { /* x86 and x86-64 blocks share a verdict */
                 bage = 0; bok = 0; btyp = bt;
                 size_t *bbp = &bbudget;
-#ifdef HZ_FDBG
-                if (getenv("HZ_SHARE")) bbp = &budget;
-#endif
                 if (*bbp >= 2 * L) {
                     *bbp -= 2 * L;
                     size_t raw = trial_with(p, L, FM_NONE, 0, base, smp, tmp, 0);
@@ -865,9 +837,6 @@ nobcj:;
         /* a nominee whose trials keep losing is tried less and less often (blocks to skip: 1, 3, 7, ... up to 63) */
         if (rl && rskip) { rskip--; rl = 0; }
         if (ndk && nskip) { nskip--; ndk = 0; }
-#ifdef HZ_FDBG
-        { const char *e = getenv("HZ_FOFF"); unsigned off = e ? (unsigned)atoi(e) : 0; if (off & 1) rl = 0; if (off & 2) ndk = 0; if (off & 4) cv = 0; if (off & 8) have_stride = 0; }
-#endif
         if (cv) rl = ndk = 0; /* delimited text is not a fixed-record or numeric-word table */
         if (!have_stride && !rl && !ndk && !cv) { hk = -1; hmode = FM_NONE; sb_put(&sb, FM_NONE); continue; }
         /* the statistics only nominate a stride or a record length; a quick LZ pass over the whole block decides.
@@ -920,9 +889,6 @@ nobcj:;
                     size_t sz = trial_with(p + so, SL, cm[c], ca[c], base + (uint32_t)so, smp, tmp, 1);
                     /* data the LZ pass already compresses well (repeats, zero runs) gains little in practice from a reordering
                      * that also hides repeats from earlier blocks, whatever a trial on one slice says */
-#ifdef HZ_FDBG
-                    if (getenv("HZ_FBLK")) fprintf(stderr, "TRIAL %zu mode %u raw %.3f sz %.3f best %.3f%c", b, cm[c], (double)raw / (double)SL, (double)sz / (double)SL, bratio * (double)raw / (double)SL, 10);
-#endif
                     double need = cm[c] == FM_REC ? REC_MIN_RAW : cm[c] == FM_CSV ? 0 : ND_MIN_RAW;
                     if (sz != (size_t)-1 && raw != (size_t)-1 && (double)raw >= need * (double)SL && (double)sz < (cm[c] == FM_REC ? 0.99 : 0.97) * (double)raw && (double)sz < bratio * (double)raw) { bratio = (double)sz / (double)raw; hmode = cm[c]; harg = ca[c]; }
                 }
@@ -946,9 +912,6 @@ nobcj:;
         mode = hmode; arg = harg;
         if (mode == FM_REC) {
             uint8_t fl[FLT_RMAX / 4];
-#ifdef HZ_FDBG
-            if (getenv("HZ_FBLK")) fprintf(stderr, "BLK %zu REC %u%c", b, arg, 10);
-#endif
             rec_choose(p, L, base, arg, fl);
             rec_fwd(p, L, base, arg, fl, tmp);
             unsigned fb = 2 * ((arg + 7) / 8);
@@ -971,9 +934,6 @@ nobcj:;
             continue;
         }
         if (mode != FM_NONE) {
-#ifdef HZ_FDBG
-            if (getenv("HZ_FBLK")) fprintf(stderr, "BLK %zu mode %u arg %u%c", b, mode, arg, 10);
-#endif
             apply_fwd(p, L, mode, arg, base, tmp, NULL);
             any = 1;
         }
@@ -981,9 +941,6 @@ nobcj:;
         if (mode == FM_S16_2D) { sb_put(&sb, arg & 0xFF); sb_put(&sb, arg >> 8); }
     }
     if (sb.fail) goto done;
-#ifdef HZ_FDBG
-    if (getenv("HZ_FDBG")) { for (size_t i = 0; i < sb.n; i++) fprintf(stderr, "%u ", sb.p[i]); fprintf(stderr, "%c", 10); }
-#endif
     if (any) { *side = sb.p; *side_n = sb.n; sb.p = NULL; }
     rc = 0;
 done:
