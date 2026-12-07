@@ -58,6 +58,9 @@
 #endif
 #define BWT_BAND_MAX ((size_t)16 << 20)
 #define BWT_BAND_BIG 0.03 /* the same for larger blocks, where the full LZ costs more */
+#ifndef BWT_BAND_BWT
+#define BWT_BAND_BWT 0.04 /* the band on BWT's side: a full LZ there is lost work */
+#endif
 
 /* An LZ coding of a block: coded bytes and token counts (scaled from the sample when estimated). */
 typedef struct { double out, lit, mat; } lz_est;
@@ -106,11 +109,14 @@ static int choose_block(const uint8_t *in, size_t n, const uint8_t *lin, size_t 
             le.out *= g; le.lit *= g; le.mat *= g;
         }
     }
-    if (!lexact && fabs(cost(bfin, t_bwt(n, bfin), lam) - cost(le.out, t_lz(n, &le, wrt), lam)) < (ln <= BWT_BAND_MAX ? BWT_BAND : BWT_BAND_BIG) * le.out) { /* close: code LZ in full and compare exactly */
-        free(lb); lb = NULL;
-        if (lz_compress(lin, ln, p, &lb, &ls) < 0) { free(bb); return -1; }
-        lz_last_counts(&lits, &mats); act |= 2;
-        le.out = (double)ls; le.lit = (double)lits; le.mat = (double)mats; lexact = 1;
+    if (!lexact) { /* close: code LZ in full and compare exactly (it is the output when it wins, so the band is wider on its side) */
+        double d = cost(bfin, t_bwt(n, bfin), lam) - cost(le.out, t_lz(n, &le, wrt), lam); /* > 0: LZ ahead */
+        if (d > 0 ? d < (ln > BWT_BAND_MAX ? BWT_BAND_BIG : BWT_BAND) * le.out : -d < BWT_BAND_BWT * le.out) {
+            free(lb); lb = NULL;
+            if (lz_compress(lin, ln, p, &lb, &ls) < 0) { free(bb); return -1; }
+            lz_last_counts(&lits, &mats); act |= 2;
+            le.out = (double)ls; le.lit = (double)lits; le.mat = (double)mats; lexact = 1;
+        }
     }
     o->tl = t_lz(n, &le, wrt); o->tb = t_bwt(n, bfin); o->save = le.out - bfin;
     if (cost(bfin, o->tb, lam) < cost(le.out, o->tl, lam)) {
