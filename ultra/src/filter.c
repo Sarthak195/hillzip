@@ -738,7 +738,7 @@ int filter_encode(uint8_t *buf, size_t n, uint8_t **side, size_t *side_n) {
     if (!tmp || !cnt || !tab || !smp || !wbuf) goto done;
     int hk = -1, hage = 0;           /* stride that last won/lost a trial, and how many blocks reused it */
     unsigned hmode = FM_NONE, harg = 0, hnd = 0, hrl = 0, hcv = 0;
-    int bage = -1, bok = 0, btyp = 0;          /* blocks since the last BCJ trial (-1: none in progress) and its verdict */
+    int bage = -1, bok = 0; unsigned btyp = 0;          /* blocks since the last BCJ trial (-1: none in progress) and its verdict */
     unsigned lrec = 0; uint8_t lfl[FLT_RMAX / 4]; /* the last FM_REC description written */
     unsigned rfail = 0, rskip = 0, nfail = 0, nskip = 0; /* consecutive lost trials of REC and ND, and blocks left to skip them */
     size_t budget = n / 4 + ((size_t)1 << 20); /* bytes the trials may compress: bounds the encoder slowdown */
@@ -752,17 +752,16 @@ int filter_encode(uint8_t *buf, size_t n, uint8_t **side, size_t *side_n) {
         /* executable code: the repeat statistics nominate x86 or ARM64 code; a trial confirms it at the start of a run of blocks,
          * and a mask of slices says which parts of the block look like code and are converted */
         unsigned bt = 0;
-        bstat bs;
         {
             static cands cl;
             bstat bx, ba;
             cand_x86(p, L, base, &cl); cand_stat(&cl, tab, &bx);
             cand_a64(p, L, base, &cl); cand_stat(&cl, tab, &ba);
             int px = bx.ra >= bx.rr + 32 + bx.c / 8, pa = ba.ra >= ba.rr + 32 + ba.c / 8 || (size_t)ba.c * 75 >= L; /* dense BL/ADRP words: a trial decides */
-            if (px && (!pa || bx.ra - bx.rr >= ba.ra - ba.rr)) { bt = 1; bs = bx; }
-            else if (pa) { bt = 2; bs = ba; }
+            if (px && (!pa || bx.ra - bx.rr >= ba.ra - ba.rr)) bt = 1;
+            else if (pa) bt = 2;
 #ifdef HZ_FDBG
-            if (getenv("HZ_FORCE_A64")) { bt = 2; bs = ba; }
+            if (getenv("HZ_FORCE_A64")) bt = 2;
 #endif
         }
         if (bt) {
