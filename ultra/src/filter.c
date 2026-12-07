@@ -22,7 +22,7 @@
 #define FLT_BLK ((size_t)1 << 18)
 #define FLT_SAMPLE ((size_t)1 << 15)
 #define FLT_TRIAL FLT_BLK
-enum { FM_NONE = 0, FM_BCJ = 1, FM_TD = 2, FM_S16 = 8, FM_S16_2D = 9, FM_S16_ST = 10, FM_REC = 11, FM_REC_SAME = 12, FM_ND = 13, FM_CSV = 17, FM_BCJ_M = 18, FM_A64 = 19, FM_A64_M = 20 }; /* FM_TD + k: stride FLT_STRIDE[k]; FM_S16_2D carries a u16 row width;
+enum { FM_NONE = 0, FM_BCJ = 1, FM_TD = 2, FM_S16 = 8, FM_S16_2D = 9, FM_S16_ST = 10, FM_REC = 11, FM_REC_SAME = 12, FM_ND = 13, FM_CSV = 17, FM_BCJ_M = 18, FM_A64 = 19, FM_A64_M = 20, FM_BCJ64 = 21, FM_BCJ64_M = 22 }; /* FM_TD + k: stride FLT_STRIDE[k]; FM_S16_2D carries a u16 row width;
  * FM_REC carries a u16 record length and one delta flag bit per column; FM_REC_SAME repeats the previous FM_REC description;
  * FM_ND + k (k < 4): numeric delta of 32-bit (k < 2) or 64-bit words, integers (k even) or floats mapped to ordered integers (k odd) */
 #define FLT_NND 4
@@ -126,6 +126,51 @@ static void a64_conv(uint8_t *p, size_t n, uint32_t base, int dec, uint32_t mask
 #endif
         }
     }
+}
+
+
+/* ---- x86-64 RIP-relative operands ----
+ * An instruction with a [rip+disp32] operand (ModRM mod 00, r/m 101: LEA, MOV and the like, CALL/JMP [rip+x]) gets its
+ * displacement turned into the absolute address (disp + position of the end of the displacement field), so the same global,
+ * string or import slot looks the same wherever it is used. The decision looks at prefix, opcode and ModRM only, which no conversion
+ * touches (a converted instruction is skipped whole), so the decoder makes the same decisions. */
+/* the position of the displacement of a [rip+disp32] operand of the instruction at i, or 0: optional REX.W, then MOV/LEA
+ * (8B, 8D, 89) with ModRM mod 00 r/m 101, or CALL/JMP [rip+x] (FF 15, FF 25) */
+static inline size_t rip_disp(const uint8_t *p, size_t i) {
+    size_t q = i;
+    unsigned b = p[q];
+    if ((b & 0xF8) == 0x48) b = p[++q];
+    if ((b == 0x8B || b == 0x8D || b == 0x89) && (p[q + 1] & 0xC7) == 0x05) return q + 2;
+    if (b == 0xFF && (p[q + 1] == 0x15 || p[q + 1] == 0x25)) return q + 2;
+    return 0;
+}
+
+static void rip_conv(uint8_t *p, size_t n, uint32_t base, int dec, uint32_t mask) {
+    for (size_t i = 0; i + 7 <= n;) {
+        size_t d = rip_disp(p, i);
+        if (d && d + 4 <= n && (mask >> ((i >> BCJ_SL) & 31) & 1)) {
+            uint32_t v = rd32(p + d), a = base + (uint32_t)(d + 4);
+            wr32(p + d, dec ? v - a : v + a);
+            i = d + 4;
+        } else i++;
+    }
+}
+
+/* x86 block: with rip set (x86-64 code) the RIP-relative operands are converted first, then CALL/JMP rel32 */
+static void x86_fwd(uint8_t *p, size_t n, uint32_t base, uint32_t mask, int rip) {
+    if (rip) rip_conv(p, n, base, 0, mask);
+    bcj_scan(p, n, base, 1, mask);
+}
+static void x86_inv(uint8_t *p, size_t n, uint32_t base, uint32_t mask, int rip) {
+    bcj_scan(p, n, base, 2, mask);
+    if (rip) rip_conv(p, n, base, 1, mask);
+}
+
+/* number of RIP-relative MOV/LEA with REX.W in the block: x86-64 code has them by the thousand, x86-32 code almost never */
+static unsigned rip_count(const uint8_t *p, size_t n) {
+    unsigned c = 0;
+    for (size_t i = 0; i + 3 <= n; i++) c += (p[i] & 0xFB) == 0x48 && (p[i + 1] == 0x8D || p[i + 1] == 0x8B || p[i + 1] == 0x89) && (p[i + 2] & 0xC7) == 0x05;
+    return c;
 }
 
 /* ---- code statistics ----
@@ -677,8 +722,10 @@ static size_t trial_size(const uint8_t *s, size_t n, int deep) {
 
 /* one block's filter: mode plus an argument (row width for FM_S16_2D) */
 static void apply_fwd(uint8_t *p, size_t L, unsigned mode, unsigned arg, uint32_t base, uint8_t *tmp, const uint8_t *fl) {
-    if (mode == FM_BCJ) bcj_scan(p, L, base, 1, ~0u);
-    else if (mode == FM_BCJ_M) bcj_scan(p, L, base, 1, arg);
+    if (mode == FM_BCJ) x86_fwd(p, L, base, ~0u, 0);
+    else if (mode == FM_BCJ_M) x86_fwd(p, L, base, arg, 0);
+    else if (mode == FM_BCJ64) x86_fwd(p, L, base, ~0u, 1);
+    else if (mode == FM_BCJ64_M) x86_fwd(p, L, base, arg, 1);
     else if (mode == FM_A64) a64_conv(p, L, base, 0, ~0u);
     else if (mode == FM_A64_M) a64_conv(p, L, base, 0, arg);
     else if (mode == FM_S16) s16_fwd(p, L, 0, 1, tmp);
@@ -691,8 +738,10 @@ static void apply_fwd(uint8_t *p, size_t L, unsigned mode, unsigned arg, uint32_
 }
 
 static void apply_inv(uint8_t *p, size_t L, unsigned mode, unsigned arg, uint32_t base, uint8_t *tmp, const uint8_t *fl) {
-    if (mode == FM_BCJ) bcj_scan(p, L, base, 2, ~0u);
-    else if (mode == FM_BCJ_M) bcj_scan(p, L, base, 2, arg);
+    if (mode == FM_BCJ) x86_inv(p, L, base, ~0u, 0);
+    else if (mode == FM_BCJ_M) x86_inv(p, L, base, arg, 0);
+    else if (mode == FM_BCJ64) x86_inv(p, L, base, ~0u, 1);
+    else if (mode == FM_BCJ64_M) x86_inv(p, L, base, arg, 1);
     else if (mode == FM_A64) a64_conv(p, L, base, 1, ~0u);
     else if (mode == FM_A64_M) a64_conv(p, L, base, 1, arg);
     else if (mode == FM_S16) s16_inv(p, L, 0, 1, tmp);
@@ -757,8 +806,11 @@ int filter_encode(uint8_t *buf, size_t n, uint8_t **side, size_t *side_n) {
             bstat bx, ba;
             cand_x86(p, L, base, &cl); cand_stat(&cl, tab, &bx);
             cand_a64(p, L, base, &cl); cand_stat(&cl, tab, &ba);
+#ifdef HZ_FDBG
+            if (getenv("HZ_FST")) { unsigned rc = 0; for (size_t i = 0; i + 3 <= L; i++) rc += (p[i] == 0x48 || p[i] == 0x4C) && (p[i + 1] == 0x8D || p[i + 1] == 0x8B || p[i + 1] == 0x89) && (p[i + 2] & 0xC7) == 0x05; fprintf(stderr, "ST c=%u rr=%u ra=%u rip=%u%c", bx.c, bx.rr, bx.ra, rc, 10); }
+#endif
             int px = bx.ra >= bx.rr + 32 + bx.c / 8, pa = ba.ra >= ba.rr + 32 + ba.c / 8 || (size_t)ba.c * 75 >= L; /* dense BL/ADRP words: a trial decides */
-            if (px && (!pa || bx.ra - bx.rr >= ba.ra - ba.rr)) bt = 1;
+            if (px && (!pa || bx.ra - bx.rr >= ba.ra - ba.rr)) bt = rip_count(p, L) >= 32 + L / 8192 ? 3 : 1; /* 3: x86-64 */
             else if (pa) bt = 2;
 #ifdef HZ_FDBG
             if (getenv("HZ_FORCE_A64")) bt = 2;
@@ -774,21 +826,21 @@ int filter_encode(uint8_t *buf, size_t n, uint8_t **side, size_t *side_n) {
                 if (*bbp >= 2 * L) {
                     *bbp -= 2 * L;
                     size_t raw = trial_with(p, L, FM_NONE, 0, base, smp, tmp, 0);
-                    size_t bj = trial_with(p, L, bt == 1 ? FM_BCJ : FM_A64, 0, base, smp, tmp, 0);
+                    size_t bj = trial_with(p, L, bt == 1 ? FM_BCJ : bt == 3 ? FM_BCJ64 : FM_A64, 0, base, smp, tmp, 0);
                     bok = raw != (size_t)-1 && bj != (size_t)-1 && (double)bj < 0.99 * (double)raw;
                 } else bage = -1;
             } else bage++;
             if (bok) {
-                unsigned ns = (unsigned)((L + ((size_t)1 << (bt == 1 ? BCJ_SL : A64_SL)) - 1) >> (bt == 1 ? BCJ_SL : A64_SL));
+                unsigned ns = (unsigned)((L + ((size_t)1 << (bt != 2 ? BCJ_SL : A64_SL)) - 1) >> (bt != 2 ? BCJ_SL : A64_SL));
                 uint32_t mk = 0, full = ns >= 32 ? 0xFFFFFFFFu : (1u << ns) - 1;
-                { static cands cl; if (bt == 1) cand_x86(p, L, base, &cl); else cand_a64(p, L, base, &cl); mk = slice_mask(&cl, ns, tab); }
+                { static cands cl; if (bt != 2) cand_x86(p, L, base, &cl); else cand_a64(p, L, base, &cl); mk = slice_mask(&cl, ns, tab); }
                 if (mk == 0) goto nobcj;
                 if (mk == full) {
-                    if (bt == 1) bcj_scan(p, L, base, 1, ~0u); else a64_conv(p, L, base, 0, ~0u);
-                    sb_put(&sb, bt == 1 ? FM_BCJ : FM_A64);
+                    if (bt != 2) x86_fwd(p, L, base, ~0u, bt == 3); else a64_conv(p, L, base, 0, ~0u);
+                    sb_put(&sb, bt == 1 ? FM_BCJ : bt == 3 ? FM_BCJ64 : FM_A64);
                 } else {
-                    if (bt == 1) bcj_scan(p, L, base, 1, mk); else a64_conv(p, L, base, 0, mk);
-                    sb_put(&sb, bt == 1 ? FM_BCJ_M : FM_A64_M);
+                    if (bt != 2) x86_fwd(p, L, base, mk, bt == 3); else a64_conv(p, L, base, 0, mk);
+                    sb_put(&sb, bt == 1 ? FM_BCJ_M : bt == 3 ? FM_BCJ64_M : FM_A64_M);
                     for (int q = 0; q < 4; q++) sb_put(&sb, mk >> (8 * q) & 0xFF);
                 }
                 any = 1;
@@ -969,10 +1021,10 @@ int filter_decode(uint8_t *buf, size_t n, const uint8_t *side, size_t side_n) {
         } else if (mode == FM_REC_SAME) {
             if (!lrec) goto done;
             arg = lrec; fl = lfl; mode = FM_REC;
-        } else if (mode == FM_BCJ_M || mode == FM_A64_M) {
+        } else if (mode == FM_BCJ_M || mode == FM_A64_M || mode == FM_BCJ64_M) {
             if (side_n - o < 4) goto done;
             arg = (unsigned)side[o] | (unsigned)side[o + 1] << 8 | (unsigned)side[o + 2] << 16 | (unsigned)side[o + 3] << 24; o += 4;
-        } else if (mode != FM_NONE && mode != FM_BCJ && mode != FM_A64 && mode != FM_S16 && mode != FM_S16_ST && !(mode >= FM_TD && mode < FM_TD + FLT_NSTRIDE) && !(mode >= FM_ND && mode < FM_ND + FLT_NND)) goto done;
+        } else if (mode != FM_NONE && mode != FM_BCJ && mode != FM_BCJ64 && mode != FM_A64 && mode != FM_S16 && mode != FM_S16_ST && !(mode >= FM_TD && mode < FM_TD + FLT_NSTRIDE) && !(mode >= FM_ND && mode < FM_ND + FLT_NND)) goto done;
         size_t L = n - b * FLT_BLK < FLT_BLK ? n - b * FLT_BLK : FLT_BLK;
         apply_inv(buf + b * FLT_BLK, L, mode, arg, (uint32_t)(b * FLT_BLK), tmp, fl);
     }
