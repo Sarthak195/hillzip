@@ -5,7 +5,7 @@
 # every corpus file through the CLI (bytes on stdin, no file names), single thread,
 # CPU time (user+sys, microseconds) from cputime: compress = fastest of up to 3 runs,
 # decompress = fastest of up to 5 runs (repeats stop once 0.5 s / 1 s are summed).
-# usage: bash /opt/hzbench/score-vm.sh <track: max|fast|ultra> [corpus=/data/climb] [jobs=1] [sets=''] [base=/opt/hzbench/base6-<track>.json]
+# usage: bash /opt/hzbench/score-vm.sh <track: max|fast|ultra|turbo> [corpus=/data/climb] [jobs=1] [sets=''] [base=/opt/hzbench/base6-<track>.json]
 # sets (round 6) = space-separated "name=/abs/dir" extra sets, measured the same way, after the corpus (the Silesia
 # gate set, reported as set "silesia"). Each extra set is every regular file under its dir, recursively; its domain is
 # the first path component under the dir ("-" for a file at the top); a file's name in the rows is its path below the
@@ -41,6 +41,7 @@ case $TRACK in
   max)  LINE=${MAX_LINE:-0};  CFLOOR=${MAX_CFLOOR:-1};  DFLOOR=${MAX_DFLOOR:-50};  VS=${MAX_VS:-none} ;;
   fast) LINE=${FAST_LINE:-0}; CFLOOR=${FAST_CFLOOR:-1}; DFLOOR=${FAST_DFLOOR:-50}; VS=${FAST_VS:-none} ;;
   ultra) LINE=${ULTRA_LINE:-0}; CFLOOR=${ULTRA_CFLOOR:-1}; DFLOOR=${ULTRA_DFLOOR:-50}; VS=${ULTRA_VS:-none} ;;
+  turbo) LINE=${TURBO_LINE:-0}; CFLOOR=${TURBO_CFLOOR:-1}; DFLOOR=${TURBO_DFLOOR:-50}; VS=${TURBO_VS:-none} ;;
   *) echo '{"ok":false,"err":"unknown track"}'; exit 1 ;;
 esac
 [ -n "$BASE" ] || BASE=$H/base6-$TRACK.json

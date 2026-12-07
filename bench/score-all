@@ -1,6 +1,6 @@
 #!/bin/bash
 # Score one track of a tree on EVERY bench VM at once and report the average, minimum and maximum (round 5).
-# usage: bench/score-all <max|fast|ultra> [tree=.]   -> one JSON object on stdout
+# usage: bench/score-all <max|fast|ultra|turbo> [tree=.]   -> one JSON object on stdout
 # Runs bench/score pinned to each VM (HZ_HOST), all at the same time; each run holds its own VM's exclusive lock,
 # so no two measurements share a VM. A VM that answers "busy" is asked again until HZ_ALLWAIT seconds (default
 # 300, so a whole call stays under a 10-minute tool timeout) have passed; then err starts with "busy", which is not
@@ -19,7 +19,7 @@
 # acceptance rule reads it. A VM whose scorer is older than this one gives err "VM <h> runs an old scorer". Silesia plus
 # c6 takes about 3-4 minutes per VM, so the whole call still fits under 9 minutes.
 set -uo pipefail
-TRACK=${1:?usage: bench/score-all <max|fast|ultra> [tree]}; TREE=$(cd "${2:-.}" && pwd) || exit 1
+TRACK=${1:?usage: bench/score-all <max|fast|ultra|turbo> [tree]}; TREE=$(cd "${2:-.}" && pwd) || exit 1
 cd "$(dirname "$0")/.." || exit 1
 read -r -a HOSTS <<< "${HZ_HOSTS:-hzb hzb2 hzb3}"
 D=$(mktemp -d); trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$D"' EXIT
