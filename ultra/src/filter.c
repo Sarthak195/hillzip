@@ -38,7 +38,10 @@ enum { FM_NONE = 0, FM_BCJ = 1, FM_TD = 2, FM_S16 = 8, FM_S16_2D = 9, FM_S16_ST 
 #define ND_SAMPLE 8192
 #define ND_FRAC 0.97        /* word delta planes need this fraction of the entropy of plain planes to be tried */
 #define REC_NEST 16384 /* records the flag choice looks at */
-#define FLT_SLICE ((size_t)1 << 16) /* trials of the record, word and delimited-text filters run on a slice this long */
+#ifndef FLT_SLICE
+#define FLT_SLICE ((size_t)1 << 16)
+#endif
+/* trials of the record, word and delimited-text filters run on a slice this long */
 #define FLT_RMIN 9     /* shortest record length considered: shorter ones are the strides of the TD and S16 filters */
 #define FLT_RMAX 1024  /* longest record length considered */
 static const unsigned char FLT_STRIDE[] = { 1, 2, 3, 4, 6, 8 };
@@ -765,8 +768,12 @@ int filter_encode(uint8_t *buf, size_t n, uint8_t **side, size_t *side_n) {
         if (bt) {
             if (bt != btyp || bage >= 16 || bage < 0) {
                 bage = 0; bok = 0; btyp = bt;
-                if (bbudget >= 2 * L) {
-                    bbudget -= 2 * L;
+                size_t *bbp = &bbudget;
+#ifdef HZ_FDBG
+                if (getenv("HZ_SHARE")) bbp = &budget;
+#endif
+                if (*bbp >= 2 * L) {
+                    *bbp -= 2 * L;
                     size_t raw = trial_with(p, L, FM_NONE, 0, base, smp, tmp, 0);
                     size_t bj = trial_with(p, L, bt == 1 ? FM_BCJ : FM_A64, 0, base, smp, tmp, 0);
                     bok = raw != (size_t)-1 && bj != (size_t)-1 && (double)bj < 0.99 * (double)raw;
@@ -852,6 +859,7 @@ nobcj:;
                 }
             }
             if (nc > nnew) {
+                unsigned p1m = hmode, p1a = harg;
                 size_t raw = trial_with(p + so, SL, FM_NONE, 0, base + (uint32_t)so, smp, tmp, 1);
                 if (hmode != FM_NONE && raw != (size_t)-1) { /* the winner so far, measured on the same slice and at the same depth as the newcomers */
                     size_t sz = trial_with(p + so, SL, hmode, harg, base + (uint32_t)so, smp, tmp, 1);
@@ -861,8 +869,24 @@ nobcj:;
                     size_t sz = trial_with(p + so, SL, cm[c], ca[c], base + (uint32_t)so, smp, tmp, 1);
                     /* data the LZ pass already compresses well (repeats, zero runs) gains little in practice from a reordering
                      * that also hides repeats from earlier blocks, whatever a trial on one slice says */
+#ifdef HZ_FDBG
+                    if (getenv("HZ_FBLK")) fprintf(stderr, "TRIAL %zu mode %u raw %.3f sz %.3f best %.3f%c", b, cm[c], (double)raw / (double)SL, (double)sz / (double)SL, bratio * (double)raw / (double)SL, 10);
+#endif
                     double need = cm[c] == FM_REC ? REC_MIN_RAW : cm[c] == FM_CSV ? 0 : ND_MIN_RAW;
                     if (sz != (size_t)-1 && raw != (size_t)-1 && (double)raw >= need * (double)SL && (double)sz < (cm[c] == FM_REC ? 0.99 : 0.97) * (double)raw && (double)sz < bratio * (double)raw) { bratio = (double)sz / (double)raw; hmode = cm[c]; harg = ca[c]; }
+                }
+                /* a slice does not see matches from far away in the block that a reordering would hide: the newcomer that won
+                 * on the slice has to win on the whole block as well (against plain data, and against the earlier winner) */
+                if (SL < L && hmode != p1m) {
+                    int ok = 0;
+                    if (budget >= (p1m != FM_NONE ? 3 : 2) * L) {
+                        budget -= (p1m != FM_NONE ? 3 : 2) * L;
+                        size_t rf = trial_with(p, L, FM_NONE, 0, base, smp, tmp, 1), sf = trial_with(p, L, hmode, harg, base, smp, tmp, 1);
+                        double thr = hmode == FM_REC ? 0.99 : 0.97;
+                        ok = rf != (size_t)-1 && sf != (size_t)-1 && (double)sf < thr * (double)rf;
+                        if (ok && p1m != FM_NONE) { size_t s1 = trial_with(p, L, p1m, p1a, base, smp, tmp, 1); ok = s1 == (size_t)-1 || sf < s1; }
+                    }
+                    if (!ok) { hmode = p1m; harg = p1a; }
                 }
             }
             if (rl) { if (hmode == FM_REC) rfail = 0; else { if (rfail < 6) rfail++; rskip = (1u << rfail) - 1; } }
@@ -871,6 +895,9 @@ nobcj:;
         mode = hmode; arg = harg;
         if (mode == FM_REC) {
             uint8_t fl[FLT_RMAX / 4];
+#ifdef HZ_FDBG
+            if (getenv("HZ_FBLK")) fprintf(stderr, "BLK %zu REC %u%c", b, arg, 10);
+#endif
             rec_choose(p, L, base, arg, fl);
             rec_fwd(p, L, base, arg, fl, tmp);
             unsigned fb = 2 * ((arg + 7) / 8);
