@@ -71,7 +71,7 @@ This is a feature, not a size improvement. It applies to ${job.track === 'both' 
 What to do: ${job.detail}
 Current best on main: max: ${bestLine('max')} fast: ${bestLine('fast')}
 ${setup}
-Score every track you changed with \`bench/score <track> ${wt}\`. The feature may grow total_out by at most ${job.maxGrowth || 48} bytes on Silesia per track and must keep both speed gates. Use at most ${job.maxRuns} score runs.
+Score every track you changed with \`bench/score <track> ${wt}\`. ${A.growthText || `The feature may grow total_out by at most ${job.maxGrowth || 48} bytes on Silesia per track and must keep both speed gates.`} Use at most ${job.maxRuns} score runs.
 ${ret} Set track to "${job.track}". Report the max numbers in total_out/c_mbps/d_mbps, and put the fast numbers (total_out, c_mbps, d_mbps) in your summary.`
   }
   if (job.kind === 'seed') {
@@ -132,7 +132,7 @@ Scope: combine only the approved jobs above. Porting an approved job's idea onto
 5. Remove this round's worktrees for your track's own jobs and your merge worktree: \`git -C ${REPO} worktree remove --force <path>\`. Leave the worktrees of jobs whose track is "both": the other integrator may still use them, and the main agent removes them. The branches stay.
 Return:
 - track; main_commit (main HEAD after your journal commit); improved; accepted (ids); rejected ("id: reason").
-- ok, total_out, c_mbps, d_mbps for the ${track} code now on main, from your own final score; per_file ("file:bytes", comma-separated).
+- ok, total_out, c_mbps, d_mbps for the ${track} code now on main, from your own final score; ${A.integPerFileNote || 'per_file ("file:bytes", comma-separated)'}.
 - notes: at most 4 sentences, including what looks most promising to try next.`
 }
 
