@@ -59,7 +59,7 @@ static inline uint32_t count(const uint8_t *a, const uint8_t *b, const uint8_t *
 
 /* Zeroed table memory; on Linux a 2 MiB aligned mapping advised for transparent huge pages (random probes then cost far fewer TLB misses). */
 static void *tbl_alloc(size_t n) {
-#if defined(__linux__) && defined(MADV_HUGEPAGE)
+#if defined(__linux__) && defined(MADV_HUGEPAGE) && !defined(T_NOTHP)
     const size_t A = (size_t)2 << 20;
     size_t len = (n + A - 1) & ~(A - 1);
     uint8_t *m = (uint8_t *)mmap(NULL, len + A, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -230,9 +230,8 @@ int th_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) {
     if (n > 0xFFFFFFF0u) return -1;
     enc_t e;
     e.base = in; e.rep[0] = 1; e.rep[1] = 4; e.rep[2] = 8; e.lb16 = 96;
-    e.t8 = (uint32_t *)tbl_alloc((size_t)4 << T_LOG8);
-    e.t4 = (uint32_t *)tbl_alloc((size_t)4 << T_LOG4);
-    uint8_t *t8 = (uint8_t *)e.t8, *t4 = (uint8_t *)e.t4;
+    uint8_t *t8 = (uint8_t *)tbl_alloc(((size_t)4 << T_LOG8) + ((size_t)4 << T_LOG4)), *t4 = t8;
+    e.t8 = (uint32_t *)t8; e.t4 = (uint32_t *)(t8 + ((size_t)4 << T_LOG8));
     th_seq *seqs = (th_seq *)malloc(sizeof(th_seq) * (TH_BLOCK / 3 + 16));
     uint8_t *lits = (uint8_t *)malloc(TH_BLOCK + 64);
     uint8_t *lst = (uint8_t *)malloc(lits_state_size()), *sst = (uint8_t *)malloc(seqs_state_size());

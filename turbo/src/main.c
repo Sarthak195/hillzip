@@ -30,10 +30,21 @@ static uint8_t *big_alloc(size_t n) {
             return a;
         }
     }
+    if (n >= ((size_t)256 << 10) && n < SIZE_MAX / 2) { /* mid-size: one populating mapping is cheaper than a page fault per page */
+        for (int i = 0; i < 2; i++) {
+            if (bigs[i].base) continue;
+            uint8_t *m = (uint8_t *)mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
+            if (m == (uint8_t *)MAP_FAILED) break;
+            bigs[i].base = m; bigs[i].p = m; bigs[i].len = n;
+            return m;
+        }
+    }
 #endif
     return (uint8_t *)malloc(n);
 }
+static uint8_t *map_p; /* input mapped straight from the page cache (never freed) */
 static void big_free(uint8_t *p) {
+    if (p == map_p) return;
 #ifdef __linux__
     for (int i = 0; i < 2; i++) if (bigs[i].base && bigs[i].p == p) { munmap(bigs[i].base, bigs[i].len); bigs[i].base = NULL; return; }
 #endif
@@ -45,6 +56,18 @@ static int read_all(uint8_t **buf, size_t *len) {
     struct stat st;
     size_t cap = 1 << 20, n = 0;
     if (fstat(0, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) cap = (size_t)st.st_size + 1;
+#ifdef __linux__
+    /* A regular file is mapped instead of copied: no read copy, no zeroed pages. The mapping is followed by an anonymous page, so the
+     * TH_SLACK bytes past the end read as zeros whatever the file size. */
+    if (cap > 1 && (uint64_t)st.st_size < (uint64_t)SIZE_MAX / 4 && lseek(0, 0, SEEK_CUR) == 0) {
+        const size_t pg = 4096, fn = (size_t)st.st_size, ml = (fn + pg - 1) & ~(pg - 1);
+        uint8_t *m = (uint8_t *)mmap(NULL, ml + pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (m != (uint8_t *)MAP_FAILED) {
+            if (mmap(m, fn, PROT_READ, MAP_PRIVATE | MAP_FIXED | MAP_POPULATE, 0, 0) != MAP_FAILED) { map_p = m; *buf = m; *len = fn; return 0; }
+            munmap(m, ml + pg);
+        }
+    }
+#endif
     uint8_t *b = big_alloc(cap + TH_SLACK);
     if (!b) return -1;
     for (;;) {
