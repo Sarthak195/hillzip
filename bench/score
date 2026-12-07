@@ -1,6 +1,11 @@
 #!/bin/bash
 # Score one track of a hillzip tree on a bench VM.
 # usage: bench/score <max|fast|ultra> [tree=.] [corpus=/data/climb]   -> JSON on stdout
+# Round 6: besides the corpus (Silesia, the gate set) it measures the extra sets named in HZ_SETS, space-separated
+# "name=/abs/dir" words (default: the content of bench/sets.default, i.e. c6=/data/c6; HZ_SETS="" set but empty
+# means Silesia only). The extra sets give per-set sizes and speeds, and, where the VM has a base file
+# (/opt/hzbench/base6-<track>.json), the per-domain objective against the reference and the regression guard
+# against the incumbent; see bench/score-vm.sh for the output fields.
 # Files are measured one at a time (HZ_JOBS, default 1), since the VMs have 2 cores (round 5).
 # Ships only <tree>/<track>/{src,Makefile}; the VM runs its own trusted scorer
 # (/opt/hzbench, installed from main by bench/install-vm.sh), so a candidate
@@ -18,11 +23,17 @@ TRACK=${1:?usage: bench/score <max|fast|ultra> [tree] [corpus]}
 T=$(cd "${2:-.}" && pwd); CORPUS=${3:-/data/climb}
 [ -d "$T/$TRACK/src" ] || { echo "{\"ok\":false,\"err\":\"no $TRACK/src in $T\"}"; exit 1; }
 TAG="$TRACK-$(basename "$T")-$$-$RANDOM"; J=${HZ_JOBS:-1}; [[ $J =~ ^[1-4]$ ]] || J=1
+if [ "${HZ_SETS+set}" = set ]; then SETS=$HZ_SETS; else SETS=$(cat "$(dirname "$0")/sets.default" 2>/dev/null || true); fi
+# each word name=/abs/path, no quotes or other shell characters: it goes through ssh, flock and bash -c
+read -r -a SETW <<< "$(echo "$SETS" | tr '\n' ' ')"; SETS="${SETW[*]:-}"
+for w in "${SETW[@]:-}"; do
+  [[ -z $w || $w =~ ^[A-Za-z0-9_]+=/[A-Za-z0-9_./+-]*$ ]] || { echo "{\"ok\":false,\"err\":\"bad HZ_SETS word (want name=/abs/dir): ${w//[^A-Za-z0-9_=\/.+-]/?}\"}"; exit 1; }
+done
 PKG=$(mktemp); OUT=$(mktemp); trap 'rm -f "$PKG" "$OUT"' EXIT
 tar -C "$T/$TRACK" -cf "$PKG" src Makefile
 read -r -a HOSTS <<< "${HZ_HOST:-${HZ_HOSTS:-hzb hzb2 hzb3}}"
 N=${#HOSTS[@]}; MAXWAIT=${HZ_MAXWAIT:-240}
-REMOTE="mkdir -p /work/$TAG && tar -xf - -C /work/$TAG && cd /work/$TAG && bash /opt/hzbench/score-vm.sh $TRACK $CORPUS $J; rc=\$?; cd / && rm -rf /work/$TAG; exit \$rc"
+REMOTE="mkdir -p /work/$TAG && tar -xf - -C /work/$TAG && cd /work/$TAG && bash /opt/hzbench/score-vm.sh $TRACK $CORPUS $J \"$SETS\"; rc=\$?; cd / && rm -rf /work/$TAG; exit \$rc"
 SSH=(ssh -o ConnectTimeout=10 -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
 start=$((RANDOM % N)); down=0
 while :; do

@@ -7,6 +7,11 @@
 # a measurement: run it again. Output: ok (round trip on every VM, identical sizes on every VM, and the AVERAGE speeds clear
 # the track's gates), total_out, c_mbps and d_mbps (averages over the VMs), c and d ({avg, min, max}),
 # per_vm (each VM's result), gates, files (from the first VM), err.
+# Round 6: bench/score also measures the extra sets of bench/sets.default (HZ_SETS overrides it, see bench/score). The
+# top-level numbers stay the Silesia ones; sets holds every set's numbers with c_mbps and d_mbps (and c_cpu, d_cpu)
+# averaged over the VMs, and "identical sizes" covers every set and every file. objective, per_domain, regress and
+# missing are copied from the first good VM (sizes are identical, so they are too). Silesia plus c6 takes about 3-4
+# minutes per VM, so the whole call still fits under 9 minutes.
 set -uo pipefail
 TRACK=${1:?usage: bench/score-all <max|fast|ultra> [tree]}; TREE=$(cd "${2:-.}" && pwd) || exit 1
 cd "$(dirname "$0")/.." || exit 1
@@ -38,6 +43,11 @@ good = [r for r in per if r.get('roundtrip_ok')]
 st = lambda xs: {'avg': sum(xs) / len(xs), 'min': min(xs), 'max': max(xs)} if xs else None
 c = st([r['c_mbps'] for r in good]); dd = st([r['d_mbps'] for r in good])
 sizes = {r['total_out'] for r in good}
+# every set's size and every file's size must agree on all VMs, not just the Silesia total
+def sig(r):
+    return (json.dumps({k: v.get('out') for k, v in sorted((r.get('sets') or {}).items())}),
+            json.dumps(sorted((f.get('set'), f.get('domain'), f.get('file'), f.get('out')) for f in (r.get('files') or [])), default=str))
+sigs = {sig(r) for r in good}
 g = (good[0] if good else per[0]).get('gates', {})
 err = None
 if any('busy' in str(r.get('err')) for r in per if not r.get('roundtrip_ok')):
@@ -46,14 +56,33 @@ elif len(good) < len(per):
     err = 'no round trip on: ' + ', '.join(f"{r['host']} ({r.get('err')})" for r in per if not r.get('roundtrip_ok'))
 elif len(sizes) > 1:
     err = f'sizes differ between VMs: {sorted(sizes)}'
+elif len(sigs) > 1:
+    err = 'sizes of some set or file differ between VMs: ' + ', '.join(f"{r['host']} {json.loads(sig(r)[0])}" for r in good)
 elif dd['avg'] < g.get('d_mbps', 0):
     err = f"average decode {dd['avg']:.1f} MB/s below gate {g['d_mbps']}"
 elif c['avg'] < g.get('c_mbps', 0):
     err = f"average compress {c['avg']:.3f} MB/s below gate {g['c_mbps']}"
+sets = None
+if good and good[0].get('sets'):
+    sets = {}
+    for name, v in good[0]['sets'].items():
+        v = dict(v)
+        for k in ('c_mbps', 'd_mbps', 'c_cpu', 'd_cpu'):
+            vals = [r['sets'][name][k] for r in good if k in r['sets'].get(name, {})]
+            if vals:
+                v[k] = sum(vals) / len(vals)
+        v['roundtrip_ok'] = all(r['sets'].get(name, {}).get('roundtrip_ok') for r in good)
+        sets[name] = v
+extra = {k: good[0][k] for k in ('objective', 'per_domain', 'regress', 'missing') if good and k in good[0]}
 out = {'ok': err is None, 'track': (good or per)[0].get('track'), 'vms': len(good),
        'total_out': min(sizes) if sizes else None,
        'c_mbps': c and round(c['avg'], 4), 'd_mbps': dd and round(dd['avg'], 2), 'c': c, 'd': dd, 'gates': g,
        'per_vm': [{k: r.get(k) for k in ('host', 'ok', 'roundtrip_ok', 'total_out', 'c_mbps', 'd_mbps', 'err')} for r in per],
        'files': (good[0].get('files') if good else None), 'err': err}
+if sets is not None:
+    out['sets'] = sets
+    for r_, p_ in zip(per, out['per_vm']):
+        p_['sets'] = {n: {k: v.get(k) for k in ('c_mbps', 'd_mbps')} for n, v in (r_.get('sets') or {}).items()}
+out.update(extra)
 print(json.dumps(out))
 EOF
