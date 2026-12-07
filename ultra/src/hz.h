@@ -32,6 +32,9 @@ hz_params hz_params_default(void);
  * Returns 0 on success, -1 on failure (out of memory). */
 int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, size_t *out_n);
 
+/* Token counts (literals, matches including repeats) of the last lz_compress, for decode-time models. */
+void lz_last_counts(size_t *lits, size_t *matches);
+
 /* Decode a raw stream into out[0..out_n). Returns 0 on success, -1 on any
  * malformed/truncated input. Never reads or writes outside its buffers. */
 int lz_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n, const hz_params *p);
