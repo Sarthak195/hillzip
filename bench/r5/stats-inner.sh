@@ -5,7 +5,8 @@
 # on its own (cputime with REPS=1), so the summary can take the average, minimum and maximum over runs and VMs.
 # A compression that fails or runs past TMO seconds marks that codec and file "stopped" and is not retried.
 # usage: bash stats-inner.sh <data_dir>   (data_dir holds one sub-folder per data set)
-#   env: CODECS (hz-<tree name under ./trees> | xz-9e | brotli-11 | zstd-19 | pv4-<1..10>), PASSES, RD, TMO, VM, TAG
+#   env: CODECS (hz-<tree name under ./trees> | xz-<0..9>[e] | brotli-<0..11> | zstd-<1..22> | zstdf-<n> (--fast=n) |
+#        lz4-<1..12> | lz4f-<n> (--fast=n) | gzip-<1..9> (distro build) | pv4-<1..10>), PASSES, RD, TMO, VM, TAG
 set -uo pipefail
 DATA=$1; CT=/opt/hzbench/cputime; X=/opt/base/bin
 PASSES=${PASSES:-3}; RD=${RD:-3}; TMO=${TMO:-600}
@@ -17,9 +18,14 @@ for spec in $CODECS; do
     hz-*)      tree=trees/${spec#hz-}
                (cd "$tree" && make -s clean >/dev/null 2>&1; make -s) >&2 || { echo "build of $who failed" >&2; exit 1; }
                cp "$tree/build/hz" "$W/$who"; C[$who]="$W/$who c"; D[$who]="$W/$who d" ;;
-    xz-9e)     C[$who]="$X/xz -9e -T1 -c";   D[$who]="$X/xz -d -T1 -c" ;;
-    brotli-11) C[$who]="$X/brotli -q 11 -c"; D[$who]="$X/brotli -d -c" ;;
-    zstd-19)   C[$who]="$X/zstd -19 --single-thread -q -c"; D[$who]="$X/zstd -d -q -c" ;;
+    xz-[0-9]|xz-[0-9]e) C[$who]="$X/xz -${spec#xz-} -T1 -c"; D[$who]="$X/xz -d -T1 -c" ;;
+    brotli-[0-9]|brotli-1[01]) C[$who]="$X/brotli -q ${spec#brotli-} -c"; D[$who]="$X/brotli -d -c" ;;
+    zstd-[1-9]|zstd-1[0-9]) C[$who]="$X/zstd -${spec#zstd-} --single-thread -q -c"; D[$who]="$X/zstd -d -q -c" ;;
+    zstd-2[0-2]) C[$who]="$X/zstd --ultra -${spec#zstd-} --single-thread -q -c"; D[$who]="$X/zstd -d -q -c" ;;
+    zstdf-[0-9]*) C[$who]="$X/zstd --fast=${spec#zstdf-} --single-thread -q -c"; D[$who]="$X/zstd -d -q -c" ;;
+    lz4-[1-9]|lz4-1[0-2]) C[$who]="$X/lz4 -${spec#lz4-} -T1 -q -c"; D[$who]="$X/lz4 -d -q -c" ;;
+    lz4f-[0-9]*) C[$who]="$X/lz4 --fast=${spec#lz4f-} -T1 -q -c"; D[$who]="$X/lz4 -d -q -c" ;;
+    gzip-[1-9]) C[$who]="/usr/bin/gzip -${spec#gzip-} -c"; D[$who]="/usr/bin/gzip -d -c" ;;
     pv4-[1-9]|pv4-10) C[$who]="$PWD/pacav4 -${spec#pv4-} c"; D[$who]="$PWD/pacav4 d" ;;
     *) echo "unknown codec $spec" >&2; exit 2 ;;
   esac

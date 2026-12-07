@@ -11,6 +11,8 @@ cmake -S brotli -B brotli/out -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-march
 cmake --build brotli/out -j8 --target brotli >/dev/null
 curl -fsSL -o xz.tgz https://github.com/tukaani-project/xz/releases/download/v5.8.5/xz-5.8.5.tar.gz
 tar -xzf xz.tgz && cd xz-5.8.5 && ./configure -q CFLAGS="-O2 -march=native" --disable-shared --disable-doc --disable-nls >/dev/null && make -s -j8 && cd ..
-sudo install -m 755 zstd/programs/zstd brotli/out/brotli xz-5.8.5/src/xz/xz /opt/base/bin/
-for t in zstd brotli xz; do /opt/base/bin/$t --version | head -1; done
+git clone -q --depth 1 --branch v1.10.0 https://github.com/lz4/lz4   # round 6: speed map
+make -s -j8 -C lz4/programs lz4 MOREFLAGS="-march=native"
+sudo install -m 755 zstd/programs/zstd brotli/out/brotli xz-5.8.5/src/xz/xz lz4/programs/lz4 /opt/base/bin/
+for t in zstd brotli xz lz4; do /opt/base/bin/$t --version | head -1; done
 rm -rf $B
