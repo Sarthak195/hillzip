@@ -6,9 +6,11 @@
 #include <math.h>
 #include "sbe.h"
 
-#define R SBE_RBITS
-#define TOT (1u << R)
 #define RL (1ull << 31)
+#ifndef RMIN
+#define RMIN 9  /* the encoder picks the table precision from RMIN to RMAX bits per stream */
+#endif
+#define RMAX 15
 
 size_t sbe_bound(size_t n) { return 3 * n + 4 * (size_t)SBE_MAXSYM + 64; }
 
@@ -45,7 +47,7 @@ static uint32_t br_get(br_t *b, int n) {
 }
 static uint32_t get_eg(br_t *b, int k) {
     int nb = 0;
-    while (!br_get(b, 1)) { if (b->err || ++nb > 14) { b->err = 1; return 0; } }
+    while (!br_get(b, 1)) { if (b->err || ++nb > 18) { b->err = 1; return 0; } }
     uint32_t u = 1u << nb;
     if (nb) u |= br_get(b, nb);
     uint32_t v = (u - 1) << k;
@@ -54,7 +56,7 @@ static uint32_t get_eg(br_t *b, int k) {
 }
 
 /* ---- frequency normalisation: counts -> frequencies summing to TOT, each used symbol >= 1 ---- */
-static unsigned norm_freq(const uint32_t *cnt, unsigned nsym, size_t n, uint16_t *f) {
+static unsigned norm_freq(const uint32_t *cnt, unsigned nsym, size_t n, uint16_t *f, uint32_t TOT) {
     unsigned nz = 0; int64_t sum = 0;
     for (unsigned s = 0; s < nsym; s++) {
         if (!cnt[s]) { f[s] = 0; continue; }
@@ -82,7 +84,7 @@ static unsigned norm_freq(const uint32_t *cnt, unsigned nsym, size_t n, uint16_t
 
 static int table_k(const uint16_t *f, unsigned nsym, int *kbits) {
     int bestk = 0; int best = 1 << 30;
-    for (int k = 0; k <= 12; k++) {
+    for (int k = 0; k <= 15; k++) {
         int bits = 0; unsigned prev = 0;
         for (unsigned s = 0; s < nsym; s++) if (f[s]) { bits += eg_bits(s - prev, 0) + eg_bits((uint32_t)f[s] - 1, k); prev = s + 1; }
         if (bits < best) { best = bits; bestk = k; }
@@ -97,7 +99,7 @@ double sbe_cost_bits(const uint32_t *h, unsigned nsym, size_t n, double scale) {
     if (nz <= 1) return 24;
     bits *= scale;
     if (scale > 1.001) bits += 0.7213 * (double)(nz - 1) * scale; /* a sample's entropy is biased low */
-    double tb = nz * (3.0 + (nz < TOT ? log2((double)TOT / nz) : 0.0)) + 4;
+    double tb = nz * (3.0 + (nz < 4096 ? log2(4096.0 / nz) : 0.0)) + 4;
     double r = bits + tb + 128 + 8;
     if (nsym <= 256 && (double)n * scale * 8 + 8 < r) return (double)n * scale * 8 + 8;
     return r;
@@ -121,7 +123,16 @@ int sbe_encode(const uint16_t *sym, size_t n, unsigned nsym, uint8_t *out, size_
         out[0] = 0; out[1] = (uint8_t)first; out[2] = (uint8_t)(first >> 8); *outn = 3;
         free(cnt); free(f); return 0;
     }
-    if (norm_freq(cnt, nsym, n, f) != nz) { free(cnt); free(f); return -1; }
+    /* the table precision (probability bits) that gives the smallest table plus payload */
+    int r = RMAX; double bestbits = 1e300;
+    for (int rr = RMIN; rr <= RMAX; rr++) {
+        if (nz > (1u << rr) || norm_freq(cnt, nsym, n, f, 1u << rr) != nz) continue;
+        int kk; double bits = table_k(f, nsym, &kk);
+        for (unsigned s = 0; s < nsym; s++) if (cnt[s]) bits += (double)cnt[s] * ((double)rr - log2((double)f[s]));
+        if (bits < bestbits) { bestbits = bits; r = rr; }
+    }
+    const uint32_t TOT = 1u << r;
+    if (norm_freq(cnt, nsym, n, f, TOT) != nz) { free(cnt); free(f); return -1; }
     free(cnt);
     int k; table_k(f, nsym, &k);
     uint8_t *tb = (uint8_t *)malloc(4 * (size_t)nsym + 16);
@@ -139,9 +150,9 @@ int sbe_encode(const uint16_t *sym, size_t n, unsigned nsym, uint8_t *out, size_
     uint32_t *wp = words + n + 8;
     for (size_t i = n; i-- > 0;) {
         unsigned s = sym[i]; uint64_t fs = f[s], *X = (i & 1) ? &x1 : &x0;
-        uint64_t xmax = ((RL >> R) << 32) * fs;
+        uint64_t xmax = ((RL >> r) << 32) * fs;
         if (*X >= xmax) { *--wp = (uint32_t)*X; *X >>= 32; }
-        *X = ((*X / fs) << R) + (*X % fs) + cum[s];
+        *X = ((*X / fs) << r) + (*X % fs) + cum[s];
     }
     *--wp = (uint32_t)(x1 >> 32); *--wp = (uint32_t)x1;
     *--wp = (uint32_t)(x0 >> 32); *--wp = (uint32_t)x0;
@@ -152,7 +163,7 @@ int sbe_encode(const uint16_t *sym, size_t n, unsigned nsym, uint8_t *out, size_
         for (size_t i = 0; i < n; i++) out[1 + i] = (uint8_t)sym[i];
         *outn = 1 + n;
     } else if (ok) {
-        out[0] = 2; memcpy(out + 1, tb, bw.pos);
+        out[0] = (uint8_t)(2 | (r - 9) << 2); memcpy(out + 1, tb, bw.pos);
         uint8_t *o = out + 1 + bw.pos;
         for (size_t i = 0; i < nw; i++) put_le32(o + 4 * i, wp[i]);
         *outn = total;
@@ -165,7 +176,8 @@ typedef struct { uint16_t sym, f, bias, pad; } de_t;
 
 int sbe_decode(const uint8_t *in, size_t in_n, uint16_t *sym, size_t n, unsigned nsym, size_t *used) {
     if (nsym < 1 || nsym > SBE_MAXSYM || in_n < 1) return -1;
-    unsigned mode = in[0];
+    unsigned mode = in[0] & 3, r = 9 + (in[0] >> 2), TOT = r <= RMAX ? 1u << r : 0;
+    if ((mode == 0 || mode == 1) && in[0] >> 2) return -1;
     if (mode == 0) {
         if (in_n < 3) return -1;
         unsigned v = in[1] | (unsigned)in[2] << 8;
@@ -184,7 +196,7 @@ int sbe_decode(const uint8_t *in, size_t in_n, uint16_t *sym, size_t n, unsigned
     if (mode != 2) return -1;
     br_t br = { in + 1, in_n - 1, 0, 0, 0, 0 };
     int k = (int)br_get(&br, 4);
-    if (k > 12) return -1;
+    if (r < RMIN || r > RMAX) { return -1; }
     de_t *de = (de_t *)malloc(TOT * sizeof *de);
     if (!de) return -1;
     unsigned s = 0, sum = 0;
@@ -205,15 +217,15 @@ int sbe_decode(const uint8_t *in, size_t in_n, uint16_t *sym, size_t n, unsigned
     size_t i = 0;
     for (; i + 1 < n; i += 2) {
         de_t e = de[x0 & (TOT - 1)];
-        sym[i] = e.sym; x0 = (uint64_t)e.f * (x0 >> R) + e.bias;
+        sym[i] = e.sym; x0 = (uint64_t)e.f * (x0 >> r) + e.bias;
         if (x0 < RL) { if (end - p < 4) { free(de); return -1; } x0 = x0 << 32 | ld_le32(p); p += 4; }
         e = de[x1 & (TOT - 1)];
-        sym[i + 1] = e.sym; x1 = (uint64_t)e.f * (x1 >> R) + e.bias;
+        sym[i + 1] = e.sym; x1 = (uint64_t)e.f * (x1 >> r) + e.bias;
         if (x1 < RL) { if (end - p < 4) { free(de); return -1; } x1 = x1 << 32 | ld_le32(p); p += 4; }
     }
     if (i < n) {
         de_t e = de[x0 & (TOT - 1)];
-        sym[i] = e.sym; x0 = (uint64_t)e.f * (x0 >> R) + e.bias;
+        sym[i] = e.sym; x0 = (uint64_t)e.f * (x0 >> r) + e.bias;
         if (x0 < RL) { if (end - p < 4) { free(de); return -1; } x0 = x0 << 32 | ld_le32(p); p += 4; }
     }
     free(de);

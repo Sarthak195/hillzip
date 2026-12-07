@@ -10,6 +10,7 @@
 #define REC_LMAX 4096        /* longest record length looked for */
 #define REC_MINN 65536u      /* smallest input considered */
 #define REC_NCAND 12         /* stride candidates (by repeat rate) judged by the column-entropy proxy */
+#define CS 20                /* cost entries per column in the plan */
 #define REC_DMAX 4096        /* largest value dictionary */
 #define REC_FLD_BITS 6.0     /* planning cost of a field header */
 #define REC_TRIAL_BYTES ((size_t)256 * 1024) /* the generic coder is tried on about this many bytes of records */
@@ -44,6 +45,9 @@ static inline void stv(uint8_t *p, uint64_t v, int w) {
     case 4: p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); break;
     default: for (int k = 0; k < 8; k++) p[k] = (uint8_t)(v >> (8 * k)); break;
     }
+}
+static inline uint64_t bswapw(uint64_t v, int w) {
+    switch (w) { case 2: return __builtin_bswap16((uint16_t)v); case 4: return __builtin_bswap32((uint32_t)v); case 8: return __builtin_bswap64(v); default: return v; }
 }
 static inline uint64_t wmask(int w) { return w >= 8 ? ~0ull : (1ull << (8 * w)) - 1; }
 static inline int64_t sext(uint64_t d, int w) { int sh = 64 - 8 * w; return (int64_t)(d << sh) >> sh; }
@@ -101,7 +105,7 @@ static inline void ex_put(fx_t *x, uint64_t v, int n) { /* n <= 61 bits, LSB fir
 
 /* Streams of the field at column b[0], stride L, over nch chunks of `chunk` consecutive records whose starts are
  * cstride records apart (a full pass is one chunk). The delta chain restarts in every chunk. */
-static void fx_make(const uint8_t *b, size_t nch, size_t chunk, size_t cstride, size_t L, int w, int op, fx_t *x) {
+static void fx_make(const uint8_t *b, size_t nch, size_t chunk, size_t cstride, size_t L, int w, int op, int be, fx_t *x) {
     uint64_t mask = wmask(w);
     x->exbits = 0;
     if (op == OP_RAW) {
@@ -121,7 +125,9 @@ static void fx_make(const uint8_t *b, size_t nch, size_t chunk, size_t cstride, 
         for (size_t c = 0; c < nch; c++) {
             const uint8_t *s = b + c * cstride * L; uint64_t prev = 0;
             for (size_t j = 0; j < chunk; j++, i++) {
-                uint64_t v = ldv(s + j * L, w), d = (v - prev) & mask;
+                uint64_t v = ldv(s + j * L, w), d;
+                if (be) v = bswapw(v, w);
+                d = (v - prev) & mask;
                 prev = v;
                 for (int k = 0; k < w; k++) x->a[k][i] = (uint16_t)((d >> (8 * k)) & 255);
             }
@@ -133,7 +139,9 @@ static void fx_make(const uint8_t *b, size_t nch, size_t chunk, size_t cstride, 
         for (size_t c = 0; c < nch; c++) {
             const uint8_t *s = b + c * cstride * L; uint64_t prev = 0;
             for (size_t j = 0; j < chunk; j++, i++) {
-                uint64_t v = ldv(s + j * L, w), d = (v - prev) & mask;
+                uint64_t v = ldv(s + j * L, w), d;
+                if (be) v = bswapw(v, w);
+                d = (v - prev) & mask;
                 prev = v;
                 int64_t sd = sext(d, w);
                 uint64_t z = ((uint64_t)sd << 1) ^ (uint64_t)(sd >> 63);
@@ -301,7 +309,7 @@ static int detect(const uint8_t *in, size_t n, geom_t *g) {
 }
 
 /* ---- planning: per column costs and a DP over the columns, for every rotation of the record start ---- */
-typedef struct { uint8_t w, op; } fld_t;
+typedef struct { uint8_t w, op, be; } fld_t;
 
 typedef struct {
     unsigned L; size_t phase, M; int nf; fld_t *f;
@@ -320,21 +328,24 @@ static int plan_make(const uint8_t *in, const geom_t *g, plan_t *pl, double *bpb
     fx_t x; dict_t dd;
     if (fx_alloc(&x, ms) < 0 || dict_init(&dd) < 0) return -1;
     uint64_t *sk = (uint64_t *)malloc(REC_DMAX * sizeof *sk); uint32_t *sc = (uint32_t *)malloc(REC_DMAX * sizeof *sc);
-    double *cost = (double *)malloc((size_t)L * 16 * sizeof(double));
+    double *cost = (double *)malloc((size_t)L * CS * sizeof(double));
     if (!sk || !sc || !cost) return -1;
     /* cost layout per column: [0] raw byte, [1] delta byte, [2..5] LB w=1,2,4,8, [6..8] delta w=2,4,8, [9..11] dict w=2,4,8, [12] pass */
     const double INF = 1e18;
+    /* ... [13..15] LB big-endian w=2,4,8, [16..18] delta big-endian w=2,4,8 */
     for (unsigned c = 0; c < L; c++) {
-        double *cc = cost + (size_t)c * 16;
+        double *cc = cost + (size_t)c * CS;
         const uint8_t *b = in + s0 + c;
-        fx_make(b, nch, chunk, cstride, L, 1, OP_RAW, &x); cc[0] = fx_cost(&x, ms, scale);
-        fx_make(b, nch, chunk, cstride, L, 1, OP_DELTA, &x); cc[1] = fx_cost(&x, ms, scale);
+        fx_make(b, nch, chunk, cstride, L, 1, OP_RAW, 0, &x); cc[0] = fx_cost(&x, ms, scale);
+        fx_make(b, nch, chunk, cstride, L, 1, OP_DELTA, 0, &x); cc[1] = fx_cost(&x, ms, scale);
         cc[12] = (cc[0] < cc[1] ? cc[0] : cc[1]) * 1.03;
         for (int wi = 0; wi < 4; wi++) {
             int w = 1 << wi;
-            fx_make(b, nch, chunk, cstride, L, w, OP_LB, &x); cc[2 + wi] = fx_cost(&x, ms, scale);
+            fx_make(b, nch, chunk, cstride, L, w, OP_LB, 0, &x); cc[2 + wi] = fx_cost(&x, ms, scale);
             if (wi == 0) continue;
-            fx_make(b, nch, chunk, cstride, L, w, OP_DELTA, &x); cc[5 + wi] = fx_cost(&x, ms, scale);
+            fx_make(b, nch, chunk, cstride, L, w, OP_DELTA, 0, &x); cc[5 + wi] = fx_cost(&x, ms, scale);
+            fx_make(b, nch, chunk, cstride, L, w, OP_LB, 1, &x); cc[12 + wi] = fx_cost(&x, ms, scale);
+            fx_make(b, nch, chunk, cstride, L, w, OP_DELTA, 1, &x); cc[15 + wi] = fx_cost(&x, ms, scale);
             cc[8 + wi] = INF;
             unsigned D = dict_scan(&dd, b, nch, chunk, cstride, L, w, sk, sc);
             size_t nd = ms;
@@ -343,7 +354,7 @@ static int plan_make(const uint8_t *in, const geom_t *g, plan_t *pl, double *bpb
         }
     }
 #ifdef HZ_REC_DEBUG
-    if (L <= 64) for (unsigned c = 0; c < L; c++) { const double *cc = cost + (size_t)c * 16; DBG("  c%2u raw %7.0f d1 %7.0f lb %7.0f %7.0f %7.0f %7.0f dl %7.0f %7.0f %7.0f dict %7.0f %7.0f %7.0f pass %7.0f\n", c, cc[0] / 8, cc[1] / 8, cc[2] / 8, cc[3] / 8, cc[4] / 8, cc[5] / 8, cc[6] / 8, cc[7] / 8, cc[8] / 8, cc[9] / 8, cc[10] / 8, cc[11] / 8, cc[12] / 8); }
+    if (L <= 64) for (unsigned c = 0; c < L; c++) { const double *cc = cost + (size_t)c * CS; DBG("  c%2u raw %7.0f d1 %7.0f lb %7.0f %7.0f %7.0f %7.0f dl %7.0f %7.0f %7.0f dict %7.0f %7.0f %7.0f pass %7.0f\n", c, cc[0] / 8, cc[1] / 8, cc[2] / 8, cc[3] / 8, cc[4] / 8, cc[5] / 8, cc[6] / 8, cc[7] / 8, cc[8] / 8, cc[9] / 8, cc[10] / 8, cc[11] / 8, cc[12] / 8); }
 #endif
     /* DP for each rotation q: the record starts at column q */
     size_t qstep = L > 256 ? L / 256 : 1;
@@ -360,15 +371,17 @@ static int plan_make(const uint8_t *in, const geom_t *g, plan_t *pl, double *bpb
             for (int wi = 0; wi < 4; wi++) {
                 unsigned w = 1u << wi;
                 if (j + w > L) break;
-                for (int op = 0; op <= OP_DICT; op++) {
-                    double v;
-                    if (op == OP_PASS) { if (wi) continue; v = cost[(size_t)c0 * 16 + 12]; }
-                    else if (op == OP_RAW) { v = 0; for (unsigned k = 0; k < w; k++) v += cost[(size_t)((c0 + k) % L) * 16]; }
-                    else if (op == OP_DELTA) v = wi == 0 ? cost[(size_t)c0 * 16 + 1] : cost[(size_t)c0 * 16 + 5 + wi];
-                    else if (op == OP_LB) v = cost[(size_t)c0 * 16 + 2 + wi];
-                    else { if (!wi) continue; v = cost[(size_t)c0 * 16 + 8 + wi]; }
-                    v += dp[j] + (op == OP_PASS ? 0.0 : REC_FLD_BITS);
-                    if (v < dp[j + w]) { dp[j + w] = v; ch[j + w] = (uint8_t)(wi << 4 | op); }
+                for (int vr = 0; vr < 7; vr++) { /* PASS, RAW, DELTA, LB, DICT, DELTA big-endian, LB big-endian */
+                    double v; const double *cq = cost + (size_t)c0 * CS;
+                    if (vr == 0) { if (wi) continue; v = cq[12]; }
+                    else if (vr == 1) { v = 0; for (unsigned k = 0; k < w; k++) v += cost[(size_t)((c0 + k) % L) * CS]; }
+                    else if (vr == 2) v = wi == 0 ? cq[1] : cq[5 + wi];
+                    else if (vr == 3) v = cq[2 + wi];
+                    else if (vr == 4) { if (!wi) continue; v = cq[8 + wi]; }
+                    else if (vr == 5) { if (!wi) continue; v = cq[15 + wi]; }
+                    else { if (!wi) continue; v = cq[12 + wi]; }
+                    v += dp[j] + (vr == 0 ? 0.0 : REC_FLD_BITS);
+                    if (v < dp[j + w]) { dp[j + w] = v; ch[j + w] = (uint8_t)(wi << 4 | vr); }
                 }
             }
         }
@@ -378,8 +391,9 @@ static int plan_make(const uint8_t *in, const geom_t *g, plan_t *pl, double *bpb
     fld_t *fl = (fld_t *)malloc((size_t)L * sizeof *fl); int nf = 0;
     if (!fl) return -1;
     for (unsigned j = L; j > 0;) {
-        unsigned wi = bch[j] >> 4, op = bch[j] & 15, w = 1u << wi;
-        fl[nf].w = (uint8_t)w; fl[nf].op = (uint8_t)op; nf++;
+        unsigned wi = bch[j] >> 4, vr = bch[j] & 15, w = 1u << wi;
+        static const uint8_t vop[7] = { OP_PASS, OP_RAW, OP_DELTA, OP_LB, OP_DICT, OP_DELTA, OP_LB };
+        fl[nf].w = (uint8_t)w; fl[nf].op = vop[vr]; fl[nf].be = vr >= 5; nf++;
         j -= w;
     }
     for (int i = 0; i < nf / 2; i++) { fld_t t = fl[i]; fl[i] = fl[nf - 1 - i]; fl[nf - 1 - i] = t; }
@@ -387,7 +401,7 @@ static int plan_make(const uint8_t *in, const geom_t *g, plan_t *pl, double *bpb
     size_t typed = 0;
     for (int i = 0; i < nf; i++) if (fl[i].op != OP_PASS) typed += fl[i].w;
 #ifdef HZ_REC_DEBUG
-    { unsigned c = 0; for (int i = 0; i < nf; i++) { if (fl[i].op != OP_PASS || i == 0 || fl[i - 1].op != OP_PASS) DBG("  col %u w%u op %u\n", (bestq + c) % L, fl[i].w, fl[i].op); c += fl[i].w; } }
+    { unsigned c = 0; for (int i = 0; i < nf; i++) { if (fl[i].op != OP_PASS || i == 0 || fl[i - 1].op != OP_PASS) DBG("  col %u w%u op %u be %u\n", (bestq + c) % L, fl[i].w, fl[i].op, fl[i].be); c += fl[i].w; } }
 #endif
     DBG("rec: plan q=%u cost=%.0f bytes typed=%zu of %u\n", bestq, bestc / 8, typed, L);
     if (typed * 4 < L) { free(fl); return 0; }
@@ -467,12 +481,12 @@ int rec_plan_encode(const rec_plan *rp, const uint8_t *in, size_t n, uint8_t **p
             for (size_t k = 0; k < M; k++) memcpy(rb + phase + tail + k * P + poff, in + phase + k * L + col, run);
             col += run; poff += run; i = j; continue;
         }
-        const uint8_t *b = in + phase + col; int w = f.w, op = f.op;
+        const uint8_t *b = in + phase + col; int w = f.w, op = f.op, be = f.be;
         size_t bn0 = body.n; (void)bn0;
         unsigned lw = (unsigned)__builtin_ctz((unsigned)w);
         if (op == OP_DICT) {
             unsigned D = dict_scan(&dd, b, 1, M, 0, L, w, sk, sc);
-            if (!D) op = OP_DELTA;
+            if (!D) { op = OP_DELTA; be = 0; }
             else {
                 hdrf[hn++] = (uint8_t)(OP_DICT | lw << 4);
                 ob_varint(&body, D);
@@ -491,8 +505,8 @@ int rec_plan_encode(const rec_plan *rp, const uint8_t *in, size_t n, uint8_t **p
             }
         }
         if (op != OP_DICT) {
-            hdrf[hn++] = (uint8_t)(op | lw << 4);
-            fx_make(b, 1, M, 0, L, w, op, &x);
+            hdrf[hn++] = (uint8_t)(op | lw << 4 | (unsigned)be << 6);
+            fx_make(b, 1, M, 0, L, w, op, be, &x);
             for (int k = 0; k < x.ns; k++) if (put_stream(&body, x.a[k], M, x.nsym[k]) < 0) bad = 1;
             if (op == OP_LB) { size_t eb = (size_t)((x.exbits + 7) >> 3); ob_varint(&body, eb); ob_put(&body, x.ex, eb); }
         }
@@ -538,13 +552,14 @@ static int parse_hdr(const uint8_t *pay, size_t payn, size_t n, hdr_t *h, size_t
     unsigned col = 0; size_t pp = 0;
     for (uint64_t i = 0; i < ng; i++) {
         if (p >= end) return -1;
-        unsigned t = *p++, op = t & 15, lw = t >> 4;
+        unsigned t = *p++, op = t & 15, lw = (t >> 4) & 3, be = t >> 6;
+        if (t >> 7 || (be && ((op != OP_DELTA && op != OP_LB) || !lw))) return -1;
         if (op == OP_PASS) {
             uint64_t run;
-            if (lw || get_varint(&p, end, &run) || run < 1 || run > L - col) return -1;
+            if (t >> 4 || get_varint(&p, end, &run) || run < 1 || run > L - col) return -1;
             col += (unsigned)run; pp += (size_t)run;
         } else {
-            if (op > OP_DICT || lw > 3 || (op == OP_DICT && lw == 0) || (1u << lw) > L - col) return -1;
+            if (op > OP_DICT || (op == OP_DICT && lw == 0) || (1u << lw) > L - col) return -1;
             col += 1u << lw;
         }
     }
@@ -572,7 +587,7 @@ int rec_decode(const uint8_t *pay, size_t payn, const uint8_t *rest, size_t rest
     for (int k = 0; k < 8; k++) { a[k] = (uint16_t *)malloc((M + REC_DMAX + 1) * sizeof(uint16_t)); if (!a[k]) goto done; }
     unsigned col = 0, poff = 0;
     for (unsigned gi = 0; gi < h.ng; gi++) {
-        unsigned t = *fp++, op = t & 15, lw = t >> 4;
+        unsigned t = *fp++, op = t & 15, lw = (t >> 4) & 3, be = t >> 6;
         if (op == OP_PASS) {
             uint64_t run = 0; if (get_varint(&fp, pay + payn, &run)) goto fail;
             uint8_t *d = out + phase + col; const uint8_t *s = prest + poff;
@@ -594,7 +609,7 @@ int rec_decode(const uint8_t *pay, size_t payn, const uint8_t *rest, size_t rest
                 uint64_t dv = 0;
                 for (int k = 0; k < w; k++) dv |= (uint64_t)a[k][i] << (8 * k);
                 prev = (prev + dv) & mask;
-                stv(d + i * L, prev, w);
+                stv(d + i * L, be ? bswapw(prev, w) : prev, w);
             }
         } else if (op == OP_LB) {
             if (sbe_decode(p, (size_t)(end - p), a[0], M, lb_nsym(w), &used) < 0) goto fail;
@@ -613,7 +628,7 @@ int rec_decode(const uint8_t *pay, size_t payn, const uint8_t *rest, size_t rest
                 }
                 uint64_t dz = (z >> 1) ^ (0 - (z & 1));
                 prev = (prev + dz) & mask;
-                stv(d + i * L, prev, w);
+                stv(d + i * L, be ? bswapw(prev, w) : prev, w);
             }
             if (br.err) goto fail;
         } else { /* OP_DICT */
