@@ -10,6 +10,9 @@
 #include <stddef.h>
 #include "filter.h"
 #include "hf.h"
+#if defined(__ARM_NEON) && defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 #define FLT_BLK ((size_t)1 << 18)
 #define FLT_SAMPLE ((size_t)1 << 15)
@@ -145,6 +148,22 @@ static void s16_fwd(uint8_t *p, size_t n, unsigned w, unsigned ch, int k, uint8_
 }
 
 static inline unsigned unzz(unsigned z) { return (z >> 1) ^ (0u - (z & 1)); }
+/* dv[i] = unzz(lo[i] | hi[i] << 8) for n samples: the residual planes zigzag-decoded once, 16 samples per step with NEON, so the serial
+ * predictor loops below spend their instructions on the prediction only. */
+static void unzz_planes(uint16_t *dv, const uint8_t *lo, const uint8_t *hi, size_t n) {
+    size_t i = 0;
+#if defined(__ARM_NEON) && defined(__aarch64__)
+    const uint16x8_t one = vdupq_n_u16(1), zero = vdupq_n_u16(0);
+    for (; i + 16 <= n; i += 16) {
+        uint8x16x2_t zz = vzipq_u8(vld1q_u8(lo + i), vld1q_u8(hi + i));
+        uint16x8_t z0 = vreinterpretq_u16_u8(zz.val[0]), z1 = vreinterpretq_u16_u8(zz.val[1]);
+        vst1q_u16(dv + i, veorq_u16(vshrq_n_u16(z0, 1), vsubq_u16(zero, vandq_u16(z0, one))));
+        vst1q_u16(dv + i + 8, veorq_u16(vshrq_n_u16(z1, 1), vsubq_u16(zero, vandq_u16(z1, one))));
+    }
+#endif
+    for (; i < n; i++) dv[i] = (uint16_t)unzz((unsigned)(lo[i] | hi[i] << 8));
+}
+
 /* median edge detector: clamp(a + b - c, min(a, b), max(a, b)), a short dependency chain through a */
 static inline unsigned med_pred(unsigned a, unsigned b, unsigned c) {
     int ia = (int)a, ib = (int)b, mn = ia < ib ? ia : ib, mx = ia > ib ? ia : ib, g = ia + ib - (int)c;
@@ -153,12 +172,12 @@ static inline unsigned med_pred(unsigned a, unsigned b, unsigned c) {
     return (unsigned)g;
 }
 
-/* Samples [i, end) of an image with rows of w words, i >= w, one after the other. */
-static void s16_rows_seq(uint16_t *o, const uint8_t *lo, const uint8_t *hi, size_t w, size_t i, size_t end) {
+/* Samples [i, end) of an image with rows of w words, i >= w, one after the other. dv: the zigzag-decoded residuals. */
+static void s16_rows_seq(uint16_t *o, const uint16_t *dv, size_t w, size_t i, size_t end) {
     size_t col = i % w;
     unsigned a = col ? o[i - 1] : 0;
     for (; i < end; i++) {
-        unsigned d = unzz((unsigned)(lo[i] | hi[i] << 8)), b = o[i - w];
+        unsigned d = dv[i], b = o[i - w];
         a = (uint16_t)((col ? med_pred(a, b, o[i - w - 1]) : b) + d);
         o[i] = (uint16_t)a;
         if (++col == w) col = 0;
@@ -166,11 +185,22 @@ static void s16_rows_seq(uint16_t *o, const uint8_t *lo, const uint8_t *hi, size
 }
 
 /* Four rows R..R+3 at once: the median predictor makes each row a serial chain through its left neighbour, but a row only needs
- * the row above up to the column it is on, so lane t works on column s - 2t at step s and the four chains overlap. */
-static void s16_rows4(uint16_t *o, const uint8_t *lo, const uint8_t *hi, size_t w, size_t R) {
-    unsigned a[4] = { 0, 0, 0, 0 };
-#define LANE(T, COL) do {         size_t i_ = (R + (T)) * w + (size_t)(COL);         unsigned d_ = unzz((unsigned)(lo[i_] | hi[i_] << 8));         a[T] = (uint16_t)(med_pred(a[T], o[i_ - w], o[i_ - w - 1]) + d_);         o[i_] = (uint16_t)a[T];     } while (0)
-#define LANE0(T) do {         size_t i_ = (R + (T)) * w;         unsigned d_ = unzz((unsigned)(lo[i_] | hi[i_] << 8));         a[T] = (uint16_t)(o[i_ - w] + d_);         o[i_] = (uint16_t)a[T];     } while (0)
+ * the row above up to the column it is on, so lane t works on column s - 2t at step s and the four chains overlap. cb[t] keeps the
+ * above-left sample of the lane's next column (the above sample of this one). */
+static void s16_rows4(uint16_t *o, const uint16_t *dv, size_t w, size_t R) {
+    unsigned a[4] = { 0, 0, 0, 0 }, cb[4] = { 0, 0, 0, 0 };
+#define LANE(T, COL) do { \
+        size_t i_ = (R + (T)) * w + (size_t)(COL); \
+        unsigned b_ = o[i_ - w]; \
+        a[T] = (uint16_t)(med_pred(a[T], b_, cb[T]) + dv[i_]); \
+        cb[T] = b_; o[i_] = (uint16_t)a[T]; \
+    } while (0)
+#define LANE0(T) do { \
+        size_t i_ = (R + (T)) * w; \
+        unsigned b_ = o[i_ - w]; \
+        a[T] = (uint16_t)(b_ + dv[i_]); \
+        cb[T] = b_; o[i_] = (uint16_t)a[T]; \
+    } while (0)
     long W = (long)w, s = 0;
     for (; s < 7 && s < W + 6; s++)
         for (int t = 0; t < 4; t++) {
@@ -191,10 +221,10 @@ static void s16_rows4(uint16_t *o, const uint8_t *lo, const uint8_t *hi, size_t 
 }
 
 /* Row r >= 1 of a plane-family image, columns 1..end-1 (dependency chain through the left neighbour a). */
-static inline __attribute__((always_inline)) void pl_run(uint16_t *o, const uint8_t *lo, const uint8_t *hi, size_t i, size_t m, size_t w, int k) {
+static inline __attribute__((always_inline)) void pl_run(uint16_t *o, const uint16_t *dv, size_t i, size_t m, size_t w, int k) {
     unsigned a = o[i - 1];
     for (; i < m; i++) {
-        unsigned d = unzz((unsigned)(lo[i] | hi[i] << 8));
+        unsigned d = dv[i];
         /* ((4 + k)(a + b) - 2kc) >> 3 == a + (((k - 4) a + (4 + k) b - 2kc) >> 3): the part that does not depend on a is off the chain */
         int t = (4 + k) * (int)o[i - w] - 2 * k * (int)o[i - w - 1];
         int v = k == 0 ? (int)(a + o[i - w]) >> 1 : (int)a + (((k - 4) * (int)a + t) >> 3);
@@ -204,11 +234,51 @@ static inline __attribute__((always_inline)) void pl_run(uint16_t *o, const uint
     }
 }
 
+/* Four rows R..R+3 of a plane-family image at once, lane t one column behind lane t - 1 (a row only needs the row above up to its own
+ * column), so the four dependency chains through the left neighbour overlap. cb[t]: the above sample of the lane's previous column,
+ * which is the above-left sample of its next one. k is a constant at every call site. */
+static inline __attribute__((always_inline)) void pl_rows4(uint16_t *o, const uint16_t *dv, size_t w, size_t R, int k) {
+    unsigned a[4] = { 0, 0, 0, 0 }, cb[4] = { 0, 0, 0, 0 };
+#define PLANE(T, COL) do { \
+        size_t i_ = (R + (T)) * w + (size_t)(COL); \
+        unsigned b_ = o[i_ - w]; \
+        int t_ = (4 + k) * (int)b_ - 2 * k * (int)cb[T]; \
+        int v_ = k == 0 ? (int)(a[T] + b_) >> 1 : (int)a[T] + (((k - 4) * (int)a[T] + t_) >> 3); \
+        v_ = v_ < 0 ? 0 : v_ > 65535 ? 65535 : v_; \
+        a[T] = (uint16_t)((unsigned)v_ + dv[i_]); \
+        cb[T] = b_; o[i_] = (uint16_t)a[T]; \
+    } while (0)
+#define PLANE0(T) do { \
+        size_t i_ = (R + (T)) * w; \
+        unsigned b_ = o[i_ - w]; \
+        a[T] = (uint16_t)(b_ + dv[i_]); \
+        cb[T] = b_; o[i_] = (uint16_t)a[T]; \
+    } while (0)
+    long W = (long)w, s = 0;
+    for (; s < 4 && s < W + 3; s++)
+        for (int t = 0; t < 4; t++) {
+            long col = s - t;
+            if (col < 0 || col >= W) continue;
+            if (col == 0) { if (t == 0) PLANE0(0); else if (t == 1) PLANE0(1); else if (t == 2) PLANE0(2); else PLANE0(3); }
+            else if (t == 0) PLANE(0, col); else if (t == 1) PLANE(1, col); else if (t == 2) PLANE(2, col); else PLANE(3, col);
+        }
+    for (; s < W; s++) { PLANE(0, s); PLANE(1, s - 1); PLANE(2, s - 2); PLANE(3, s - 3); }
+    for (; s < W + 3; s++)
+        for (int t = 0; t < 4; t++) {
+            long col = s - t;
+            if (col < 0 || col >= W) continue;
+            if (t == 0) PLANE(0, col); else if (t == 1) PLANE(1, col); else if (t == 2) PLANE(2, col); else PLANE(3, col);
+        }
+#undef PLANE
+#undef PLANE0
+}
+
 static void s16_inv(uint8_t *p, size_t n, unsigned w, unsigned ch, int k, uint8_t *tmp) {
     size_t m = n / 2;
     if (m < 2) return;
     const uint8_t *lo = p, *hi = p + m;
-    uint16_t *o = (uint16_t *)tmp;
+    uint16_t *o = (uint16_t *)tmp, *dv = (uint16_t *)(tmp + FLT_BLK); /* tmp holds 2 * FLT_BLK bytes */
+    if (w && ch == 1) unzz_planes(dv, lo, hi, m);
     if (!w && ch == 1) {
         unsigned a = 0;
         for (size_t i = 0; i < m; i++) { a = (uint16_t)(a + unzz((unsigned)(lo[i] | hi[i] << 8))); o[i] = (uint16_t)a; }
@@ -223,23 +293,33 @@ static void s16_inv(uint8_t *p, size_t n, unsigned w, unsigned ch, int k, uint8_
     } else if (w && ch == 1 && k < 0) {
         size_t first = w < m ? w : m, i = 0;
         unsigned a = 0;
-        for (; i < first; i++) { a = (uint16_t)(a + unzz((unsigned)(lo[i] | hi[i] << 8))); o[i] = (uint16_t)a; }
+        for (; i < first; i++) { a = (uint16_t)(a + dv[i]); o[i] = (uint16_t)a; }
         size_t R = 1, rows = m / w;
-        for (; R + 4 <= rows; R += 4) s16_rows4(o, lo, hi, w, R);
-        if (R * w < m) s16_rows_seq(o, lo, hi, w, R * w, m);
+        for (; R + 4 <= rows; R += 4) s16_rows4(o, dv, w, R);
+        if (R * w < m) s16_rows_seq(o, dv, w, R * w, m);
     } else if (w && ch == 1) {
         size_t first = w < m ? w : m, i = 0;
         unsigned a = 0;
-        for (; i < first; i++) { a = (uint16_t)(a + unzz((unsigned)(lo[i] | hi[i] << 8))); o[i] = (uint16_t)a; }
-        for (; i < m; i += w) {
+        for (; i < first; i++) { a = (uint16_t)(a + dv[i]); o[i] = (uint16_t)a; }
+        size_t R = 1, rows = m / w;
+        for (; R + 4 <= rows; R += 4) {
+            switch (k) {
+            case 0: pl_rows4(o, dv, w, R, 0); break;
+            case 1: pl_rows4(o, dv, w, R, 1); break;
+            case 2: pl_rows4(o, dv, w, R, 2); break;
+            case 3: pl_rows4(o, dv, w, R, 3); break;
+            default: pl_rows4(o, dv, w, R, 4); break;
+            }
+        }
+        for (i = R * w; i < m; i += w) {
             size_t end = i + w < m ? i + w : m;
-            o[i] = (uint16_t)(o[i - w] + unzz((unsigned)(lo[i] | hi[i] << 8)));
+            o[i] = (uint16_t)(o[i - w] + dv[i]);
             switch (k) { /* one copy of the loop per k, so the weights are constants */
-            case 0: pl_run(o, lo, hi, i + 1, end, w, 0); break;
-            case 1: pl_run(o, lo, hi, i + 1, end, w, 1); break;
-            case 2: pl_run(o, lo, hi, i + 1, end, w, 2); break;
-            case 3: pl_run(o, lo, hi, i + 1, end, w, 3); break;
-            default: pl_run(o, lo, hi, i + 1, end, w, 4); break;
+            case 0: pl_run(o, dv, i + 1, end, w, 0); break;
+            case 1: pl_run(o, dv, i + 1, end, w, 1); break;
+            case 2: pl_run(o, dv, i + 1, end, w, 2); break;
+            case 3: pl_run(o, dv, i + 1, end, w, 3); break;
+            default: pl_run(o, dv, i + 1, end, w, 4); break;
             }
         }
     } else {
@@ -496,7 +576,7 @@ done:
 int filter_decode(uint8_t *buf, size_t n, const uint8_t *side, size_t side_n) {
     if (side_n == 0) return 0;
     size_t nb = (n + FLT_BLK - 1) / FLT_BLK;
-    uint8_t *tmp = (uint8_t *)malloc(FLT_BLK);
+    uint8_t *tmp = (uint8_t *)malloc(2 * FLT_BLK); /* the second half: zigzag-decoded residuals (s16_inv) */
     if (!tmp) return -1;
     size_t o = 0;
     int rc = -1;
