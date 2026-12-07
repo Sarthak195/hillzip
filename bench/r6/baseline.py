@@ -15,8 +15,16 @@
       set against --expected (optional), writes <out-dir>/base6-<track>.json for the non-secret sets (c6 and t6)
       as {"made": date, "inc_commit": sha, "files": {"<set>/<domain>/<file>": {"ref","ref_who","inc"}}} and every other
       set (test6, /srv sets) to PATH (a template with {track}, or PATH.<track>.json), never into bench/. Exit 1 if
-      any file lacks a verified ref or inc (the entry is left out and listed)."""
-import argparse, json, os, subprocess, sys, tempfile, time
+      any file lacks a verified ref or inc (the entry is left out and listed). A "domains" key already in the file
+      (written by speeds) is kept.
+  baseline.py speeds ROWS.jsonl... --track T [--inc-scoreall F] [--set c6] [--out-dir D]   (laptop) per-domain speed
+      reference: stats rows (bench/r5/stats-run.sh format: vm, pass, set, who, file, in, out, c, d [list], ok) of a run over
+      a FLAT data dir whose set folders are named <set>__<domain> (stats-inner.sh does not recurse into domain folders).
+      For who 'pv4-10' (paca -10): ref_c = sum(in)/sum(c), ref_d = sum(in)/sum(mean(d)) in MB/s (1e6 bytes) over all VMs
+      and passes (only rows with ok true and positive times). inc_c/inc_d: from --inc-scoreall (score-all JSON, per_domain
+      [<set>/]domain with c_mbps and d_mbps) else from the rows of who 'hz-<track>'. Merged into
+      <out-dir>/base6-<track>.json as "domains": {"<set>/<domain>": {ref_c, ref_d, inc_c, inc_d, ...}}; "files" untouched."""
+import argparse, glob, json, os, statistics, subprocess, sys, tempfile, time
 
 CT = '/opt/hzbench/cputime'
 TMO = 1800
@@ -107,6 +115,12 @@ def work(a):
         subprocess.run(['rm', '-rf', work_dir])
 
 
+def write_json(path, doc):
+    with open(path, 'w', newline='\n') as f:       # LF on Windows too
+        json.dump(doc, f, indent=1)
+        f.write('\n')
+
+
 def merge(a):
     rows = {}
     for p in a.rows:
@@ -138,12 +152,20 @@ def merge(a):
             (pub if s in PUBLIC else priv)[key] = {'ref': r['ref'], 'ref_who': r['ref_who'], 'inc': r['inc'][tr]}
         if pub:
             p = os.path.join(a.out_dir, f'base6-{tr}.json')
-            json.dump({'made': made, 'inc_commit': rev, 'files': pub}, open(p, 'w'), indent=1)
+            doc = {'made': made, 'inc_commit': rev, 'files': pub}
+            if os.path.exists(p):
+                try:
+                    old = json.load(open(p))
+                    if isinstance(old.get('domains'), dict):
+                        doc['domains'] = old['domains']
+                except ValueError:
+                    pass
+            write_json(p, doc)
             print(f'wrote {p}: {len(pub)} files')
         if priv:
             p = extra.replace('{track}', tr) if '{track}' in extra else f'{extra}.{tr}.json'
             os.makedirs(os.path.dirname(os.path.abspath(p)), exist_ok=True)
-            json.dump({'made': made, 'inc_commit': rev, 'files': priv}, open(p, 'w'), indent=1)
+            write_json(p, {'made': made, 'inc_commit': rev, 'files': priv})
             print(f'wrote {p}: {len(priv)} files (not for bench/)')
     who = {}
     for r in rows.values():
@@ -151,6 +173,82 @@ def merge(a):
     print(f'rows {len(rows)}, ref from: {who}')
     for p in problems:
         print('PROBLEM', p, file=sys.stderr)
+    sys.exit(1 if problems else 0)
+
+
+def speeds(a):
+    """Per-domain speed reference from stats rows; see the module doc."""
+    paths = []
+    for g in a.rows:
+        hit = sorted(glob.glob(g)) or ([g] if os.path.exists(g) else [])
+        if not hit:
+            print(f'no file matches {g}', file=sys.stderr); sys.exit(2)
+        paths += hit
+    paths = list(dict.fromkeys(os.path.abspath(x) for x in paths))      # a file named by two globs counts once
+    acc = {}        # (domain, who) -> [bytes in, c seconds, d seconds, rows, {vms}]
+    skipped = {'other set': 0, 'not ok': 0, 'bad time': 0}
+    want = {'pv4-10', 'hz-' + a.track}
+    for p in paths:
+        for line in open(p):
+            if not line.strip():
+                continue
+            r = json.loads(line)
+            if r.get('who') not in want:
+                continue
+            pre = a.set + '__'
+            if not str(r.get('set', '')).startswith(pre):
+                skipped['other set'] += 1; continue
+            dom = r['set'][len(pre):]
+            c, d = r.get('c'), r.get('d') or []
+            if not r.get('ok') or r.get('stopped'):
+                skipped['not ok'] += 1; continue
+            if not isinstance(c, (int, float)) or c <= 0 or not d or any(not isinstance(x, (int, float)) or x <= 0 for x in d):
+                skipped['bad time'] += 1; continue
+            e = acc.setdefault((dom, r['who']), [0, 0.0, 0.0, 0, set()])
+            e[0] += r['in']; e[1] += c; e[2] += statistics.mean(d); e[3] += 1; e[4].add(r.get('vm'))
+    doms = {}
+    for (dom, who), (n, ct, dt, rows, vms) in sorted(acc.items()):
+        k = 'ref' if who == 'pv4-10' else 'inc'
+        x = doms.setdefault(f'{a.set}/{dom}', {})
+        x[k + '_c'] = round(n / 1e6 / ct, 3); x[k + '_d'] = round(n / 1e6 / dt, 3)
+        if k == 'ref':
+            x['ref_bytes'] = n; x['ref_rows'] = rows; x['ref_vms'] = len(vms)
+    if a.inc_scoreall:
+        sa = json.load(open(a.inc_scoreall))
+        used = 0
+        for key, v in (sa.get('per_domain') or {}).items():
+            full = key if '/' in key else f'{a.set}/{key}'
+            if not isinstance(v, dict) or not isinstance(v.get('c_mbps'), (int, float)) or not isinstance(v.get('d_mbps'), (int, float)):
+                continue
+            if full not in doms:
+                print(f'note: score-all domain {full} has no paca -10 rows, skipped', file=sys.stderr); continue
+            doms[full]['inc_c'] = round(v['c_mbps'], 3); doms[full]['inc_d'] = round(v['d_mbps'], 3); used += 1
+        if not used:
+            print('warning: --inc-scoreall has no per_domain entry with c_mbps and d_mbps (inc_c/inc_d come from the stats rows, if any)', file=sys.stderr)
+    problems = [f'{k}: no paca -10 rows' for k, v in doms.items() if 'ref_c' not in v]
+    if not any('ref_c' in v for v in doms.values()):
+        problems.append('no usable pv4-10 rows (who pv4-10, ok, set %s__<domain>)' % a.set)
+    for k in [k for k, v in doms.items() if 'ref_c' not in v]:
+        del doms[k]
+    print(f'{len(doms)} domains; skipped rows: {skipped}')
+    print(f'{"domain":24} {"ref_c":>9} {"ref_d":>9} {"inc_c":>9} {"inc_d":>9}  rows VMs')
+    for k, v in sorted(doms.items()):
+        f = lambda x: '%9.3f' % v[x] if x in v else '%9s' % '-'
+        print(f'{k:24} {f("ref_c")} {f("ref_d")} {f("inc_c")} {f("inc_d")}  {v["ref_rows"]:4d} {v["ref_vms"]}')
+    if doms:
+        p = os.path.join(a.out_dir, f'base6-{a.track}.json')
+        doc = {}
+        if os.path.exists(p):
+            doc = json.load(open(p))
+        else:
+            print(f'note: {p} did not exist; created with empty "files" (run baseline.sh fetch for them)', file=sys.stderr)
+            doc = {'made': time.strftime('%Y-%m-%d'), 'files': {}}
+        old = doc.get('domains') if isinstance(doc.get('domains'), dict) else {}
+        old.update(doms); doc['domains'] = old
+        write_json(p, doc)
+        print(f'wrote {p}: domains {len(doms)}')
+    for q in problems:
+        print('PROBLEM', q, file=sys.stderr)
     sys.exit(1 if problems else 0)
 
 
@@ -164,8 +262,10 @@ def main():
     w.add_argument('--tmp', default=None)
     m = sub.add_parser('merge'); m.add_argument('--rows', nargs='+', required=True); m.add_argument('--out-dir', required=True)
     m.add_argument('--extra-out', required=True); m.add_argument('--expected')
+    v = sub.add_parser('speeds'); v.add_argument('rows', nargs='+'); v.add_argument('--track', required=True)
+    v.add_argument('--inc-scoreall'); v.add_argument('--set', default='c6'); v.add_argument('--out-dir', default=os.path.dirname(os.path.abspath(__file__)))
     a = ap.parse_args()
-    {'split': split, 'work': work, 'merge': merge}[a.cmd](a)
+    {'split': split, 'work': work, 'merge': merge, 'speeds': speeds}[a.cmd](a)
 
 
 if __name__ == '__main__':
