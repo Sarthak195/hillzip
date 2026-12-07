@@ -66,6 +66,7 @@
 #ifndef BWT_BAND_BWT
 #define BWT_BAND_BWT 0.04 /* the band on BWT's side: a full LZ there is lost work */
 #endif
+#define LZ_QUICK_SCALE 0.985 /* quick LZ pass on a sample: its size times this estimates the full encoder's */
 /* typed records are tried in full when their estimated size is below this multiple of the generic coder's on a slice */
 #ifndef REC_TRIAL_RATIO
 #define REC_TRIAL_RATIO 1.05
@@ -103,8 +104,13 @@ static int choose_block(const uint8_t *in, size_t n, const uint8_t *lin, size_t 
     size_t sn = n < 2 * BWT_SAMPLE ? n : BWT_SAMPLE, so = (n - sn) / 2; /* a sample from the middle */
     size_t lsn = ln < 2 * BWT_SAMPLE ? ln : BWT_SAMPLE, lso = (ln - lsn) / 2;
     uint8_t *lb = NULL, *bb = NULL; size_t ls, bs, lits, mats;
-    if (lz_compress(lin + lso, lsn, p, &lb, &ls) < 0) return -1;
+    /* a sample smaller than the block (its LZ stream is never kept) is priced with a quick pass (no per-file tune or
+     * literal menu, tree depth 32), scaled by the average shortfall of that pass against the full encoder */
+    hz_params q = *p;
+    if (lsn < ln) { q.tune = 0; q.chain_depth = 32; q.no_litctx = 1; }
+    if (lz_compress(lin + lso, lsn, &q, &lb, &ls) < 0) return -1;
     lz_last_counts(&lits, &mats);
+    if (lsn < ln) ls = (size_t)((double)ls * LZ_QUICK_SCALE);
     if (bwt_encode_block(in + so, sn, &bb, &bs) < 0) { free(lb); return -1; }
     int lexact = lsn == ln;
     double f = pow((double)ln / (double)lsn, 1.0 - BWT_GROW_L);
