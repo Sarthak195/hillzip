@@ -271,7 +271,7 @@ static size_t wrt_emit(wdict *d, const wplan *pl, size_t nsel, const uint8_t *in
 
 static size_t trial_size(const uint8_t *s, size_t n) {
     hz_params p = hz_params_default();
-    p.chain_depth = 4; p.nice_len = 24; p.hash_bits = 16; p.no_litctx = 1;
+    p.chain_depth = 4; p.nice_len = 24; p.hash_bits = 16;
     uint8_t *o; size_t on;
     if (lz_compress(s, n, &p, &o, &on) < 0) return (size_t)-1;
     free(o);
