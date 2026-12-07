@@ -41,9 +41,6 @@ static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONI
 #ifndef T_KE
 #define T_KE 5 /* and at its end (end - 1 ...) */
 #endif
-#ifndef T_LZG
-#define T_LZG 1
-#endif
 #define PMASK ((1u << TH_WINDOW_LOG) - 1) /* table entries hold the position modulo the window */
 
 static inline uint64_t rd64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
@@ -139,7 +136,6 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint8_t *lit
                 ip += 1 + ((size_t)(ip - anchor) >> T_SS);
                 continue;
             }
-#ifndef T_LZ2
             { /* a short match: is there a long one one byte later? */
                 const uint64_t v1 = rd64(ip + 1);
                 const uint32_t j8 = hash8(v1), t1 = TAG6(v1), eb = t8[j8];
@@ -148,19 +144,6 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint8_t *lit
                 CAND(eb, t1, ip + 1, pos + 1, mb, db);
                 if (mb >= 8) { ip++; mp = ip - db; mlen = mb; }
             }
-#else
-            if (mlen < T_LZ2) { /* is there a longer match one byte later? */
-                const uint64_t v1 = rd64(ip + 1);
-                const uint32_t j8 = hash8(v1), j4 = hash4(v1), t1 = TAG6(v1), eb = t8[j8], ec = t4[j4];
-                const uint32_t me1 = ((pos + 1) & PMASK) | t1 << 26;
-                t8[j8] = me1; t4[j4] = me1;
-                uint32_t mb, db = 0, mc, dc = 0;
-                CAND(eb, t1, ip + 1, pos + 1, mb, db);
-                CAND(ec, t1, ip + 1, pos + 1, mc, dc);
-                if (mc > mb) { mb = mc; db = dc; }
-                if (mb > mlen + T_LZG) { ip++; mp = ip - db; mlen = mb; }
-            }
-#endif
         }
     found:
         if (anchor < ip) { /* extend backwards over the literals before the match */
