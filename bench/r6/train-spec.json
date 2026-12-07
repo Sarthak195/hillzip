@@ -563,7 +563,7 @@
   {
    "role": "train",
    "domain": "small",
-   "name": "typescript-5.3.3-typingsInstaller.js",
+   "name": "typescript-5.3.3-typingsinstaller.js",
    "url": "https://cdn.jsdelivr.net/npm/typescript@5.3.3/lib/typingsInstaller.js",
    "url_check": "HTTP 200 (HEAD); jsDelivr sends no Content-Length (chunked); size 1746810 from data.jsdelivr.com/v1/package/npm/typescript@5.3.3/flat (verified byte-exact for one file of this CDN); version-pinned",
    "download_bytes": 1746810,
