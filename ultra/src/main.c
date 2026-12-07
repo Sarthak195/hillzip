@@ -4,7 +4,11 @@
  * the body then codes the transformed data (the input itself without a transform), nothing for an empty input: a mode byte, then
  *   0: one LZ stream of the whole input;
  *   1: blocks of BWT_MAX_BLOCK bytes (the last one shorter), each a type byte (0 LZ, 1 BWT), a u32 LE
- *      payload length and the payload. */
+ *      payload length and the payload;
+ *   2: typed records (rec.h), only with empty side descriptions: a u32 LE payload length, the payload (the region of
+ *      fixed-length records, coded field by field with the static back end sbe.h), then the container of the rest buffer
+ *      (the bytes around the region and the pass-through fields), coded by the generic path.
+ * Everything after the 15-byte header is one "container" (compress_container, decode_container). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

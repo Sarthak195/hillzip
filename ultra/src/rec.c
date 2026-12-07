@@ -16,7 +16,12 @@
 #define REC_NCAND 12         /* stride candidates (by repeat rate) judged by the column-entropy proxy */
 #define CS 20                /* cost entries per column in the plan */
 #define REC_DMAX 4096        /* largest value dictionary */
-#define REC_FLD_BITS 6.0     /* planning cost of a field header */
+#ifndef REC_FLD_BITS
+#define REC_FLD_BITS 40.0    /* planning cost of a field header */
+#endif
+#ifndef REC_PASSF
+#define REC_PASSF 1.10       /* the planner prices a pass-through byte at this multiple of its cheapest typed order-0 cost */
+#endif
 #define REC_TRIAL_BYTES ((size_t)256 * 1024) /* the generic coder is tried on about this many bytes of records */
 #define REC_SAMPLE_BYTES ((size_t)6 << 20) /* the planning looks at up to this many bytes of records, and at most */
 #define REC_SAMPLE_RECS 32768 /* this many records (all of a short table) */
@@ -90,10 +95,11 @@ static int get_varint(const uint8_t **pp, const uint8_t *end, uint64_t *v) {
 /* ---- symbol streams of one field ---- */
 typedef struct { uint16_t *a[8]; unsigned nsym[8]; int ns; uint8_t *ex; uint64_t exbits; size_t cap; } fx_t;
 
-static int fx_alloc(fx_t *x, size_t m) {
+static int fx_alloc(fx_t *x, size_t m, int nplanes, int lb) { /* planes 0..nplanes-1, and the extra-bits buffer of the log-bucket op when lb */
     memset(x, 0, sizeof *x);
     x->cap = m;
-    for (int k = 0; k < 8; k++) { x->a[k] = (uint16_t *)malloc((m + 1) * sizeof(uint16_t)); if (!x->a[k]) return -1; }
+    for (int k = 0; k < nplanes; k++) { x->a[k] = (uint16_t *)malloc((m + 1) * sizeof(uint16_t)); if (!x->a[k]) return -1; }
+    if (!lb) return 0;
     x->ex = (uint8_t *)malloc(m * 8 + 16);
     return x->ex ? 0 : -1;
 }
@@ -340,14 +346,14 @@ static int plan_make(const uint8_t *in, const geom_t *g, plan_t *pl, double *bpb
     size_t s0 = nch > 1 ? g->rb : g->rb + ((Me - 2 - ms) / 2) * L;
     double scale = (double)mfull / (double)ms;
     fx_t x; dict_t dd;
-    if (fx_alloc(&x, ms) < 0 || dict_init(&dd) < 0) return -1;
+    if (fx_alloc(&x, ms, 8, 1) < 0 || dict_init(&dd) < 0) return -1;
     uint64_t *sk = (uint64_t *)malloc(REC_DMAX * sizeof *sk); uint32_t *sc = (uint32_t *)malloc(REC_DMAX * sizeof *sc);
     double *cost = (double *)malloc((size_t)L * CS * sizeof(double));
     if (!sk || !sc || !cost) return -1;
     /* cost layout per column: [0] raw byte, [1] delta byte, [2..5] LB w=1,2,4,8, [6..8] delta w=2,4,8, [9..11] dict w=2,4,8, [12] pass,
      * [13..15] LB big-endian w=2,4,8, [16..18] delta big-endian w=2,4,8 */
     const double INF = 1e18;
-#define EVAL_COL(c) do {         double *cc = cost + (size_t)(c) * CS;         const uint8_t *b = in + s0 + (c);         fx_make(b, nch, chunk, cstride, L, 1, OP_RAW, 0, &x); cc[0] = fx_cost(&x, ms, scale);         fx_make(b, nch, chunk, cstride, L, 1, OP_DELTA, 0, &x); cc[1] = fx_cost(&x, ms, scale);         cc[12] = (cc[0] < cc[1] ? cc[0] : cc[1]) * 1.03;         for (int wi = 0; wi < 4; wi++) {             int w = 1 << wi;             fx_make(b, nch, chunk, cstride, L, w, OP_LB, 0, &x); cc[2 + wi] = fx_cost(&x, ms, scale);             if (wi == 0) continue;             fx_make(b, nch, chunk, cstride, L, w, OP_DELTA, 0, &x); cc[5 + wi] = fx_cost(&x, ms, scale);             fx_make(b, nch, chunk, cstride, L, w, OP_LB, 1, &x); cc[12 + wi] = fx_cost(&x, ms, scale);             fx_make(b, nch, chunk, cstride, L, w, OP_DELTA, 1, &x); cc[15 + wi] = fx_cost(&x, ms, scale);             cc[8 + wi] = INF;             unsigned D = dict_scan(&dd, b, nch, chunk, cstride, L, w, sk, sc);             size_t nd = ms;             if (D && ms < mfull) { if (D <= ms / 4 + 64) { D = dict_scan(&dd, in + g->rb + (c), 1, mfull, 0, L, w, sk, sc); nd = mfull; } else D = 0; }             if (D) cc[8 + wi] = dict_cost(sk, sc, D, nd, w);         }     } while (0)
+#define EVAL_COL(c) do {         double *cc = cost + (size_t)(c) * CS;         const uint8_t *b = in + s0 + (c);         fx_make(b, nch, chunk, cstride, L, 1, OP_RAW, 0, &x); cc[0] = fx_cost(&x, ms, scale);         fx_make(b, nch, chunk, cstride, L, 1, OP_DELTA, 0, &x); cc[1] = fx_cost(&x, ms, scale);         cc[12] = (cc[0] < cc[1] ? cc[0] : cc[1]) * REC_PASSF;         for (int wi = 0; wi < 4; wi++) {             int w = 1 << wi;             fx_make(b, nch, chunk, cstride, L, w, OP_LB, 0, &x); cc[2 + wi] = fx_cost(&x, ms, scale);             if (wi == 0) continue;             fx_make(b, nch, chunk, cstride, L, w, OP_DELTA, 0, &x); cc[5 + wi] = fx_cost(&x, ms, scale);             fx_make(b, nch, chunk, cstride, L, w, OP_LB, 1, &x); cc[12 + wi] = fx_cost(&x, ms, scale);             fx_make(b, nch, chunk, cstride, L, w, OP_DELTA, 1, &x); cc[15 + wi] = fx_cost(&x, ms, scale);             cc[8 + wi] = INF;             unsigned D = dict_scan(&dd, b, nch, chunk, cstride, L, w, sk, sc);             size_t nd = ms;             if (D && ms < mfull) { if (D <= ms / 4 + 64) { D = dict_scan(&dd, in + g->rb + (c), 1, mfull, 0, L, w, sk, sc); nd = mfull; } else D = 0; }             if (D) cc[8 + wi] = dict_cost(sk, sc, D, nd, w);         }     } while (0)
     /* a few columns first: when the arithmetic operations (delta, log bucket) win nearly everywhere, the data is an array
      * of numbers (image rows, samples) and not a table of records, which the generic coder's filters handle better */
     { int arith = 0, nprobe = L < 16 ? (int)L : 16;
@@ -476,8 +482,12 @@ void rec_plan_trial(const rec_plan *rp, size_t *off, size_t *len) { *off = rp->s
 int rec_plan_encode(const rec_plan *rp, const uint8_t *in, size_t n, uint8_t **pay, size_t *payn, uint8_t **rest, size_t *restn) {
     plan_t pl = rp->pl;
     const unsigned L = pl.L; const size_t M = pl.M, phase = pl.phase, tail = n - phase - M * L;
-    fx_t x; dict_t dd; int bad = 0;
-    if (fx_alloc(&x, M) < 0 || dict_init(&dd) < 0) { return -1; }
+    fx_t x; dict_t dd; int bad = 0, np = 1, anylb = 0;
+    for (int i = 0; i < pl.nf; i++) {
+        if (pl.f[i].op == OP_LB) anylb = 1;
+        else if (pl.f[i].op != OP_PASS && pl.f[i].w > np) np = pl.f[i].w; /* a dictionary that overflows falls back to the delta op */
+    }
+    if (fx_alloc(&x, M, np, anylb) < 0 || dict_init(&dd) < 0) { return -1; }
     uint64_t *sk = (uint64_t *)malloc(REC_DMAX * sizeof *sk); uint32_t *sc = (uint32_t *)malloc(REC_DMAX * sizeof *sc);
     uint16_t *idx = (uint16_t *)malloc((M + 1) * sizeof *idx);
     if (!sk || !sc || !idx) { return -1; }

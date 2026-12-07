@@ -6,8 +6,8 @@
  * returned as a separate "rest" buffer for the generic coder.
  *
  * Payload layout: varint stride L, varint phase (offset of the first record), varint M (records), varint nfields, then per
- * field a byte (op | log2(width) << 4), a pass-through field (op 0) followed by a varint run of bytes; then the streams of
- * the typed fields in order. rest = prefix (phase bytes), tail, then the pass-through bytes of record 0, 1, ... */
+ * field a byte (op | log2(width) << 4 | big-endian << 6; ops: 0 pass-through, 1 byte planes, 2 delta planes, 3 log bucket, 4
+ * dictionary), a pass-through field followed by a varint run of bytes; then the streams of the typed fields in order. rest = prefix (phase bytes), tail, then the pass-through bytes of record 0, 1, ... */
 #ifndef HZ_REC_H
 #define HZ_REC_H
 #include <stddef.h>
