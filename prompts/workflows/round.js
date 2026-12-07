@@ -21,6 +21,7 @@ const RESULT = {
     id: { type: 'string' }, track: { type: 'string' }, branch: { type: 'string' }, commit: { type: 'string' },
     ok: { type: 'boolean' }, total_out: { type: 'number' }, c_mbps: { type: 'number' }, d_mbps: { type: 'number' },
     score_runs: { type: 'number' }, summary: { type: 'string' }, per_file: { type: 'string' },
+    objective: { type: 'number' }, regress: { type: 'string' },
   },
   required: ['id', 'track', 'branch', 'commit', 'ok', 'total_out', 'c_mbps', 'd_mbps', 'summary'],
 }
@@ -31,6 +32,7 @@ const INTEG = {
     accepted: { type: 'array', items: { type: 'string' } }, rejected: { type: 'array', items: { type: 'string' } },
     ok: { type: 'boolean' }, total_out: { type: 'number' }, c_mbps: { type: 'number' }, d_mbps: { type: 'number' },
     per_file: { type: 'string' }, notes: { type: 'string' },
+    objective: { type: 'number' }, regress: { type: 'string' },
   },
   required: ['track', 'main_commit', 'improved', 'accepted', 'rejected', 'ok', 'total_out', 'c_mbps', 'd_mbps', 'notes'],
 }
@@ -40,7 +42,7 @@ ${A.tracksText || `Two tracks live side by side, each in its own directory with 
 - max/: LZ77 + adaptive binary range coder. Goal: beat xz -9e, i.e. smaller than 48,456,004 bytes on Silesia while compressing at >= 2.28 MB/s and decompressing at >= 100 MB/s.
 - fast/: brotli/zstd-class design. Goal: beat brotli -11, i.e. smaller than 49,564,563 bytes while compressing at >= 0.67 MB/s and decompressing at >= 376 MB/s.
 Speeds are single-thread CPU time over the whole corpus (the gates are the competitors' own measured speeds plus 3%).`}
-Scoring: \`bench/score <track> <tree>\` (Git Bash) ships <tree>/<track>/{src,Makefile} to one of three identical aarch64 bench VMs (Neoverse-V2, ${A.vmCores || 4} cores, Ubuntu 24.04, gcc 13; ssh aliases hzb, hzb2, hzb3), whichever is free. It builds there, round-trips all 12 Silesia files (211,938,580 bytes) byte-exactly through the CLI (\`hz c\` / \`hz d\` on stdin/stdout, no file names), and prints one JSON object: ok (round-trip AND both speed gates), total_out, c_mbps, d_mbps, err, files[]. A run takes ${A.scoreMinutes || '0.5-4'} minutes and holds its VM alone. When all three VMs are busy it waits, and after 4 minutes of waiting it returns ok:false with an err starting \"busy\": that is not a measurement and does not count against your score runs, so run it again. Give every bench/score call a Bash timeout of 600000 ms. The scorer on the VM is root-owned and fixed; only its JSON counts. This Windows laptop has no C compiler and no jq: parse the JSON with python. For ad-hoc tests use any of the VMs, in /work/<your-own-dir>, always in this form, so they never run during a measurement: \`ssh hzb2 \"cd /work/<dir> && flock -s -n -E 75 /opt/hzbench timeout 120 bash -c '<commands>'\"\`. Exit code 75 means a measurement is running on that VM: use another VM, or wait 30 s. Keep each such command under 2 minutes.
+Scoring: \`bench/score <track> <tree>\` (Git Bash) ships <tree>/<track>/{src,Makefile} to one of three identical aarch64 bench VMs (Neoverse-V2, ${A.vmCores || 4} cores, Ubuntu 24.04, gcc 13; ssh aliases hzb, hzb2, hzb3), whichever is free. ${A.scoringText || `It builds there, round-trips all 12 Silesia files (211,938,580 bytes) byte-exactly through the CLI (\`hz c\` / \`hz d\` on stdin/stdout, no file names), and prints one JSON object: ok (round-trip AND both speed gates), total_out, c_mbps, d_mbps, err, files[].`} A run takes ${A.scoreMinutes || '0.5-4'} minutes and holds its VM alone. When all three VMs are busy it waits, and after 4 minutes of waiting it returns ok:false with an err starting \"busy\": that is not a measurement and does not count against your score runs, so run it again. Give every bench/score call a Bash timeout of 600000 ms. The scorer on the VM is root-owned and fixed; only its JSON counts. This Windows laptop has no C compiler and no jq: parse the JSON with python. For ad-hoc tests use any of the VMs, in /work/<your-own-dir>, always in this form, so they never run during a measurement: \`ssh hzb2 \"cd /work/<dir> && flock -s -n -E 75 /opt/hzbench timeout 120 bash -c '<commands>'\"\`. Exit code 75 means a measurement is running on that VM: use another VM, or wait 30 s. Keep each such command under 2 minutes.
 Rules:
 - One idea, done well. Keep the change focused, so it can be combined with other agents' changes.
 - Generic only: no detection of specific corpus files (no file sizes, hashes, magic strings or tables tuned on Silesia content). A held-out corpus you cannot see checks that gains generalise.
@@ -60,7 +62,7 @@ function bestLine(track) {
 function proposerPrompt(job) {
   const wt = `${WT}/r${R}-${job.id}`
   const setup = `Setup: \`git -C ${REPO} worktree add -b climb/r${R}-${job.id} ${wt} main\` (if git reports a lock, wait 5 s and retry). Work only inside ${wt}.${A.timeLimit ? ' ' + A.timeLimit : ''}`
-  const ret = `Return: id ("${job.id}"), track ("${job.track}"), branch, commit (full sha of your branch tip), ok, total_out, c_mbps, d_mbps (all from your last score of that tip), score_runs, summary (at most 3 sentences: what you changed, what moved, what you learned), per_file ("file:bytes" for all 12 files from that score, comma-separated).`
+  const ret = `Return: id ("${job.id}"), track ("${job.track}"), branch, commit (full sha of your branch tip), ok, total_out, c_mbps, d_mbps (all from your last score of that tip), score_runs, summary (at most 3 sentences: what you changed, what moved, what you learned), ${A.perFileNote || 'per_file ("file:bytes" for all 12 files from that score, comma-separated)'}.${A.extraReturn ? ' ' + A.extraReturn : ''}`
   if (job.kind === 'feature') {
     return `${COMMON}
 
