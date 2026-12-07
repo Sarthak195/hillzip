@@ -29,7 +29,8 @@ for line in open('results/r5/stats-speedmap-hzb.jsonl'):
 
 def pt(w, name=None):
     i, o, c, d = agg[w]
-    return f"{name or w} {o / 1e6:.1f} MB at {i / 1e6 / c:.0f} / {i / 1e6 / d:.0f} MB/s"
+    cm = i / 1e6 / c
+    return f"{name or w} {o / 1e6:.1f} MB at {cm:.1f} / {i / 1e6 / d:.0f} MB/s" if cm < 10 else f"{name or w} {o / 1e6:.1f} MB at {cm:.0f} / {i / 1e6 / d:.0f} MB/s"
 
 
 SCALE = '; '.join([pt('zstd-1', 'zstd -1'), pt('zstd-6', 'zstd -6'), pt('zstd-9', 'zstd -9'), pt('lz4-1', 'lz4 -1'), pt('pv4-1', 'paca -1'),
