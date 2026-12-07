@@ -45,8 +45,11 @@
 #define T_BWT_OUT 53.6e-9 /* BWT: per coded byte */
 #define BWT_BIG ((size_t)1 << 24)
 #define BWT_SAMPLE ((size_t)1 << 20)
-#define BWT_GROW_B 0.055 /* sample to block: BWT output grows as size^(1 - BWT_GROW_B), LZ as size^(1 - BWT_GROW_L) (more data, better models) */
-#define BWT_GROW_L 0.03
+#define BWT_GROW_B 0.055 /* sample to block: BWT output grows as size^(1 - g), g = BWT_GROW_B for text, BWT_GROW_N for other data (more data, better models) */
+#ifndef BWT_GROW_N
+#define BWT_GROW_N 0.02
+#endif
+#define BWT_GROW_L 0.03 /* LZ output grows as size^(1 - BWT_GROW_L) */
 #ifndef BWT_SCREEN
 #define BWT_SCREEN 0.03 /* sample estimate: LZ when BWT costs this fraction of the LZ size more */
 #endif
@@ -92,7 +95,7 @@ static int choose_block(const uint8_t *in, size_t n, const uint8_t *lin, size_t 
     double f = pow((double)ln / (double)lsn, 1.0 - BWT_GROW_L);
     lz_est le = { (double)ls * f, (double)lits * f, (double)mats * f };
     size_t bn = bs; int act = 0; /* trace: 1 whole block through BWT, 2 through LZ */
-    double best = (double)bs * pow((double)n / (double)sn, 1.0 - BWT_GROW_B), bfin = best; /* BWT size: estimated until the whole block is coded */
+    double best = (double)bs * pow((double)n / (double)sn, 1.0 - (text ? BWT_GROW_B : BWT_GROW_N)), bfin = best; /* BWT size: estimated until the whole block is coded */
     if (sn < n) {
         if (cost(best, t_bwt(n, best), lam) > cost(le.out, t_lz(n, &le, wrt), lam) + BWT_SCREEN * le.out) goto lz; /* clearly LZ on the sample */
         free(bb); bb = NULL; act |= 1;
