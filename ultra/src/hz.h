@@ -6,7 +6,7 @@
 
 #define HZ_MAGIC0 'H'
 #define HZ_MAGIC1 'U'
-#define HZ_VERSION 5
+#define HZ_VERSION 6
 #define HZ_HEADER_SIZE 15 /* "HU" + version byte + u64 LE original size + u32 LE CRC32C of the original data; a u32 LE filter side length and the side bytes, then a u32 LE word-transform side length and its bytes (0: none), follow */
 
 /* Tunables. Fields marked FORMAT change the bitstream: the decoder uses the
@@ -23,6 +23,7 @@ typedef struct {
     int nice_len;    /* stop searching, and stop optimising, at a match this long */
     int hash_bits;   /* log2 of hash head table size (upper bound; shrunk for small inputs) */
     int window_log;  /* log2 of max match distance window (<= 26 for 64 MiB) */
+    int no_litctx;   /* encoder: skip the literal context menu (quick trial passes) */
 } hz_params;
 
 hz_params hz_params_default(void);
@@ -30,6 +31,9 @@ hz_params hz_params_default(void);
 /* Compress n bytes (n may be 0) into a freshly malloc'ed raw stream (no header).
  * Returns 0 on success, -1 on failure (out of memory). */
 int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, size_t *out_n);
+
+/* Token counts (literals, matches including repeats) of the last lz_compress, for decode-time models. */
+void lz_last_counts(size_t *lits, size_t *matches);
 
 /* Decode a raw stream into out[0..out_n). Returns 0 on success, -1 on any
  * malformed/truncated input. Never reads or writes outside its buffers. */

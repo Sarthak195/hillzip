@@ -32,7 +32,7 @@ hz_params hz_params_default(void) {
     hz_params p = {
         .lc = 5, .lp = 2, .pb = 2, .lit_mode = LC_MODE_PLAIN,
         .chain_depth = 512, .nice_len = 273,
-        .hash_bits = 22, .window_log = 26,
+        .hash_bits = 22, .window_log = 26, .no_litctx = 0,
         .sh = { 0, 0, 0, 0 }, .tune = 0,
     };
     return p;
@@ -497,8 +497,11 @@ static int stor_end(stor_t *S, lz_ctx *c, rc_enc *e, const uint8_t *in, size_t p
 typedef struct { uint32_t pos, len; int32_t bk; } lz_tok; /* bk as in the parser: -1 literal, 0..3 rep slot, 4 + distance */
 typedef struct { lz_tok *t; size_t n, cap; int err; } lz_toks;
 
+static size_t g_lits, g_matches; /* token counts of the last lz_encode */
+void lz_last_counts(size_t *lits, size_t *matches) { *lits = g_lits; *matches = g_matches; }
+
 static int lz_encode(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, size_t *out_n, lz_toks *rec) {
-    *out = NULL; *out_n = 0;
+    *out = NULL; *out_n = 0; g_lits = g_matches = 0;
     if (n == 0) return 0;
     if (n >= 0xFFFFFFF0u) return -1; /* match finder positions are 32-bit */
     price_init();
@@ -663,6 +666,7 @@ static int lz_encode(const uint8_t *in, size_t n, const hz_params *p, uint8_t **
             if (bk < 0) put_lit(&e, &c, in, q);
             else if (bk < LZ_NREP) put_rep(&e, &c, q, bk, len);
             else put_match(&e, &c, q, (uint32_t)(bk - LZ_NREP), len);
+            if (bk < 0) g_lits++; else g_matches++;
             q += len;
         }
         pos += end;
@@ -797,7 +801,7 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
     if (n > 0 && n < 0xFFFFFFF0u) {
         price_init();
         if (q.tune) tune_params(in, n, &q);
-        choose_litctx(&q, in, n); /* literal context menu, against the tuned lc/lp as baseline */
+        if (!q.no_litctx) choose_litctx(&q, in, n); /* literal context menu, against the tuned lc/lp as baseline */
     }
     return lz_encode(in, n, &q, out, out_n, NULL);
 }
