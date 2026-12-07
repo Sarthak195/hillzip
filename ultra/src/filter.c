@@ -844,7 +844,7 @@ nobcj:;
         /* a reused image width is checked against this block's sample: when it stops fitting (a second image of another
          * width), the verdict is dropped and the block is searched afresh */
         int reuse;
-        reuse = hk == (have_stride ? bk : -1) && hnd == ndk && (hrl == rl || (hmode != FM_NONE && hmode != FM_REC)) && hcv == cv && (hage < 16 || budget < 6 * L) && !(hmode == FM_S16_2D && !width_still_pays(p, L, harg, wbuf));
+        reuse = hk == (have_stride ? bk : -1) && hnd == ndk && hrl == rl && hcv == cv && (hage < 16 || budget < 6 * L) && !(hmode == FM_S16_2D && !width_still_pays(p, L, harg, wbuf));
         if (!reuse) {
             unsigned cm[8], ca[8], nc = 0, nnew;
             if (have_stride) {
@@ -895,9 +895,13 @@ nobcj:;
                 /* a slice does not see matches from far away in the block that a reordering would hide: the newcomer that won
                  * on the slice has to win on the whole block as well (against plain data, and against the earlier winner) */
                 if (SL < L && hmode != p1m) {
-                    int ok = 1; /* out of trial budget: the slice's verdict stands, as it did before the whole-block check */
-                    if (budget >= (p1m != FM_NONE ? 3 : 2) * L) {
-                        budget -= (p1m != FM_NONE ? 3 : 2) * L;
+                    /* the check must not eat the budget that the later blocks' trials need (a table of floats nominates the same
+                     * filter in every block): it runs only when what is left after it still covers a trial of each block to come;
+                     * otherwise the slice's verdict stands */
+                    size_t need = (p1m != FM_NONE ? 3 : 2) * L, reserve = (nb - b - 1) * cost;
+                    int ok = 1;
+                    if (budget >= need + reserve) {
+                        budget -= need;
                         size_t rf = trial_with(p, L, FM_NONE, 0, base, smp, tmp, 1), sf = trial_with(p, L, hmode, harg, base, smp, tmp, 1);
                         double thr = hmode == FM_REC ? 0.99 : 0.97;
                         ok = rf != (size_t)-1 && sf != (size_t)-1 && (double)sf < thr * (double)rf;
