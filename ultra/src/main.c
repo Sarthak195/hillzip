@@ -8,66 +8,114 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include "hz.h"
 #include "filter.h"
 #include "wrt.h"
 #include "crc.h"
 #include "bwt.h"
 
-/* Block choice. A BWT block decodes slower than an LZ one, so BWT must pay for its decode time:
- * it is kept when it saves more than BWT_LAMBDA bytes per second of extra decode time, with decode
- * times modelled from the block size and the coded sizes (seconds per byte, measured on the bench
- * core). */
+/* Block choice. Each block is coded as LZ or as BWT, whichever costs less in bytes plus decode time:
+ *   cost = bytes + BWT_LAMBDA * modelled decode seconds
+ * (BWT_LAMBDA: bytes that one second of decode time is worth). The decode times are modelled from the raw
+ * size and the coded size (seconds per byte, fitted on Silesia, the c6 sample and the t6 set on the bench
+ * core). The LZ side of a single-block input is the word-transformed data when the transform applies (it is
+ * global, so it only competes for the one block), else the block itself.
+ * Sizes: a trial of both coders on a sample, then the whole block through BWT (cheap) when it can pay, and the
+ * whole block through LZ only when the estimate is close. A file of several blocks must also keep its modelled
+ * decode speed above BWT_FLOOR: the BWT blocks that save the fewest bytes per second of extra decode time go
+ * back to LZ until it does. */
 #ifndef BWT_LAMBDA
-#define BWT_LAMBDA 1.5e6
+#define BWT_LAMBDA 8e5
 #endif
-#define T_LZ_RAW 1.41e-9
-#define T_LZ_OUT 31.8e-9
-#define T_BWT_RAW 9.47e-9
-#define T_BWT_OUT 50e-9
+#ifndef BWT_FLOOR
+#define BWT_FLOOR 45e6 /* bytes per second of output, files of several blocks */
+#endif
+#define T_LZ_LIT 16.6e-9 /* LZ: per literal */
+#define T_LZ_MAT 46.5e-9 /* LZ: per match (repeats included) */
+#define T_LZ_N 0.74e-9   /* LZ: per raw byte */
+#define T_LZ_OUT 12.8e-9 /* LZ: per coded byte */
+#define T_LZ_WRT 2.04e-9 /* LZ: more per raw byte when the word transform is undone */
+#define T_BWT_N 6.12e-9  /* BWT: per raw byte */
+#define T_BWT_BIG 3.04e-9 /* BWT: more per raw byte in blocks of BWT_BIG bytes and more (64-bit tables) */
+#define T_BWT_OUT 53.6e-9 /* BWT: per coded byte */
+#define BWT_BIG ((size_t)1 << 24)
 #define BWT_SAMPLE ((size_t)1 << 20)
+#define BWT_GROW_B 0.055 /* sample to block: BWT output grows as size^(1 - BWT_GROW_B), LZ as size^(1 - BWT_GROW_L) (more data, better models) */
+#define BWT_GROW_L 0.03
+#ifndef BWT_SCREEN
+#define BWT_SCREEN 0.03 /* sample estimate: LZ when BWT costs this fraction of the LZ size more */
+#endif
+#ifndef BWT_BAND
+#define BWT_BAND 0.12   /* whole-block estimate: code LZ in full when the costs are this fraction apart (blocks up to BWT_BAND_MAX) */
+#endif
+#define BWT_BAND_MAX ((size_t)16 << 20)
+#define BWT_BAND_BIG 0.03 /* the same for larger blocks, where the full LZ costs more */
 
-static double bwt_excess(size_t n, double lz, double bw) {
-    double dt = (T_BWT_RAW - T_LZ_RAW) * (double)n + T_BWT_OUT * bw - T_LZ_OUT * lz;
-    return (lz - bw) - BWT_LAMBDA * dt; /* > 0: BWT pays */
-}
+/* An LZ coding of a block: coded bytes and token counts (scaled from the sample when estimated). */
+typedef struct { double out, lit, mat; } lz_est;
 
-typedef struct { int type; uint8_t *buf; size_t len; } blk_out;
+#ifdef BWT_TRACE
+#ifdef BWT_DECIDE
+#define TRACE(...) (fprintf(stderr, __VA_ARGS__), exit(0))
+#else
+#define TRACE(...) fprintf(stderr, __VA_ARGS__)
+#endif
+#else
+#define TRACE(...) ((void)0)
+#endif
+static double t_lz(size_t n, const lz_est *e, int wrt) { return (double)n * (T_LZ_N + (wrt ? T_LZ_WRT : 0.0)) + T_LZ_OUT * e->out + T_LZ_LIT * e->lit + T_LZ_MAT * e->mat; }
+static double t_bwt(size_t n, double out) { return (double)n * (T_BWT_N + (n >= BWT_BIG ? T_BWT_BIG : 0.0)) + T_BWT_OUT * out; }
+static double cost(double bytes, double secs) { return bytes + BWT_LAMBDA * secs; }
 
-static size_t lz_size(const uint8_t *in, size_t n, const hz_params *p) {
-    uint8_t *b; size_t bn;
-    if (lz_compress(in, n, p, &b, &bn) < 0) return (size_t)-1;
-    free(b);
-    return bn;
-}
-static size_t bwt_size(const uint8_t *in, size_t n) {
-    uint8_t *b; size_t bn;
-    if (bwt_encode_block(in, n, &b, &bn) < 0) return (size_t)-1;
-    free(b);
-    return bn;
-}
+/* A block's coding: type 0 LZ (buf NULL: not coded yet) or 1 BWT; tl, tb: modelled decode seconds as LZ and as
+ * BWT; save: bytes BWT saves over LZ (estimated unless LZ was coded). */
+typedef struct { int type; uint8_t *buf; size_t len; double tl, tb, save; } blk_out;
 
-/* Choose LZ or BWT for in[0..n): a trial of both on a sample from the middle, then BWT in full when
- * it looks able to pay; LZ in full only when the estimate is close. Fills o (buf NULL: LZ, not yet coded). */
-static int choose_block(const uint8_t *in, size_t n, const hz_params *p, blk_out *o) {
-    o->type = 0; o->buf = NULL; o->len = 0;
+/* Choose LZ or BWT for the block in[0..n). lin[0..ln) is the data LZ would code (in itself, or the transformed
+ * data when wrt is set). Fills o. Returns -1 when out of memory. */
+static int choose_block(const uint8_t *in, size_t n, const uint8_t *lin, size_t ln, int wrt, const hz_params *p, blk_out *o) {
+    memset(o, 0, sizeof *o);
     if (n < 4096) return 0;
-    size_t sn = n < 2 * BWT_SAMPLE ? n : BWT_SAMPLE, so = (n - sn) / 2;
-    size_t ls = lz_size(in + so, sn, p), bs = bwt_size(in + so, sn);
-    if (ls == (size_t)-1 || bs == (size_t)-1) return -1;
-    if (bwt_excess(sn, (double)ls, (double)bs) <= -0.02 * (double)ls) return 0; /* clearly LZ on the sample */
-    uint8_t *bb; size_t bn;
-    if (bwt_encode_block(in, n, &bb, &bn) < 0) return -1;
-    double lest = (double)ls * (double)bn / (double)bs, ex = bwt_excess(n, lest, (double)bn);
-    if (sn < n && ex > -0.03 * lest && ex < 0.03 * lest) { /* close: code LZ in full and compare exactly */
-        uint8_t *lb; size_t ln;
-        if (lz_compress(in, n, p, &lb, &ln) < 0) { free(bb); return -1; }
-        lest = (double)ln; ex = bwt_excess(n, lest, (double)bn);
-        if (ex <= 0) { free(bb); o->buf = lb; o->len = ln; return 0; }
-        free(lb);
+    size_t sn = n < 2 * BWT_SAMPLE ? n : BWT_SAMPLE, so = (n - sn) / 2; /* a sample from the middle */
+    size_t lsn = ln < 2 * BWT_SAMPLE ? ln : BWT_SAMPLE, lso = (ln - lsn) / 2;
+    uint8_t *lb = NULL, *bb = NULL; size_t ls, bs, lits, mats;
+    if (lz_compress(lin + lso, lsn, p, &lb, &ls) < 0) return -1;
+    lz_last_counts(&lits, &mats);
+    if (bwt_encode_block(in + so, sn, &bb, &bs) < 0) { free(lb); return -1; }
+    int lexact = lsn == ln;
+    double f = pow((double)ln / (double)lsn, 1.0 - BWT_GROW_L);
+    lz_est le = { (double)ls * f, (double)lits * f, (double)mats * f };
+    size_t bn = bs; int act = 0; /* trace: 1 whole block through BWT, 2 through LZ */
+    double best = (double)bs * pow((double)n / (double)sn, 1.0 - BWT_GROW_B), bfin = best; /* BWT size: estimated until the whole block is coded */
+    if (sn < n) {
+        if (cost(best, t_bwt(n, best)) > cost(le.out, t_lz(n, &le, wrt)) + BWT_SCREEN * le.out) goto lz; /* clearly LZ on the sample */
+        free(bb); bb = NULL; act |= 1;
+        if (bwt_encode_block(in, n, &bb, &bn) < 0) { free(lb); return -1; }
+        bfin = (double)bn;
+        if (!lexact) { /* the sample's bias, as BWT saw it, applies to LZ too */
+            double g = bfin / best;
+            le.out *= g; le.lit *= g; le.mat *= g;
+        }
     }
-    if (ex <= 0) { free(bb); return 0; }
-    o->type = 1; o->buf = bb; o->len = bn;
+    if (!lexact && fabs(cost(bfin, t_bwt(n, bfin)) - cost(le.out, t_lz(n, &le, wrt))) < (ln <= BWT_BAND_MAX ? BWT_BAND : BWT_BAND_BIG) * le.out) { /* close: code LZ in full and compare exactly */
+        free(lb); lb = NULL;
+        if (lz_compress(lin, ln, p, &lb, &ls) < 0) { free(bb); return -1; }
+        lz_last_counts(&lits, &mats); act |= 2;
+        le.out = (double)ls; le.lit = (double)lits; le.mat = (double)mats; lexact = 1;
+    }
+    o->tl = t_lz(n, &le, wrt); o->tb = t_bwt(n, bfin); o->save = le.out - bfin;
+    if (cost(bfin, o->tb) < cost(le.out, o->tl)) {
+        TRACE("BLK n=%zu ln=%zu BWT lest=%.0f%s bn=%zu dt=%.3f act=%d\n", n, ln, le.out, lexact ? "" : "~", bn, o->tb - o->tl, act);
+        free(lb);
+        o->type = 1; o->buf = bb; o->len = bn;
+        return 0;
+    }
+lz:
+    o->tl = t_lz(n, &le, wrt); o->tb = t_bwt(n, bfin); o->save = le.out - bfin;
+    TRACE("BLK n=%zu ln=%zu LZ lest=%.0f%s bn=%.0f dt=%.3f act=%d\n", n, ln, le.out, lexact ? "" : "~", bfin, o->tb - o->tl, act);
+    free(bb);
+    if (lexact) { o->buf = lb; o->len = ls; } else free(lb);
     return 0;
 }
 
@@ -112,12 +160,29 @@ static int do_compress(void) {
     size_t nb = lzn ? (lzn + BWT_MAX_BLOCK - 1) / BWT_MAX_BLOCK : 0, anybwt = 0;
     blk_out *bo = (blk_out *)calloc(nb ? nb : 1, sizeof *bo);
     if (!bo) { fprintf(stderr, "hz: out of memory\n"); return 1; }
+    uint8_t *tside = NULL; size_t tsn = 0; /* a single block competes against the LZ coding of the transformed data */
+    if (nb == 1 && tb && filter_encode(tb, tn, &tside, &tsn) < 0) { fprintf(stderr, "hz: out of memory\n"); return 1; }
     for (size_t b = 0; b < nb; b++) {
         size_t off = b * BWT_MAX_BLOCK, m = lzn - off < BWT_MAX_BLOCK ? lzn - off : BWT_MAX_BLOCK;
-        if (choose_block(lzin + off, m, &p, &bo[b]) < 0) { fprintf(stderr, "hz: out of memory\n"); return 1; }
-        anybwt |= bo[b].type == 1;
+        int r = nb == 1 && tb ? choose_block(lzin, m, tb, tn, 1, &p, &bo[b]) : choose_block(lzin + off, m, lzin + off, m, 0, &p, &bo[b]);
+        if (r < 0) { fprintf(stderr, "hz: out of memory\n"); return 1; }
     }
-    if (tb && !anybwt) { /* all LZ: code the word-transformed data instead, as one LZ stream */
+    for (;;) { /* a file of several blocks keeps its modelled decode speed above BWT_FLOOR */
+        double tt = 0; size_t w = nb, bad = 0;
+        for (size_t b = 0; nb > 1 && b < nb; b++) tt += bo[b].type ? bo[b].tb : bo[b].tl;
+        if (nb < 2 || (double)lzn / tt >= BWT_FLOOR) break;
+        for (size_t b = 0; b < nb; b++) /* the BWT block saving the fewest bytes per extra second */
+            if (bo[b].type == 1 && bo[b].tb > bo[b].tl && (w == nb || bo[b].save * (bo[w].tb - bo[w].tl) < bo[w].save * (bo[b].tb - bo[b].tl))) w = b;
+        if (w == nb) { bad = 1; }
+        else { free(bo[w].buf); bo[w].buf = NULL; bo[w].len = 0; bo[w].type = 0; }
+        if (bad) break;
+    }
+    for (size_t b = 0; b < nb; b++) anybwt |= bo[b].type == 1;
+    if (tb && nb == 1) {
+        if (!anybwt) { free(side); side = tside; lzin = tb; lzn = tn; } /* LZ of the transformed data, filtered */
+        else { free(tb); free(wside); free(tside); tb = NULL; wside = NULL; tn = 0; wsn = 0; }
+        sn = !anybwt ? tsn : sn;
+    } else if (tb && !anybwt) { /* all LZ: code the word-transformed data instead, as one LZ stream */
         for (size_t b = 0; b < nb; b++) { free(bo[b].buf); bo[b].buf = NULL; }
         free(side);
         lzin = tb; lzn = tn; nb = 0;
