@@ -1,4 +1,4 @@
-"""Final tables of the round 5 stats runs: python bench/r5/final-table.py <out_prefix> <stats-*.jsonl>...
+"""Final tables of the round 5 stats runs (and of final8, which re-ran them after round 7 with turbo and zstd -3): python bench/r5/final-table.py <out_prefix> <stats-*.jsonl>...
 
 Re-labels the rows, then runs stats-summary.py on them (same averages, minima and maxima) and writes:
   <out_prefix>-detail.md   stats-summary.py's full tables (per set: all codecs, per VM, per file)
@@ -31,10 +31,12 @@ SETS = [  # set, label
     ('newslices', 'New slices (2 of 50 MB)'),
     ('mingw100', 'MinGW slice at 100 MB'),
 ]
-NAMES = {'hz-ultra': 'hz ultra', 'hz-max': 'hz max', 'hz-fast': 'hz fast', 'pv4-10': 'paca -10', 'pv4-9': 'paca -9',
-         'pv4-8': 'paca -8', 'xz-9e': 'xz -9e', 'brotli-11': 'brotli -11', 'zstd-19': 'zstd -19'}
+NAMES = {'hz-ultra': 'hz ultra', 'hz-max': 'hz max', 'hz-fast': 'hz fast', 'hz-turbo': 'hz turbo', 'pv4-10': 'paca -10',
+         'pv4-9': 'paca -9', 'pv4-8': 'paca -8', 'xz-9e': 'xz -9e', 'brotli-11': 'brotli -11', 'zstd-19': 'zstd -19',
+         'zstd-3': 'zstd -3'}
 ORDER = list(NAMES)
-PAIRS = [('hz-ultra', 'pv4-10'), ('hz-fast', 'pv4-9'), ('hz-fast', 'pv4-8'), ('hz-max', 'xz-9e'), ('hz-fast', 'brotli-11')]
+PAIRS = [('hz-ultra', 'pv4-10'), ('hz-fast', 'pv4-9'), ('hz-fast', 'pv4-8'), ('hz-max', 'xz-9e'), ('hz-fast', 'brotli-11'),
+         ('hz-turbo', 'zstd-3')]
 
 with tempfile.NamedTemporaryFile('w', suffix='.jsonl', delete=False) as t:
     t.write(''.join(json.dumps(r) + '\n' for r in rows))
