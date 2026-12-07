@@ -8,13 +8,18 @@
 #include "sbe.h"
 
 #define REC_LMAX 4096        /* longest record length looked for */
+#define REC_LMIN 9           /* shortest: shorter strides are the element sizes of the generic coder's word filters */
 #define REC_MINN 65536u      /* smallest input considered */
+#define REC_MINRATE 0.17     /* repeat rate at the record length, at least */
+#define REC_MAXPX 0.965      /* the column proxy must be at most this fraction of the order-0 entropy */
+#define REC_MAXREGION ((size_t)256 << 20) /* largest region coded */
 #define REC_NCAND 12         /* stride candidates (by repeat rate) judged by the column-entropy proxy */
 #define CS 20                /* cost entries per column in the plan */
 #define REC_DMAX 4096        /* largest value dictionary */
 #define REC_FLD_BITS 6.0     /* planning cost of a field header */
 #define REC_TRIAL_BYTES ((size_t)256 * 1024) /* the generic coder is tried on about this many bytes of records */
-#define REC_SAMPLE_BYTES ((size_t)1536 * 1024) /* the planning looks at about this many bytes of records */
+#define REC_SAMPLE_BYTES ((size_t)6 << 20) /* the planning looks at up to this many bytes of records, and at most */
+#define REC_SAMPLE_RECS 32768 /* this many records (all of a short table) */
 
 enum { OP_PASS = 0, OP_RAW = 1, OP_DELTA = 2, OP_LB = 3, OP_DICT = 4 };
 
@@ -270,8 +275,8 @@ static int detect(const uint8_t *in, size_t n, geom_t *g) {
     uint32_t (*cand)[2] = (uint32_t (*)[2])malloc((lmax + 1) * sizeof *cand);
     if (!cand) { free(rate); return -1; }
     size_t nc = 0;
-    for (size_t L = 2; L <= lmax; L++)
-        if (rate[L] >= W / 64 && rate[L] >= rate[L - 1] && rate[L] >= rate[L + 1]) { cand[nc][0] = rate[L]; cand[nc][1] = (uint32_t)L; nc++; }
+    for (size_t L = REC_LMIN; L <= lmax; L++)
+        if ((double)rate[L] >= REC_MINRATE * (double)W && rate[L] >= rate[L - 1] && rate[L] >= rate[L + 1]) { cand[nc][0] = rate[L]; cand[nc][1] = (uint32_t)L; nc++; }
     qsort(cand, nc, sizeof *cand, cmp_rate_desc);
     if (nc > REC_NCAND) nc = REC_NCAND;
     /* judge the candidates by the proxy, then take the smallest one within 3% of the best */
@@ -289,6 +294,14 @@ static int detect(const uint8_t *in, size_t n, geom_t *g) {
         if (px[i] <= best * 1.03 + 0.005 && (!L || lag[i] < L)) { L = lag[i]; rate_c = (double)rate[lag[i]] / (double)W; }
     free(cand);
     if (!L || best > 6.0) { free(rate); return 0; }
+    { /* the columns must be clearly cheaper than the bytes as a whole, or this is text-like data and not a table */
+        size_t len = (size_t)L * 512; if (len < 262144) len = 262144; if (len > n) len = n;
+        const uint8_t *w = in + (n - len) / 2; uint32_t h[256] = {0};
+        for (size_t i = 0; i < len; i++) h[w[i]]++;
+        double h0 = col_entropy_bits(h, len) / (double)len;
+        DBG("rec: chosen L=%u rate=%.3f proxy %.3f h0 %.3f\n", L, rate_c, best, h0);
+        if (best > REC_MAXPX * h0) { free(rate); return 0; }
+    }
     free(rate);
     /* region: the longest run of blocks that repeat at lag L at least half as often as the central window */
     size_t B = (size_t)L * 4; if (B < 4096) B = 4096;
@@ -302,6 +315,7 @@ static int detect(const uint8_t *in, size_t n, geom_t *g) {
         else run = 0;
     }
     if (bestrun * B < REC_MINN / 2 || bestrun * B < n / 4) return 0;
+    if (bestrun * B > REC_MAXREGION) bestrun = REC_MAXREGION / B; /* bounds the memory of the planner and the coder */
     g->L = L; g->rb = bs * B; g->re = (bs + bestrun) * B;
     if (g->re + B > n && bs + bestrun == nb) g->re = n; /* the run reached the last full block */
     DBG("rec: L=%u region [%zu, %zu) of %zu\n", L, g->rb, g->re, n);
@@ -319,7 +333,7 @@ static int plan_make(const uint8_t *in, const geom_t *g, plan_t *pl, double *bpb
     const unsigned L = g->L;
     size_t len = g->re - g->rb, Me = len / L;
     if (Me < 64) return 0;
-    size_t ms = REC_SAMPLE_BYTES / L; if (ms < 256) ms = 256; if (ms > Me - 2) ms = Me - 2;
+    size_t ms = REC_SAMPLE_BYTES / L; if (ms > REC_SAMPLE_RECS) ms = REC_SAMPLE_RECS; if (ms < 256) ms = 256; if (ms > Me - 2) ms = Me - 2;
     size_t mfull = Me - 2;
     size_t nch = ms >= 2048 ? 8 : 1, chunk = ms / nch, cstride = nch > 1 ? (mfull - chunk) / (nch - 1) : 0;
     ms = nch * chunk;
@@ -330,29 +344,33 @@ static int plan_make(const uint8_t *in, const geom_t *g, plan_t *pl, double *bpb
     uint64_t *sk = (uint64_t *)malloc(REC_DMAX * sizeof *sk); uint32_t *sc = (uint32_t *)malloc(REC_DMAX * sizeof *sc);
     double *cost = (double *)malloc((size_t)L * CS * sizeof(double));
     if (!sk || !sc || !cost) return -1;
-    /* cost layout per column: [0] raw byte, [1] delta byte, [2..5] LB w=1,2,4,8, [6..8] delta w=2,4,8, [9..11] dict w=2,4,8, [12] pass */
+    /* cost layout per column: [0] raw byte, [1] delta byte, [2..5] LB w=1,2,4,8, [6..8] delta w=2,4,8, [9..11] dict w=2,4,8, [12] pass,
+     * [13..15] LB big-endian w=2,4,8, [16..18] delta big-endian w=2,4,8 */
     const double INF = 1e18;
-    /* ... [13..15] LB big-endian w=2,4,8, [16..18] delta big-endian w=2,4,8 */
-    for (unsigned c = 0; c < L; c++) {
-        double *cc = cost + (size_t)c * CS;
-        const uint8_t *b = in + s0 + c;
-        fx_make(b, nch, chunk, cstride, L, 1, OP_RAW, 0, &x); cc[0] = fx_cost(&x, ms, scale);
-        fx_make(b, nch, chunk, cstride, L, 1, OP_DELTA, 0, &x); cc[1] = fx_cost(&x, ms, scale);
-        cc[12] = (cc[0] < cc[1] ? cc[0] : cc[1]) * 1.03;
-        for (int wi = 0; wi < 4; wi++) {
-            int w = 1 << wi;
-            fx_make(b, nch, chunk, cstride, L, w, OP_LB, 0, &x); cc[2 + wi] = fx_cost(&x, ms, scale);
-            if (wi == 0) continue;
-            fx_make(b, nch, chunk, cstride, L, w, OP_DELTA, 0, &x); cc[5 + wi] = fx_cost(&x, ms, scale);
-            fx_make(b, nch, chunk, cstride, L, w, OP_LB, 1, &x); cc[12 + wi] = fx_cost(&x, ms, scale);
-            fx_make(b, nch, chunk, cstride, L, w, OP_DELTA, 1, &x); cc[15 + wi] = fx_cost(&x, ms, scale);
-            cc[8 + wi] = INF;
-            unsigned D = dict_scan(&dd, b, nch, chunk, cstride, L, w, sk, sc);
-            size_t nd = ms;
-            if (D && ms < mfull) { if (D <= ms / 2 + 256) { D = dict_scan(&dd, in + g->rb + c, 1, mfull, 0, L, w, sk, sc); nd = mfull; } else D = 0; }
-            if (D) cc[8 + wi] = dict_cost(sk, sc, D, nd, w);
-        }
+#define EVAL_COL(c) do {         double *cc = cost + (size_t)(c) * CS;         const uint8_t *b = in + s0 + (c);         fx_make(b, nch, chunk, cstride, L, 1, OP_RAW, 0, &x); cc[0] = fx_cost(&x, ms, scale);         fx_make(b, nch, chunk, cstride, L, 1, OP_DELTA, 0, &x); cc[1] = fx_cost(&x, ms, scale);         cc[12] = (cc[0] < cc[1] ? cc[0] : cc[1]) * 1.03;         for (int wi = 0; wi < 4; wi++) {             int w = 1 << wi;             fx_make(b, nch, chunk, cstride, L, w, OP_LB, 0, &x); cc[2 + wi] = fx_cost(&x, ms, scale);             if (wi == 0) continue;             fx_make(b, nch, chunk, cstride, L, w, OP_DELTA, 0, &x); cc[5 + wi] = fx_cost(&x, ms, scale);             fx_make(b, nch, chunk, cstride, L, w, OP_LB, 1, &x); cc[12 + wi] = fx_cost(&x, ms, scale);             fx_make(b, nch, chunk, cstride, L, w, OP_DELTA, 1, &x); cc[15 + wi] = fx_cost(&x, ms, scale);             cc[8 + wi] = INF;             unsigned D = dict_scan(&dd, b, nch, chunk, cstride, L, w, sk, sc);             size_t nd = ms;             if (D && ms < mfull) { if (D <= ms / 4 + 64) { D = dict_scan(&dd, in + g->rb + (c), 1, mfull, 0, L, w, sk, sc); nd = mfull; } else D = 0; }             if (D) cc[8 + wi] = dict_cost(sk, sc, D, nd, w);         }     } while (0)
+    /* a few columns first: when the arithmetic operations (delta, log bucket) win nearly everywhere, the data is an array
+     * of numbers (image rows, samples) and not a table of records, which the generic coder's filters handle better */
+    { int arith = 0, nprobe = L < 16 ? (int)L : 16;
+      for (int i = 0; i < nprobe; i++) {
+          unsigned c = (unsigned)((size_t)i * L / (size_t)nprobe);
+          EVAL_COL(c);
+          const double *cc = cost + (size_t)c * CS;
+          double other = cc[0], arm = cc[1];
+          if (cc[2] < arm) arm = cc[2];
+          for (int wi = 1; wi < 4; wi++) {
+              double q = (double)(1 << wi), ar = cc[2 + wi] / q;
+              if (cc[5 + wi] / q < ar) ar = cc[5 + wi] / q;
+              if (cc[12 + wi] / q < ar) ar = cc[12 + wi] / q;
+              if (cc[15 + wi] / q < ar) ar = cc[15 + wi] / q;
+              if (ar < arm) arm = ar;
+              if (cc[8 + wi] / q < other) other = cc[8 + wi] / q;
+          }
+          arith += arm < 0.9 * other;
+      }
+      DBG("rec: probe %d of %d columns arithmetic\n", arith, nprobe);
+      if (arith * 100 >= 75 * nprobe) { free(sk); free(sc); free(cost); fx_free(&x); dict_free(&dd); return 0; }
     }
+    for (unsigned c = 0; c < L; c++) EVAL_COL(c);
 #ifdef HZ_REC_DEBUG
     if (L <= 64) for (unsigned c = 0; c < L; c++) { const double *cc = cost + (size_t)c * CS; DBG("  c%2u raw %7.0f d1 %7.0f lb %7.0f %7.0f %7.0f %7.0f dl %7.0f %7.0f %7.0f dict %7.0f %7.0f %7.0f pass %7.0f\n", c, cc[0] / 8, cc[1] / 8, cc[2] / 8, cc[3] / 8, cc[4] / 8, cc[5] / 8, cc[6] / 8, cc[7] / 8, cc[8] / 8, cc[9] / 8, cc[10] / 8, cc[11] / 8, cc[12] / 8); }
 #endif
@@ -402,6 +420,10 @@ static int plan_make(const uint8_t *in, const geom_t *g, plan_t *pl, double *bpb
     for (int i = 0; i < nf; i++) if (fl[i].op != OP_PASS) typed += fl[i].w;
 #ifdef HZ_REC_DEBUG
     { unsigned c = 0; for (int i = 0; i < nf; i++) { if (fl[i].op != OP_PASS || i == 0 || fl[i - 1].op != OP_PASS) DBG("  col %u w%u op %u be %u\n", (bestq + c) % L, fl[i].w, fl[i].op, fl[i].be); c += fl[i].w; } }
+#endif
+#ifdef HZ_REC_DEBUG
+    { size_t hist[4][5][2] = {{{0}}}; for (int i = 0; i < nf; i++) hist[__builtin_ctz(fl[i].w)][fl[i].op][fl[i].be] += fl[i].w;
+      for (int a = 0; a < 4; a++) for (int o = 0; o < 5; o++) for (int e = 0; e < 2; e++) if (hist[a][o][e]) DBG("  mix w%d op%d be%d: %zu bytes\n", 1 << a, o, e, hist[a][o][e]); }
 #endif
     DBG("rec: plan q=%u cost=%.0f bytes typed=%zu of %u\n", bestq, bestc / 8, typed, L);
     if (typed * 4 < L) { free(fl); return 0; }
@@ -584,7 +606,17 @@ int rec_decode(const uint8_t *pay, size_t payn, const uint8_t *rest, size_t rest
     uint16_t *a[8] = {0}; int rc = -1;
     uint64_t *keys = (uint64_t *)malloc(2 * REC_DMAX * sizeof *keys), *dl = keys ? keys + REC_DMAX : NULL;
     if (!keys) return -1;
-    for (int k = 0; k < 8; k++) { a[k] = (uint16_t *)malloc((M + REC_DMAX + 1) * sizeof(uint16_t)); if (!a[k]) goto done; }
+    for (int k = 0; k < 8; k++) {
+        int need = 0; /* the widest field decides how many planes are needed */
+        const uint8_t *q = h.fp;
+        for (unsigned gi = 0; gi < h.ng && !need; gi++) {
+            unsigned t = *q++, op = t & 15, lw = (t >> 4) & 3;
+            if (op == OP_PASS) { while (*q++ & 0x80) {} continue; }
+            if (op != OP_LB && op != OP_DICT && k < (1 << lw)) need = 1;
+        }
+        if (k == 0) need = 1;
+        if (need) { a[k] = (uint16_t *)malloc((M + REC_DMAX + 1) * sizeof(uint16_t)); if (!a[k]) goto done; }
+    }
     unsigned col = 0, poff = 0;
     for (unsigned gi = 0; gi < h.ng; gi++) {
         unsigned t = *fp++, op = t & 15, lw = (t >> 4) & 3, be = t >> 6;

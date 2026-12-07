@@ -31,7 +31,7 @@
 #define REC_TRIAL_RATIO 1.15
 #endif
 #ifndef REC_SURE_RATIO
-#define REC_SURE_RATIO 0.85
+#define REC_SURE_RATIO 0.9
 #endif
 #define BWT_SAMPLE ((size_t)1 << 20)
 
@@ -191,8 +191,11 @@ static int compress_container(uint8_t *in, size_t n, int allow_rec, uint8_t **co
             else sure = rec_plan_bpb(rp) < REC_SURE_RATIO * lbpb; /* so clearly better that the generic coder is not run on the whole input */
         }
         if (r == 1) {
-            if (rec_plan_encode(rp, in, n, &pay, &pn, &rest, &rn) < 0) return -1;
+            int er = rec_plan_encode(rp, in, n, &pay, &pn, &rest, &rn);
             rec_plan_free(rp);
+            if (er < 0) r = 0; /* out of memory for the typed path: the generic path may still fit */
+        }
+        if (r == 1) {
             uint8_t *ic = NULL; size_t icn = 0;
             if (rn && compress_container(rest, rn, 0, &ic, &icn) < 0) return -1;
             rcn = 4 + 4 + 1 + 4 + pn + icn;
