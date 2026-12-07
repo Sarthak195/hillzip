@@ -1,10 +1,12 @@
 #!/bin/bash
 # Runs ON a bench VM as root (via sudo from data-run.sh, which installs this file and data-build.py in /root/r6).
 #   data-vm.sh launch <train|test> [data-build.py options]   start the build detached (no-op if one is running); returns
-#                                    at once. Extra options (--out-root, --src-root, --only) are passed on; for tests.
+#                                    at once. Extra options (--out-root, --src-root, --only, --err-file) are passed on; for tests.
 #   data-vm.sh run <train|test> [opts]   the detached job itself: scoring lock shared and non-blocking (rc 75 = busy)
 #   data-vm.sh status                free disk, and per role: running or finished, rc, manifest rows, log tail
-# Files in /root/r6: spec-<role>.json, build-<role>.log/.rc/.pid. The test log has no file names or URLs.
+# Files in /root/r6: spec-<role>.json, build-<role>.log/.rc/.pid, build-test.errors (full test error text). The test log has no
+# file names or URLs. data-build.py takes an flock on <download path>.lock around each download, so train and test builds
+# started together (they share the scoring lock shared) never write one .part file together.
 set -u
 R=/root/r6
 cmd=${1:-}; role=${2:-}; [ $# -ge 2 ] && shift 2; EXTRA=("$@")

@@ -3,7 +3,11 @@
 # spec, and 'check' proves the bytes are identical on all of them.
 #   data-run.sh start  <train|test> <spec.json> [hosts]   copy data-build.py and the spec, start the build detached
 #   data-run.sh status [hosts]                            progress on each VM (log tail, manifest rows)
-#   data-run.sh check  <train|test> [hosts]               compare the manifests' sha256 per file across the VMs
+#   data-run.sh check  <train|test> --spec SPEC.json|--expect N [hosts]
+#                                                         compare the manifests' sha256 per file across the VMs; also fails
+#                                                         when a VM's ok-row count differs from the number of entries of that
+#                                                         role (the spec's, or N), or its build rc (/root/r6/build-<role>.rc)
+#                                                         is not 0 or missing
 #   data-run.sh sample [hosts]                            build the ~100 MB climb sample /data/c6 from /data/t6 (sample.py)
 #   data-run.sh check-sample [hosts]                      compare /data/c6.manifest.jsonl across the VMs
 #   data-run.sh manifest <train|test|sample> [host]       print one VM's manifest on stdout
@@ -39,16 +43,26 @@ start)
 status)
   for h in ${*:-$DEF}; do echo "== $h"; "${SSH[@]}" "$h" 'sudo -n bash /root/r6/data-vm.sh status' 2>&1; done ;;
 check|check-sample)
-  if [ "$cmd" = check ]; then role=${1:-}; role_ok "$role"; shift; what=$role; else what=sample; fi
+  expect=
+  if [ "$cmd" = check ]; then
+    role=${1:-}; role_ok "$role"; shift; what=$role
+    while [ $# -gt 0 ]; do case $1 in
+      --spec) [ -f "${2:-}" ] || { echo "--spec: no such file" >&2; exit 2; }
+              expect=$("$PY" -I -c 'import json,sys; print(sum(1 for e in json.load(open(sys.argv[1]))["entries"] if e["role"]==sys.argv[2]))' "$2" "$role") || exit 2; shift 2;;
+      --expect) expect=${2:-}; shift 2;;
+      *) break;; esac; done
+    [[ $expect =~ ^[0-9]+$ ]] && [ "$expect" -gt 0 ] || { echo "usage: data-run.sh check <train|test> --spec SPEC.json|--expect N [hosts]  (the number of entries of the role is needed)" >&2; exit 2; }
+  else what=sample; fi
   hosts=${*:-$DEF}; D=$(mktemp -d); trap 'rm -rf "$D"' EXIT; i=0; got=()
   for h in $hosts; do
     case $what in train) M=/data/t6.manifest.jsonl;; test) M=/srv/test6.manifest.jsonl;; sample) M=/data/c6.manifest.jsonl;; esac
     M=${R6_MANIFEST:-$M}
+    [ "$what" = sample ] || "${SSH[@]}" "$h" "sudo -n cat /root/r6/build-$what.rc" > "$D/$h.rc" 2>/dev/null
     if "${SSH[@]}" "$h" "sudo -n cat $M" > "$D/$h.jsonl" 2>"$D/$h.err" && [ -s "$D/$h.jsonl" ]; then got+=("$h"); else echo "$h: no manifest $M" >&2; fi
   done
-  "$PY" -I - "$what" "$D" "$hosts" <<'PY'
+  "$PY" -I - "$what" "$D" "$hosts" "$expect" <<'PY'
 import json, sys, os
-what, d, hosts = sys.argv[1], sys.argv[2], sys.argv[3].split()
+what, d, hosts, expect = sys.argv[1], sys.argv[2], sys.argv[3].split(), sys.argv[4]
 hide = what == 'test'                       # never print test file names
 rows, bad = {}, 0
 for h in hosts:
@@ -56,6 +70,14 @@ for h in hosts:
     if not os.path.exists(p) or not os.path.getsize(p):
         print(f'{h}: MISSING manifest'); bad += 1; continue
     rows[h] = {(r['domain'], r['name']): r for r in map(json.loads, open(p))}
+    if what != 'sample':
+        n_ok = sum(1 for r in rows[h].values() if r.get('ok'))
+        if n_ok != int(expect):
+            print(f'{h}: {n_ok} ok rows, the spec has {expect} entries of role {what}'); bad += 1
+        rcf = os.path.join(d, h + '.rc')
+        rc = open(rcf).read().strip() if os.path.exists(rcf) else ''
+        if rc != '0':
+            print(f'{h}: build rc is {rc or "missing"}, not 0'); bad += 1
 keys = sorted(set().union(*[set(v) for v in rows.values()])) if rows else []
 lab = lambda i, k: f'{k[0]}/#{i}' if hide else f'{k[0]}/{k[1]}'
 for i, k in enumerate(keys):
@@ -86,5 +108,5 @@ manifest)
   what=${1:-}; h=${2:-hzb}
   case $what in train) M=/data/t6.manifest.jsonl;; test) M=/srv/test6.manifest.jsonl;; sample) M=/data/c6.manifest.jsonl;; *) echo "usage: data-run.sh manifest <train|test|sample> [host]" >&2; exit 2;; esac
   "${SSH[@]}" "$h" "sudo -n cat ${R6_MANIFEST:-$M}" ;;
-*) sed -n '2,15p' "$0" | sed 's/^# \?//'; exit 2 ;;
+*) sed -n '2,19p' "$0" | sed 's/^# \?//'; exit 2 ;;
 esac

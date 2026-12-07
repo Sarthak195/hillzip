@@ -17,9 +17,19 @@ expected_bytes). Idempotent: an output that exists with the right size is skippe
 rebuilt from the file), so a crash means resume, not redo. expected_bytes must match (mismatch = error row; the
 run goes on). Free disk is checked before each download and extraction: below 3 GB free the run stops (exit 3).
 url_check is informational, except that a 64-hex value is compared with the download's sha256.
-For role test the log shows domain and entry number only (no file names or URLs). Exit: 0 all ok, 1 some error
-rows, 3 disk, 2 bad usage or spec."""
-import argparse, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time
+For role test the log shows domain and entry number only (no file names or URLs) and an error class
+(download, extract, stream-short, size-mismatch, empty-output, internal); the manifest row's err is that class too, and
+the full error text goes to --err-file (default /root/r6/build-<role>.errors, mode 600), never to the log.
+Each download takes an flock on '<download path>.lock', so a train and a test build running at once never write one
+.part file together (the second waits, then finds the finished download). At the start and the end of a run stray
+'*.tmp' files under out-root are deleted (except a name the spec or manifest lists), and at the end every file under
+out-root that the manifest does not know is reported (never deleted). Exit: 0 all ok, 1 some error rows, 3 disk,
+2 bad usage or spec, 4 internal error (test role)."""
+import argparse, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time, traceback
+try:
+    import fcntl
+except ImportError:         # not Linux: the builder only runs on the VMs, this keeps the file importable
+    fcntl = None
 
 MIN_FREE = int(float(os.environ.get('R6_MIN_FREE_GB', '3')) * 1024 ** 3)     # the env var is for tests
 CHUNK = 1 << 20
@@ -28,6 +38,18 @@ SAFE = re.compile(r'^[a-z0-9._-]+$')
 
 class DiskLow(Exception):
     pass
+
+
+ERR_CLASSES = (('download:', 'download'), ('extract exit', 'extract'), ('stream ends', 'stream-short'),
+               ('stream gave', 'stream-short'), ('size mismatch', 'size-mismatch'), ('empty output', 'empty-output'),
+               ('internal', 'internal'))
+
+
+def err_class(msg):
+    for pre, cls in ERR_CLASSES:
+        if msg.startswith(pre):
+            return cls
+    return 'other'
 
 
 def free_bytes(path):
@@ -83,13 +105,15 @@ class Builder:
     def label(self, i, e):
         return f'{e["domain"]}/#{i + 1}' if self.test else f'{e["domain"]}/{e["name"]}'
 
-    def redact(self, s, e):
-        if not self.test:
-            return s
-        for t in (e['url'], e['name'], self.a.src_root):
-            if t:
-                s = s.replace(t, '<redacted>')
-        return s
+    def errlog(self, label, text):
+        """Full error text for the test role: a root-only file, never the log."""
+        try:
+            os.makedirs(os.path.dirname(self.a.err_file), mode=0o700, exist_ok=True)
+            fd = os.open(self.a.err_file, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            with os.fdopen(fd, 'a') as f:
+                f.write(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {label} {text.replace(chr(10), " | ")}\n')
+        except OSError:
+            self.say('could not write the error file')
 
     def known_dl_sha(self, url):
         pre = hashlib.sha256(url.encode()).hexdigest()[:16] + '-'
@@ -106,6 +130,12 @@ class Builder:
         key = hashlib.sha256(url.encode()).hexdigest()[:16]
         base = re.sub(r'[^A-Za-z0-9._-]', '_', os.path.basename(url.split('?')[0]) or 'download')[:60]
         path = os.path.join(self.a.src_root, f'{key}-{base}')
+        with open(path + '.lock', 'a') as lk:      # one writer of <path>.part at a time, across processes
+            if fcntl:
+                fcntl.flock(lk, fcntl.LOCK_EX)
+            return self.download_locked(i, e, url, path)
+
+    def download_locked(self, i, e, url, path):
         side = path + '.sha256'
         want = int(e.get('download_bytes') or 0)
         res = None
@@ -186,10 +216,14 @@ class Builder:
         return got, h.hexdigest()
 
     # ---- one entry ----
+    @staticmethod
+    def new_row(e):
+        return {'role': e['role'], 'domain': e['domain'], 'name': e['name'], 'url': e['url'], 'download_sha256': '',
+                'bytes': 0, 'sha256': '', 'ok': False, 'err': None, 'offset': int(e.get('offset') or 0),
+                'length': int(e.get('length') or 0), 'expected_bytes': int(e.get('expected_bytes') or 0)}
+
     def do_entry(self, i, e):
-        row = {'role': e['role'], 'domain': e['domain'], 'name': e['name'], 'url': e['url'], 'download_sha256': '',
-               'bytes': 0, 'sha256': '', 'ok': False, 'err': None, 'offset': int(e.get('offset') or 0),
-               'length': int(e.get('length') or 0), 'expected_bytes': int(e.get('expected_bytes') or 0)}
+        row = self.new_row(e)
         exp = row['expected_bytes'] or row['length']
         d = os.path.join(self.a.out_root, e['domain']); out = os.path.join(d, e['name'])
         old = self.old.get((e['domain'], e['name']))
@@ -208,7 +242,7 @@ class Builder:
         path, dsha, err = self.download(i, e)
         row['download_sha256'] = dsha
         if err:
-            row['err'] = 'download: ' + self.redact(err, e)
+            row['err'] = 'download: ' + err
             return row
         need_free(self.a.out_root, max(exp, 64 * 1024 ** 2), f'extracting {self.label(i, e)}')
         mk_private_dir(d, 0o700 if self.test else 0o755); set_owner(d)
@@ -216,7 +250,7 @@ class Builder:
         try:
             got, sha = self.extract(e, path, tmp)
         except Exception as ex:
-            row['err'] = self.redact(str(ex), e)
+            row['err'] = str(ex)
             os.path.exists(tmp) and os.unlink(tmp)
             return row
         row['bytes'], row['sha256'] = got, sha
@@ -243,11 +277,51 @@ class Builder:
         os.chmod(tmp, 0o600 if self.test else 0o644); set_owner(tmp)
         os.replace(tmp, self.manifest_path)
 
+    def listed(self, rows=()):
+        """(domain, name) keys the manifest (old rows plus this run's) or the spec lists."""
+        return set(self.old) | {(r['domain'], r['name']) for r in rows} | {(e['domain'], e['name']) for e in self.entries}
+
+    def walk_out(self):
+        for dp, _, fns in os.walk(self.a.out_root):
+            for f in sorted(fns):
+                p = os.path.join(dp, f)
+                parts = os.path.relpath(p, self.a.out_root).split(os.sep)
+                yield p, (tuple(parts) if len(parts) == 2 else None)
+
+    def clean_tmp(self):
+        """Delete stray *.tmp files (an interrupted extraction) unless the spec or manifest lists that name."""
+        keep, n = self.listed(), 0
+        for p, key in list(self.walk_out()):
+            if p.endswith('.tmp') and key not in keep:
+                try:
+                    os.unlink(p); n += 1
+                except OSError:
+                    pass
+        if n:
+            self.say(f'removed {n} stray .tmp file(s) under {self.a.out_root}')
+
+    def report_unknown(self, rows):
+        """Files on disk the manifest does not know are reported, never deleted. Returns their number."""
+        merged = set(self.old) | {(r['domain'], r['name']) for r in rows}
+        un = [p for p, key in self.walk_out() if key not in merged]
+        if un:
+            rel = [os.path.relpath(p, self.a.out_root) for p in un]
+            if self.test:       # names stay out of the log
+                per = {}
+                for r_ in rel:
+                    per[r_.split(os.sep)[0]] = per.get(r_.split(os.sep)[0], 0) + 1
+                self.say(f'WARNING {len(un)} file(s) under the output folder are not in the manifest (per domain {per}); not deleted; names in {self.a.err_file}')
+                self.errlog('unknown-files', ' '.join(rel))
+            else:
+                self.say(f'WARNING {len(un)} file(s) under {self.a.out_root} are not in the manifest (not deleted): ' + ', '.join(rel[:20]) + (' ...' if len(rel) > 20 else ''))
+        return len(un)
+
     def run(self):
         a = self.a
         mk_private_dir(a.src_root, 0o700)
         os.makedirs(os.path.dirname(a.out_root.rstrip('/')) or '/', exist_ok=True)
         mk_private_dir(a.out_root, 0o700 if self.test else 0o755); set_owner(a.out_root)
+        self.clean_tmp()
         rows, stop = [], None
         for i, e in enumerate(self.entries):
             if a.only and e['name'] not in a.only:
@@ -257,15 +331,21 @@ class Builder:
                 r = self.do_entry(i, e)
             except DiskLow as ex:
                 stop = str(ex); self.say(stop); break
+            except Exception as ex:     # one bad entry must not end the run, nor put a path into a traceback in the log
+                r = self.new_row(e); r['err'] = f'internal: {type(ex).__name__}: {ex}'
+            if self.test and r['err']:
+                self.errlog(self.label(i, e), r['err']); r['err'] = err_class(r['err'])
             rows.append(r)
             st = 'skip' if r.get('_skipped') else ('ok' if r['ok'] else 'ERROR')
             self.say(f'{st:5} {self.label(i, e)} {r["bytes"]} B {time.time() - t0:.0f}s' + (f'  {r["err"]}' if r['err'] else ''))
             self.write_manifest(rows)
         self.write_manifest(rows)
+        self.clean_tmp()
+        unknown = self.report_unknown(rows)
         n_ok = sum(1 for r in rows if r['ok']); n_skip = sum(1 for r in rows if r.get('_skipped'))
         n_err = len(rows) - n_ok
         self.say(f'SUMMARY role={a.role} entries={len(rows)} ok={n_ok} (skipped {n_skip}) errors={n_err} '
-                 f'bytes={sum(r["bytes"] for r in rows if r["ok"])} manifest={"<root-only>" if self.test else self.manifest_path}'
+                 f'bytes={sum(r["bytes"] for r in rows if r["ok"])} unknown_files={unknown} manifest={"<root-only>" if self.test else self.manifest_path}'
                  + (f' STOPPED: {stop}' if stop else ''))
         if stop:
             return 3
@@ -279,7 +359,10 @@ def main():
     ap.add_argument('--out-root')
     ap.add_argument('--src-root', default='/srv/r6src')
     ap.add_argument('--only', nargs='+')
+    ap.add_argument('--err-file', help='full error text of the test role (default /root/r6/build-<role>.errors, mode 600)')
     a = ap.parse_args()
+    if not a.err_file:
+        a.err_file = f'/root/r6/build-{a.role}.errors'
     if not a.out_root:
         a.out_root = '/data/t6' if a.role == 'train' else '/srv/test6'
     os.umask(0o077 if a.role == 'test' else 0o022)
@@ -299,7 +382,15 @@ def main():
         seen.add((e['domain'], e['name']))
     if not entries:
         sys.exit(f'no {a.role} entries in the spec')
-    return Builder(a, entries).run()
+    b = Builder(a, entries)
+    try:
+        return b.run()
+    except Exception:
+        if a.role != 'test':
+            raise
+        b.errlog('run', traceback.format_exc())         # file names and URLs stay out of the log
+        print('internal error; details in', a.err_file, flush=True)
+        return 4
 
 
 if __name__ == '__main__':
