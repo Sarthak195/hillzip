@@ -38,6 +38,7 @@
 #define REC_SURE_RATIO 0.9
 #endif
 #define BWT_SAMPLE ((size_t)1 << 20)
+#define LZ_QUICK_SCALE 0.985
 
 static double bwt_excess(size_t n, double lz, double bw) {
     double dt = (T_BWT_RAW - T_LZ_RAW) * (double)n + T_BWT_OUT * bw - T_LZ_OUT * lz;
@@ -64,8 +65,22 @@ static size_t bwt_size(const uint8_t *in, size_t n) {
 static int choose_block(const uint8_t *in, size_t n, const hz_params *p, blk_out *o) {
     o->type = 0; o->buf = NULL; o->len = 0;
     if (n < 4096) return 0;
-    size_t sn = n < 2 * BWT_SAMPLE ? n : BWT_SAMPLE, so = (n - sn) / 2;
-    size_t ls = lz_size(in + so, sn, p), bs = bwt_size(in + so, sn);
+    if (n < 2 * BWT_SAMPLE) { /* the sample is the whole block: both trial streams are the real ones, so the winner is kept */
+        uint8_t *lb, *bb; size_t ln, bn;
+        if (lz_compress(in, n, p, &lb, &ln) < 0) return -1;
+        if (bwt_encode_block(in, n, &bb, &bn) < 0) { free(lb); return -1; }
+        if (bwt_excess(n, (double)ln, (double)bn) > 0) { free(lb); o->type = 1; o->buf = bb; o->len = bn; }
+        else { free(bb); o->buf = lb; o->len = ln; }
+        return 0;
+    }
+    /* a sample of the middle: LZ is priced with a quick pass (no per-file tune or literal menu, tree depth 32), scaled
+     * by the average shortfall of that pass against the full encoder; its error only makes the clear-LZ test and the
+     * close band below fire a little more often, since a close call is settled by the real LZ stream */
+    size_t sn = BWT_SAMPLE, so = (n - sn) / 2;
+    hz_params q = *p;
+    q.tune = 0; q.chain_depth = 32; q.no_litctx = 1;
+    size_t ls = lz_size(in + so, sn, &q), bs = bwt_size(in + so, sn);
+    if (ls != (size_t)-1) ls = (size_t)((double)ls * LZ_QUICK_SCALE);
     if (ls == (size_t)-1 || bs == (size_t)-1) return -1;
     if (bwt_excess(sn, (double)ls, (double)bs) <= -0.02 * (double)ls) return 0; /* clearly LZ on the sample */
     uint8_t *bb; size_t bn;
@@ -121,9 +136,12 @@ static int compress_plain(uint8_t *in, size_t n, uint8_t **cout, size_t *coutn) 
     hz_params p = hz_params_default();
     p.tune = 1; /* per-file model tuning (lc/lp/pb and adaptation ladders) */
     uint8_t *side, *body, *tb = NULL, *wside = NULL; size_t sn, bn, tn = 0, wsn = 0;
-    if (wrt_encode(in, n, &tb, &tn, &wside, &wsn) < 0) return -1;
-    uint8_t *lzin = in; size_t lzn = n; /* the word transform leaves in untouched; the filters rewrite lzin in place */
-    if (filter_encode(lzin, lzn, &side, &sn) < 0) return -1;
+    /* the word transform is used only when no block is BWT, so it runs after the block choice, on a copy of the input
+     * (the filters rewrite the input in place); the copy is skipped when the transform cannot apply */
+    uint8_t *orig = wrt_possible(in, n) ? (uint8_t *)malloc(n) : NULL;
+    if (orig) memcpy(orig, in, n);
+    uint8_t *lzin = in; size_t lzn = n; /* the filters rewrite lzin in place */
+    if (filter_encode(lzin, lzn, &side, &sn) < 0) { free(orig); return -1; }
     /* blocks: LZ or BWT each; when none is BWT, the whole input is one LZ stream (mode 0) */
     size_t nb = lzn ? (lzn + BWT_MAX_BLOCK - 1) / BWT_MAX_BLOCK : 0, anybwt = 0;
     blk_out *bo = (blk_out *)calloc(nb ? nb : 1, sizeof *bo);
@@ -133,13 +151,13 @@ static int compress_plain(uint8_t *in, size_t n, uint8_t **cout, size_t *coutn) 
         if (choose_block(lzin + off, m, &p, &bo[b]) < 0) return -1;
         anybwt |= bo[b].type == 1;
     }
+    if (orig && !anybwt && wrt_encode(orig, n, &tb, &tn, &wside, &wsn) < 0) { free(orig); return -1; }
+    free(orig);
     if (tb && !anybwt) { /* all LZ: code the word-transformed data instead, as one LZ stream */
         for (size_t b = 0; b < nb; b++) { free(bo[b].buf); bo[b].buf = NULL; }
         free(side);
         lzin = tb; lzn = tn; nb = 0;
         if (filter_encode(lzin, lzn, &side, &sn) < 0) return -1;
-    } else if (tb) { /* a BWT block: drop the transform */
-        free(tb); free(wside); tb = NULL; wside = NULL; tn = 0; wsn = 0;
     }
     uint8_t mode = anybwt ? 1 : 0;
     if (!anybwt) {
