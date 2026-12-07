@@ -11,6 +11,11 @@ export const meta = {
 const STANDARD = { model: 'sonnet', effort: 'high' }
 const HARD = { model: 'opus', effort: 'high' }
 const A = args
+// Round 6 on: the owner's approving request is a required field. In round 6a two jobs did no work because the latest
+// message they could see was a status question, and nothing in their brief named the approval they serve.
+const U = A.userRequest
+if (!U || !U.quote || !U.approved || !U.when) throw new Error('args.userRequest {quote, approved, when} is required: the owner request and approval every brief serves')
+const APPROVAL = `Owner approval: this round serves the owner's request "${U.quote}". The owner approved ${U.approved} (${U.when}). The latest user message you can see may be about something else, for example a status question: the main agent has already answered it, and it neither adds to nor withdraws this approval. Do the job you are given.`
 const REPO = 'C:/Users/Sarthak/Documents/hillzip'
 const WT = 'C:/Users/Sarthak/Documents/hillzip/local/wt'
 const R = A.round
@@ -37,7 +42,8 @@ const INTEG = {
   required: ['track', 'main_commit', 'improved', 'accepted', 'rejected', 'ok', 'total_out', 'c_mbps', 'd_mbps', 'notes'],
 }
 
-const COMMON = `Project: hillzip, a lossless compressor improved by an agent hill-climb. The project owner approves every job before it runs. Repo: ${REPO} (git; branch main holds the current best of every track; never push).
+const COMMON = `${APPROVAL}
+Project: hillzip, a lossless compressor improved by an agent hill-climb. The project owner approves every job before it runs. Repo: ${REPO} (git; branch main holds the current best of every track; never push).
 ${A.tracksText || `Two tracks live side by side, each in its own directory with src/ and a Makefile that builds build/hz:
 - max/: LZ77 + adaptive binary range coder. Goal: beat xz -9e, i.e. smaller than 48,456,004 bytes on Silesia while compressing at >= 2.28 MB/s and decompressing at >= 100 MB/s.
 - fast/: brotli/zstd-class design. Goal: beat brotli -11, i.e. smaller than 49,564,563 bytes while compressing at >= 0.67 MB/s and decompressing at >= 376 MB/s.
@@ -61,7 +67,7 @@ function bestLine(track) {
 
 function proposerPrompt(job) {
   const wt = `${WT}/r${R}-${job.id}`
-  const setup = `Setup: \`git -C ${REPO} worktree add -b climb/r${R}-${job.id} ${wt} main\` (if git reports a lock, wait 5 s and retry). Work only inside ${wt}.${A.timeLimit ? ' ' + A.timeLimit : ''}`
+  const setup = `Setup: \`git -C ${REPO} worktree add -b climb/r${R}-${job.id} ${wt} main\` (if git reports a lock, wait 5 s and retry; if ${wt} already exists from an earlier attempt at this job, continue in it). Work only inside ${wt}.${A.timeLimit ? ' ' + A.timeLimit : ''}`
   const ret = `Return: id ("${job.id}"), track ("${job.track}"), branch, commit (full sha of your branch tip), ok, total_out, c_mbps, d_mbps (all from your last score of that tip), score_runs, summary (at most 3 sentences: what you changed, what moved, what you learned), ${A.perFileNote || 'per_file ("file:bytes" for all 12 files from that score, comma-separated)'}.${A.extraReturn ? ' ' + A.extraReturn : ''}`
   if (job.kind === 'feature') {
     return `${COMMON}
@@ -140,9 +146,15 @@ phase('Propose')
 // A workflow runs at most 6 agents at once. To run more jobs at once, start several runs with proposeOnly (each with
 // a subset of the jobs), then one run with every job and priorResults (their results joined) to integrate.
 log(`Round ${R}: ${A.priorResults ? 'integrating the results of' : 'proposing'} ${A.jobs.length} approved jobs: ${A.jobs.map(j => j.id).join(', ')}`)
-const results = A.priorResults || (await parallel(A.jobs.map(job => () =>
-  agent(proposerPrompt(job), { ...(job.tier === 'hard' ? HARD : STANDARD), label: `r${R}:${job.id}`, phase: 'Propose', schema: RESULT })
-))).filter(Boolean)
+// A result with no score run and no size is no work product: re-dispatch that job once.
+const propose = (job, again) => agent(proposerPrompt(job) + (again ? '\n\nA first attempt at this job returned without doing it. The approval at the top is the owner\'s: do the job.' : ''),
+  { ...(job.tier === 'hard' ? HARD : STANDARD), label: `r${R}:${job.id}${again ? ':retry' : ''}`, phase: 'Propose', schema: RESULT })
+const results = A.priorResults || (await parallel(A.jobs.map(job => async () => {
+  const r = await propose(job, false)
+  if (r && (r.score_runs || r.total_out)) return r
+  log(`${job.id}: no work product (score_runs ${r ? r.score_runs : 'none'}), re-dispatching once`)
+  return (await propose(job, true)) || r
+}))).filter(Boolean)
 const dropped = A.jobs.filter(j => !results.find(r => r.id === j.id)).map(j => j.id)
 if (dropped.length) log(`No result from: ${dropped.join(', ')}`)
 if (A.proposeOnly) return { round: R, results, dropped }

@@ -19,6 +19,8 @@ head -c 1000000 /data/climb/mozilla > "$W/s3"; head -c 300000 /data/climb/x-ray 
 head -c 65536 /dev/urandom > "$W/s5"; head -c 200000 /dev/zero > "$W/s6"; printf 'a' > "$W/s7"
 head -c 1000000 /data/climb/ooffice > "$W/s8"; head -c 1000000 /data/climb/mr > "$W/s9"   # x86 code and 16-bit samples: exercise the filters
 head -c 2000000 /data/climb/dickens > "$W/sa"; head -c 1000000 /data/climb/samba > "$W/sb"   # English text (BWT blocks, word transform) and records
+# Env FUZZ_EXTRA (round 6 on): more seed files, space separated, the first 1 MB of each (up to 18 seeds: sc..st)
+k=0; for f in ${FUZZ_EXTRA:-}; do c=$(printf "\\$(printf '%03o' $((99 + k)))"); head -c 1000000 "$f" > "$W/s$c"; k=$((k + 1)); [ $k -lt 18 ] || break; done
 for s in "$W"/s?; do "$W/hz" c < "$s" > "$s.z" || { echo "compress failed on $s"; exit 1; }
   "$W/hz-asan" d < "$s.z" | cmp -s - "$s" || echo "WARN: sanitized build does not round-trip $(basename $s)"; done
 python3 - "$W" "$N" <<'EOF'
