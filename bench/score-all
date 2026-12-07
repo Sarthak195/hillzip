@@ -9,9 +9,15 @@
 # per_vm (each VM's result), gates, files (from the first VM), err.
 # Round 6: bench/score also measures the extra sets of bench/sets.default (HZ_SETS overrides it, see bench/score). The
 # top-level numbers stay the Silesia ones; sets holds every set's numbers with c_mbps and d_mbps (and c_cpu, d_cpu)
-# averaged over the VMs, and "identical sizes" covers every set and every file. objective, per_domain, regress and
-# missing are copied from the first good VM (sizes are identical, so they are too). Silesia plus c6 takes about 3-4
-# minutes per VM, so the whole call still fits under 9 minutes.
+# averaged over the VMs, and "identical sizes" covers every set and every file. With extra sets every good VM must also
+# report the same base.sha256, objective.score, regress and missing (a difference, or only some VMs having them, is an
+# err), and a base file must exist (else err "no baseline file ..."). objective, per_domain, regress, missing and base
+# are then copied from the first good VM, except that per_domain's c_cpu, d_cpu, c_mbps and d_mbps are averaged over the
+# VMs like the per-set ones. Keys are "<set>/<domain>" everywhere (see bench/score-vm.sh). slow is recomputed here from
+# the averaged per-domain speeds and the base file's domains block: [{domain, which, mbps, floor}] for each domain below
+# floor = min(0.95*inc, 1.03*ref) (0.95*inc without ref, none without inc); it does not change ok, the round's
+# acceptance rule reads it. A VM whose scorer is older than this one gives err "VM <h> runs an old scorer". Silesia plus
+# c6 takes about 3-4 minutes per VM, so the whole call still fits under 9 minutes.
 set -uo pipefail
 TRACK=${1:?usage: bench/score-all <max|fast|ultra> [tree]}; TREE=$(cd "${2:-.}" && pwd) || exit 1
 cd "$(dirname "$0")/.." || exit 1
@@ -48,16 +54,30 @@ def sig(r):
     return (json.dumps({k: v.get('out') for k, v in sorted((r.get('sets') or {}).items())}),
             json.dumps(sorted((f.get('set'), f.get('domain'), f.get('file'), f.get('out')) for f in (r.get('files') or [])), default=str))
 sigs = {sig(r) for r in good}
+extra_sets = any(len(r.get('sets') or {}) > 1 for r in good)
+old = [r['host'] for r in good if 'sets' not in r or (extra_sets and 'base' not in r)]
+base = lambda r: r.get('base') or {}
+objs = lambda r: (r.get('objective') or {}).get('score')
+def basesig(r):
+    return json.dumps([base(r).get('sha256'), objs(r), r.get('regress'), r.get('missing')], sort_keys=True)
+bsigs = {basesig(r) for r in good}
 g = (good[0] if good else per[0]).get('gates', {})
 err = None
 if any('busy' in str(r.get('err')) for r in per if not r.get('roundtrip_ok')):
     err = 'busy: a VM stayed busy; not a measurement, run again'
 elif len(good) < len(per):
     err = 'no round trip on: ' + ', '.join(f"{r['host']} ({r.get('err')})" for r in per if not r.get('roundtrip_ok'))
+elif old:
+    err = ', '.join(f'VM {h} runs an old scorer' for h in old)
 elif len(sizes) > 1:
     err = f'sizes differ between VMs: {sorted(sizes)}'
 elif len(sigs) > 1:
     err = 'sizes of some set or file differ between VMs: ' + ', '.join(f"{r['host']} {json.loads(sig(r)[0])}" for r in good)
+elif extra_sets and len(bsigs) > 1:
+    err = 'base file, objective, regress or missing differ between VMs: ' + ', '.join(
+        f"{r['host']} sha {str(base(r).get('sha256'))[:12]} score {objs(r)}" for r in good)
+elif extra_sets and not base(good[0]).get('present'):
+    err = f"no baseline file {base(good[0]).get('path')} for track {good[0].get('track')} (on every VM)"
 elif dd['avg'] < g.get('d_mbps', 0):
     err = f"average decode {dd['avg']:.1f} MB/s below gate {g['d_mbps']}"
 elif c['avg'] < g.get('c_mbps', 0):
@@ -68,12 +88,38 @@ if good and good[0].get('sets'):
     for name, v in good[0]['sets'].items():
         v = dict(v)
         for k in ('c_mbps', 'd_mbps', 'c_cpu', 'd_cpu'):
-            vals = [r['sets'][name][k] for r in good if k in r['sets'].get(name, {})]
+            vals = [(r.get('sets') or {}).get(name, {})[k] for r in good if k in (r.get('sets') or {}).get(name, {})]
             if vals:
                 v[k] = sum(vals) / len(vals)
-        v['roundtrip_ok'] = all(r['sets'].get(name, {}).get('roundtrip_ok') for r in good)
+        v['roundtrip_ok'] = all((r.get('sets') or {}).get(name, {}).get('roundtrip_ok') for r in good)
         sets[name] = v
-extra = {k: good[0][k] for k in ('objective', 'per_domain', 'regress', 'missing') if good and k in good[0]}
+extra = {k: good[0][k] for k in ('base', 'objective', 'per_domain', 'regress', 'missing') if good and k in good[0]}
+# per-domain speeds averaged over the VMs; slow from the averages and the base file's domains block
+if isinstance(extra.get('per_domain'), dict):
+    pd = {}
+    for key, v in extra['per_domain'].items():
+        v = dict(v)
+        for k in ('c_mbps', 'd_mbps', 'c_cpu', 'd_cpu'):
+            vals = [r['per_domain'][key][k] for r in good if k in ((r.get('per_domain') or {}).get(key) or {})]
+            if vals:
+                v[k] = sum(vals) / len(vals)
+        pd[key] = v
+    extra['per_domain'] = pd
+    bd = base(good[0]).get('domains') or {}
+    slow = []
+    for key, v in sorted(pd.items()):
+        for w in ('c', 'd'):
+            inc, ref = (bd.get(key) or {}).get('inc_' + w), (bd.get(key) or {}).get('ref_' + w)
+            if not isinstance(inc, (int, float)) or inc <= 0 or w + '_mbps' not in v:
+                continue
+            floor = 0.95 * inc
+            if isinstance(ref, (int, float)) and ref > 0:
+                floor = min(floor, 1.03 * ref)
+            if v[w + '_mbps'] < floor:
+                slow.append({'domain': key, 'which': w, 'mbps': round(v[w + '_mbps'], 4), 'floor': round(floor, 4)})
+    extra['slow'] = slow
+elif 'per_domain' in extra:
+    extra['slow'] = None
 out = {'ok': err is None, 'track': (good or per)[0].get('track'), 'vms': len(good),
        'total_out': min(sizes) if sizes else None,
        'c_mbps': c and round(c['avg'], 4), 'd_mbps': dd and round(dd['avg'], 2), 'c': c, 'd': dd, 'gates': g,
