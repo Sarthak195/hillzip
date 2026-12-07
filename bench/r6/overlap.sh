@@ -27,34 +27,60 @@ FP=$OUT/fp/fp
 if [ ! -x "$FP" ] || [ "$HERE/fp.c" -nt "$FP" ]; then gcc -O2 -o "$FP" "$HERE/fp.c" || exit 1; REBUILD=1; fi
 F=$OUT/fp
 
-catdir() { find "$1" -type f 2>/dev/null | LC_ALL=C sort | xargs -r -d '\n' cat; }
-SRC=/srv/fresh-src
-MINGW=$(ls "$SRC"/mingw-w64-*.pkg.tar.zst 2>/dev/null | head -1)
+catdir() { find "$1" -type f 2>/dev/null | LC_ALL=C sort | xargs -r -d '
+' cat; }
+SRC=${R6_SRC:-/srv/fresh-src}      # R6_SRC and R6_GROUPS: for tests
+shopt -s nullglob; MG=("$SRC"/mingw-w64-*.pkg.tar.zst); shopt -u nullglob; MINGW=${MG[0]:-}
+# every reader gets an explicit file or '< /dev/null', so nothing can read this script's inherited stdin
 declare -A STREAM=(
   [silesia]='catdir /data/climb'   [heldout]='catdir /srv/ho'   [blind]='catdir /srv/fresh'
   [slices]='catdir /srv/x'         [arenas]='catdir /srv/pc'
-  [enwik9]="unzip -p $SRC/enwik9.zip"   [linux]="xz -dc $SRC/linux-6.12.tar.xz"
-  [mingw]="/opt/base/bin/zstd -dcq $MINGW"   [canterbury]="tar -xzOf $SRC/cantrbry.tar.gz"
+  [enwik9]="unzip -p '$SRC/enwik9.zip' < /dev/null"   [linux]="xz -dc '$SRC/linux-6.12.tar.xz' < /dev/null"
+  [mingw]="/opt/base/bin/zstd -dcq '$MINGW' < /dev/null"   [canterbury]="tar -xzOf '$SRC/cantrbry.tar.gz' < /dev/null"
+)
+declare -A NEEDS=(   # what each group reads: a folder with files (d:) or a file (f:)
+  [silesia]='d:/data/climb' [heldout]='d:/srv/ho' [blind]='d:/srv/fresh' [slices]='d:/srv/x' [arenas]='d:/srv/pc'
+  [enwik9]="f:$SRC/enwik9.zip" [linux]="f:$SRC/linux-6.12.tar.xz" [mingw]="f:$MINGW" [canterbury]="f:$SRC/cantrbry.tar.gz"
 )
 OLD=(${R6_GROUPS:-silesia heldout blind slices arenas enwik9 linux mingw canterbury})   # R6_GROUPS: fewer groups, for tests
 export -f catdir
+is_built() { [ -s "$F/$1.bin" ] && [ -s "$F/$1.w.bin" ]; }
+bad=()
+for g in "${OLD[@]}"; do [ -n "${STREAM[$g]:-}" ] || bad+=("$g: unknown group"); done
+[ ${#bad[@]} -eq 0 ] || { printf 'overlap: %s
+' "${bad[@]}" >&2; exit 1; }
+# fail early, before hours of fingerprinting: every input of a group that has to be built must exist
+for g in "${OLD[@]}"; do
+  if [ "$REBUILD" = 1 ] || ! is_built "$g"; then
+    w=${NEEDS[$g]}; p=${w#?:}
+    case $w in
+      d:*) [ -n "$(find "$p" -type f -print -quit 2>/dev/null)" ] || bad+=("$g: no files under $p") ;;
+      f:*) [ -n "$p" ] && [ -s "$p" ] || bad+=("$g: input missing or empty: ${p:-$SRC/mingw-w64-*.pkg.tar.zst (the glob matches nothing)}") ;;
+    esac
+  fi
+done
+[ ${#bad[@]} -eq 0 ] || { echo "overlap: reference inputs missing:" >&2; printf '  %s
+' "${bad[@]}" >&2; exit 1; }
 build_ref() { # name, stream command -> fp/<name>.bin and fp/<name>.w.bin
   local n=$1; shift
-  if [ "$REBUILD" = 0 ] && [ -f "$F/$n.bin" ] && [ -f "$F/$n.w.bin" ]; then return; fi
+  if [ "$REBUILD" = 0 ] && is_built "$n"; then return; fi
   echo "fingerprinting group $n" >&2
-  bash -c "$*" | "$FP" -o "$F/$n.bin" -W "$F/$n.w.bin" || { echo "group $n failed" >&2; rm -f "$F/$n.bin" "$F/$n.w.bin"; }
+  bash -c "$*" < /dev/null | "$FP" -o "$F/$n.bin" -W "$F/$n.w.bin" || { echo "group $n failed" >&2; rm -f "$F/$n.bin" "$F/$n.w.bin"; }
 }
 for g in "${OLD[@]}"; do build_ref "$g" "${STREAM[$g]}"; done
+# every expected group must now have non-empty fingerprint files: a group left out would silently weaken the check
+bad=(); for g in "${OLD[@]}"; do is_built "$g" || bad+=("$g"); done
+[ ${#bad[@]} -eq 0 ] || { echo "overlap: reference group(s) missing or empty after the build: ${bad[*]}" >&2; exit 1; }
 
 have_test=0; [ -d "$TEST" ] && [ -n "$(ls -A "$TEST" 2>/dev/null)" ] && have_test=1
+[ -n "$(find "$TRAIN" -type f -print -quit 2>/dev/null)" ] || { echo "overlap: no TRAIN files under $TRAIN" >&2; exit 1; }
 echo "fingerprinting TRAIN as a group" >&2
-bash -c "catdir $TRAIN" | "$FP" -o "$F/train6.bin" -W "$F/train6.w.bin"
+bash -c "catdir $TRAIN" < /dev/null | "$FP" -o "$F/train6.bin" -W "$F/train6.w.bin" && [ -s "$F/train6.bin" ] || { echo "overlap: fingerprinting TRAIN failed" >&2; exit 1; }
 if [ $have_test = 1 ]; then
   echo "fingerprinting TEST as a group" >&2
-  bash -c "catdir $TEST" | "$FP" -o "$F/test6.bin" -W "$F/test6.w.bin"
+  bash -c "catdir $TEST" < /dev/null | "$FP" -o "$F/test6.bin" -W "$F/test6.w.bin" && [ -s "$F/test6.bin" ] || { echo "overlap: fingerprinting TEST failed" >&2; exit 1; }
 fi
-REFS=(); for g in "${OLD[@]}"; do [ -f "$F/$g.bin" ] && REFS+=("$g"); done
-[ ${#REFS[@]} -gt 0 ] || { echo "no reference groups could be built" >&2; exit 1; }
+REFS=("${OLD[@]}")
 
 # rows: role<TAB>file<TAB>mode<TAB>n<TAB>found per group... (groups in the order of $2 list)
 scan() { # outfile, role, root, extra group (optional), 'only' (optional: use just the extra group)
