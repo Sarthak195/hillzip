@@ -561,7 +561,7 @@ static double h0_lane(const uint8_t *p, size_t n, unsigned s, uint16_t *cnt /* 8
 /* size of a quick LZ pass over a sample: the final test that a transform really pays */
 static size_t trial_size(const uint8_t *s, size_t n, int deep) {
     hz_params p = hz_params_default();
-    p.chain_depth = deep ? 32 : 4; p.nice_len = deep ? 96 : 24; p.hash_bits = 16; p.no_litctx = 1;
+    p.chain_depth = deep ? 32 : 4; p.nice_len = deep ? 96 : 24; p.hash_bits = 16;
     uint8_t *o; size_t on;
     if (lz_compress(s, n, &p, &o, &on) < 0) return (size_t)-1;
     free(o);
