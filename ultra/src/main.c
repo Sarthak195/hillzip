@@ -165,10 +165,11 @@ static int compress_plain(uint8_t *in, size_t n, uint8_t **cout, size_t *coutn) 
     uint8_t *c = (uint8_t *)malloc(cn);
     if (!c) return -1;
     size_t o = 0;
-    put32(c, sn); o = 4; memcpy(c + o, side, sn); o += sn;
+    put32(c, sn); o = 4; if (sn) memcpy(c + o, side, sn);
+    o += sn;
     put32(c + o, wsn); o += 4; if (wsn) memcpy(c + o, wside, wsn); o += wsn;
     if (lzn) c[o++] = mode;
-    memcpy(c + o, body, bn);
+    if (bn) memcpy(c + o, body, bn);
     free(tb); free(wside); free(side); free(body);
     *cout = c; *coutn = cn;
     return 0;
