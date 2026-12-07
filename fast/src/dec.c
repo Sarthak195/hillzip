@@ -63,6 +63,19 @@ static inline __attribute__((always_inline)) uint32_t rep_sel(uint32_t rep[HF_NR
     return d;
 }
 
+/* An 8-byte table entry as one load (see fd_t: vbase, xbits, nb, nstate, little-endian). */
+static inline __attribute__((always_inline)) uint64_t ld64(const char *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+/* x if c != 0 else y: a conditional select, so the choice is a data dependency and never a (mispredicted) branch. */
+static inline __attribute__((always_inline)) uint64_t sel64(uint32_t c, uint64_t x, uint64_t y) {
+#if defined(__aarch64__)
+    uint64_t r;
+    __asm__("cmp %w[c], #0; csel %[r], %[x], %[y], ne" : [r] "=r"(r) : [c] "r"(c), [x] "r"(x), [y] "r"(y) : "cc");
+    return r;
+#else
+    return c ? x : y;
+#endif
+}
+
 static inline __attribute__((always_inline)) int exec_seq(dec_t *s, br_t *lb, uint32_t ll, uint32_t ml, uint32_t ofv, const int cx) {
     return exec_d(s, lb, ll, ml, rep_apply(s->rep, ofv), cx);
 }
@@ -190,8 +203,11 @@ static inline __attribute__((always_inline)) int seqs_run(dec_t *sp, dtab_t *tab
     fd_t (*dl)[1 << FSE_MAXLOG] = tabs->dt + 0, (*dm)[1 << FSE_MAXLOG] = tabs->dt + T_ML, (*dof)[1 << FSE_MAXLOG] = tabs->dt + T_OF;
     const fd_t *dlo = tabs->dt[T_LO];
     rb_refill(&r);
-    uint32_t sl = rb_get(&r, (unsigned)slog[0]), sm = rb_get(&r, (unsigned)slog[1]), so = rb_get(&r, (unsigned)slog[2]), sx = rb_get(&r, (unsigned)slog[3]);
-    uint32_t pc = 0; /* ll_ctx of the previous sequence */
+    /* states are kept as byte offsets into their table row (entries are 8 bytes) */
+    uint32_t sl8 = rb_get(&r, (unsigned)slog[0]) << 3, sm8 = rb_get(&r, (unsigned)slog[1]) << 3, so8 = rb_get(&r, (unsigned)slog[2]) << 3, sx8 = rb_get(&r, (unsigned)slog[3]) << 3;
+    const char *dlb = (const char *)dl, *dmb = (const char *)dm, *dob = (const char *)dof, *dlob = (const char *)dlo;
+    const char *rowl = dlb; /* ll row of the context from the previous sequence: bit 0 (literal length > 0) of ll_ctx */
+    uint32_t mfl = 0;       /* previous match entry, whose bit 13 (match length base >= 8) is bit 1 of ll_ctx */
     /* Sequences are decoded in chunks into a small array (stage 1), their distances are resolved with a prefetch of each
      * match source (stage 2), then they are executed (stage 3). This keeps the serial FSE chain free of the copy loops'
      * mispredicted branches and gives the prefetches a chunk's worth of lead time. */
@@ -201,29 +217,37 @@ static inline __attribute__((always_inline)) int seqs_run(dec_t *sp, dtab_t *tab
     struct { uint32_t ll, ml, d; } q[CH];
 #define SEQ(LAST, J) do { \
         rb_refill(&r); \
-        fd_t el = dl[pc][sl]; \
-        if (!(LAST)) sl = (el.nstate + rb_get(&r, el.nb)) & FSE_MAXSTATE; \
-        fd_t em = dm[(el.nstate >> 11) & 7][sm]; \
-        if (!(LAST)) sm = (em.nstate + rb_get(&r, em.nb)) & FSE_MAXSTATE; \
-        fd_t eo = dof[((em.nstate >> 11) & 3) | ((el.nstate >> 12) & 4)][so]; \
-        if (!(LAST)) so = (eo.nstate + rb_get(&r, eo.nb)) & FSE_MAXSTATE; \
+        /* both candidate ll rows (the next-context bit that comes from the previous match length is still unknown) are loaded at once and \
+         * selected when it is known, so the table lookup chain ll -> ml -> ll is one load and a select per step instead of two loads */ \
+        uint64_t la_ = ld64(rowl + sl8), lb_ = ld64(rowl + 4096 + sl8); \
+        uint64_t el = sel64(mfl & 0x2000, lb_, la_); \
+        uint32_t el_ns = (uint32_t)(el >> 48), el_nb = (uint32_t)(el >> 40) & 255; \
+        if (!(LAST)) sl8 = ((el_ns + rb_get(&r, el_nb)) & FSE_MAXSTATE) << 3; \
+        uint64_t em = ld64(dmb + (el_ns & 0x3800) + sm8); \
+        uint32_t em_ns = (uint32_t)(em >> 48), em_nb = (uint32_t)(em >> 40) & 255; \
+        if (!(LAST)) sm8 = ((em_ns + rb_get(&r, em_nb)) & FSE_MAXSTATE) << 3; \
+        uint64_t eo = ld64(dob + (em_ns & 0x1800) + ((el_ns & 0x4000) >> 1) + so8); \
+        uint32_t eo_ns = (uint32_t)(eo >> 48), eo_nb = (uint32_t)(eo >> 40) & 255; \
+        if (!(LAST)) so8 = ((eo_ns + rb_get(&r, eo_nb)) & FSE_MAXSTATE) << 3; \
         uint32_t low = 0; \
-        if (eo.vbase >= 16) { \
-            fd_t ex = dlo[sx]; \
-            low = ex.vbase; \
-            sx = (ex.nstate + rb_get(&r, ex.nb)) & FSE_MAXSTATE; \
+        if ((uint32_t)eo >= 16) { \
+            uint64_t ex = ld64(dlob + sx8); \
+            low = (uint32_t)ex; \
+            sx8 = (((uint32_t)(ex >> 48) + rb_get(&r, (uint32_t)(ex >> 40) & 255)) & FSE_MAXSTATE) << 3; \
         } \
-        pc = ((el.nstate >> 14) & 1) | ((em.nstate >> 12) & 2); /* = ll_ctx(el.vbase, em.vbase) */ \
+        rowl = dlb + ((el_ns & 0x4000) >> 3); mfl = em_ns; /* next ll row = ll_ctx(el.vbase, em.vbase) */ \
+        uint32_t el_xb = (uint32_t)(el >> 32) & 255, em_xb = (uint32_t)(em >> 32) & 255, eo_xb = (uint32_t)(eo >> 32) & 255; \
         /* refill only if the window cannot hold the extra bits */ \
-        if (r.consumed + el.xbits + em.xbits + eo.xbits > 64) rb_refill(&r); \
-        q[J].ll = el.vbase; if (UNLIKELY(el.xbits)) q[J].ll += rb_get(&r, el.xbits); \
-        q[J].ml = em.vbase; if (UNLIKELY(em.xbits)) q[J].ml += rb_get(&r, em.xbits); \
-        uint32_t ov_ = eo.vbase; if (eo.xbits) ov_ += rb_get(&r, eo.xbits); \
+        if (r.consumed + el_xb + em_xb + eo_xb > 64) rb_refill(&r); \
+        uint32_t ll_ = (uint32_t)el; if (UNLIKELY(el_xb)) ll_ += rb_get(&r, el_xb); \
+        uint32_t ml_ = (uint32_t)em; if (UNLIKELY(em_xb)) ml_ += rb_get(&r, em_xb); \
+        q[J].ll = ll_; q[J].ml = ml_; \
+        uint32_t ov_ = (uint32_t)eo; if (eo_xb) ov_ += rb_get(&r, eo_xb); \
         uint32_t d_ = rep_sel(rep, of_join(ov_, low)); \
         q[J].d = d_; \
-        ppos += q[J].ll; \
+        ppos += ll_; \
         __builtin_prefetch((const void *)(ppos - d_)); \
-        ppos += (size_t)q[J].ml + HF_MINMATCH; \
+        ppos += (size_t)ml_ + HF_MINMATCH; \
     } while (0)
     for (uint32_t done = 0; done < nseq;) {
         uint32_t n = nseq - done < CH ? nseq - done : CH, m = n;
