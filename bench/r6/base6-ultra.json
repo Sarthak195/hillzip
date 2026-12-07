@@ -792,5 +792,106 @@
    "ref_who": "pv4-10",
    "inc": 1134291
   }
+ },
+ "domains": {
+  "c6/exe": {
+   "ref_c": 1.674,
+   "ref_d": 107.92,
+   "ref_bytes": 108000000,
+   "ref_rows": 99,
+   "ref_vms": 3,
+   "inc_c": 0.804,
+   "inc_d": 76.099
+  },
+  "c6/genomic": {
+   "ref_c": 1.16,
+   "ref_d": 39.508,
+   "ref_bytes": 90000000,
+   "ref_rows": 45,
+   "ref_vms": 3,
+   "inc_c": 0.846,
+   "inc_d": 121.605
+  },
+  "c6/images": {
+   "ref_c": 5.896,
+   "ref_d": 82.949,
+   "ref_bytes": 72000000,
+   "ref_rows": 63,
+   "ref_vms": 3,
+   "inc_c": 0.669,
+   "inc_d": 50.256
+  },
+  "c6/records": {
+   "ref_c": 0.483,
+   "ref_d": 97.841,
+   "ref_bytes": 72000000,
+   "ref_rows": 27,
+   "ref_vms": 3,
+   "inc_c": 1.127,
+   "inc_d": 116.373
+  },
+  "c6/small": {
+   "ref_c": 1.913,
+   "ref_d": 62.74,
+   "ref_bytes": 71444052,
+   "ref_rows": 45,
+   "ref_vms": 3,
+   "inc_c": 0.823,
+   "inc_d": 79.683
+  },
+  "c6/source": {
+   "ref_c": 1.016,
+   "ref_d": 88.619,
+   "ref_bytes": 108000000,
+   "ref_rows": 72,
+   "ref_vms": 3,
+   "inc_c": 0.871,
+   "inc_d": 128.993
+  },
+  "c6/structured": {
+   "ref_c": 1.466,
+   "ref_d": 49.38,
+   "ref_bytes": 90000000,
+   "ref_rows": 63,
+   "ref_vms": 3,
+   "inc_c": 0.944,
+   "inc_d": 65.49
+  },
+  "c6/tabular": {
+   "ref_c": 2.528,
+   "ref_d": 258.686,
+   "ref_bytes": 90000000,
+   "ref_rows": 27,
+   "ref_vms": 3,
+   "inc_c": 1.743,
+   "inc_d": 106.558
+  },
+  "c6/tensors": {
+   "ref_c": 2.861,
+   "ref_d": 34.427,
+   "ref_bytes": 63000000,
+   "ref_rows": 36,
+   "ref_vms": 3,
+   "inc_c": 0.669,
+   "inc_d": 42.08
+  },
+  "c6/tensors-q": {
+   "ref_c": 2.462,
+   "ref_d": 17.13,
+   "ref_bytes": 18874368,
+   "ref_rows": 18,
+   "ref_vms": 3,
+   "inc_c": 0.393,
+   "inc_d": 34.402
+  },
+  "c6/text": {
+   "ref_c": 1.524,
+   "ref_d": 46.329,
+   "ref_bytes": 126000000,
+   "ref_rows": 72,
+   "ref_vms": 3,
+   "inc_c": 0.94,
+   "inc_d": 58.244
+  }
  }
 }

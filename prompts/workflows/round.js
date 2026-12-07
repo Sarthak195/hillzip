@@ -165,7 +165,8 @@ await parallel((A.tracks || ['max', 'fast']).map(track => async () => {
 const P = A.port, src = P && integration[P.from]
 if (src && src.improved && src.accepted.length && A.baseCommit) {
   phase('Port')
-  const ids = src.accepted.filter(id => (results.find(r => r.id === id) || {}).track === P.from)
+  // P.only (round 6 on): port only these accepted jobs; the others stay on track "from"
+  const ids = src.accepted.filter(id => (results.find(r => r.id === id) || {}).track === P.from && (!P.only || P.only.includes(id)))
   const cands = ids.map(id => { const r = results.find(x => x.id === id); const j = A.jobs.find(x => x.id === id) || {}
     return { id, branch: r.branch, commit: r.commit, idea: j.idea, claimed_on_track: P.from, claimed_total_out: r.total_out } })
   // if the target track also integrated in this run, the port starts from its new main code
