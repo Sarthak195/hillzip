@@ -9,22 +9,42 @@
 //   fp match [-w] REF.bin... < query      prints one line: <n> <found_1> ... <found_k>, where n is the number of
 //                                          unique fingerprints of the query and found_i how many of them are in REF_i.
 //                                          Use -w only against references made with -w (or -W).
-// Memory: 8 bytes per kept window, i.e. about 1/32 of the input size at worst; the references are read fully.
+// Memory: 8 bytes per DISTINCT kept window (repeats of the previous hash are skipped, and the vector is sorted and made
+// unique whenever it passes 4M entries), at worst about 1/32 of the input size; the references are read fully.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define WIN 32
-#define SAMPLE_MASK 255ULL
+#ifndef SAMPLE_MASK
+#define SAMPLE_MASK 255ULL                             // keep 1 window in 256 (a -D is for tests)
+#endif
+#ifndef FP_THR
+#define FP_THR ((size_t)1 << 22)                       // compaction threshold in entries (a -D is for tests)
+#endif
 static const uint64_t B = 0x9E3779B97F4A7C15ULL | 1;   // odd multiplier
 
-typedef struct { uint64_t *v; size_t n, cap; } vec;
+typedef struct { uint64_t *v; size_t n, cap, thr; uint64_t last; int have; } vec;
 typedef struct { uint8_t ring[WIN]; unsigned pos; uint64_t h, bp; uint64_t cnt; int strip; vec out; } stream;
 
 static void *xrealloc(void *p, size_t n) { p = realloc(p, n); if (!p) { fprintf(stderr, "fp: out of memory\n"); exit(2); } return p; }
 static uint64_t mix(uint64_t x) { x ^= x >> 30; x *= 0xBF58476D1CE4E5B9ULL; x ^= x >> 27; x *= 0x94D049BB133111EBULL; x ^= x >> 31; return x; }
-static void push(vec *a, uint64_t x) { if (a->n == a->cap) { a->cap = a->cap ? a->cap * 2 : 1 << 16; a->v = xrealloc(a->v, a->cap * 8); } a->v[a->n++] = x; }
+static int cmp64(const void *a, const void *b);
+static void compact(vec *a);
+// A hash equal to the one pushed just before is skipped (a long constant run adds one entry, not one per window), and
+// when the vector passes a threshold it is sorted and made unique (the threshold doubles if that frees less than half),
+// so memory stays bounded by the number of DISTINCT kept hashes whatever the input, not by its length.
+static void push(vec *a, uint64_t x) {
+    if (a->have && x == a->last) return;
+    a->last = x; a->have = 1;
+    if (a->n == a->cap) {
+        if (!a->thr) a->thr = FP_THR;                                      // 4M entries = 32 MB
+        if (a->n >= a->thr) { compact(a); if (a->n > a->thr / 2) a->thr *= 2; }
+        if (a->n == a->cap) { a->cap = a->cap ? a->cap * 2 : 1 << 16; if (a->cap > a->thr) a->cap = a->thr; a->v = xrealloc(a->v, a->cap * 8); }
+    }
+    a->v[a->n++] = x;
+}
 static int cmp64(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
 
 static void st_init(stream *s, int strip) {
@@ -40,12 +60,13 @@ static inline void st_byte(stream *s, uint8_t c) {
     s->cnt++;
     if (s->cnt >= WIN) { uint64_t m = mix(s->h); if ((m & SAMPLE_MASK) == 0) push(&s->out, m); }
 }
-static void st_finish(stream *s) {
-    if (s->out.n > 1) qsort(s->out.v, s->out.n, 8, cmp64);
+static void compact(vec *a) {                              // sort + unique, in place
+    if (a->n > 1) qsort(a->v, a->n, 8, cmp64);
     size_t k = 0;
-    for (size_t i = 0; i < s->out.n; i++) if (i == 0 || s->out.v[i] != s->out.v[i - 1]) s->out.v[k++] = s->out.v[i];
-    s->out.n = k;
+    for (size_t i = 0; i < a->n; i++) if (i == 0 || a->v[i] != a->v[i - 1]) a->v[k++] = a->v[i];
+    a->n = k;
 }
+static void st_finish(stream *s) { compact(&s->out); }
 static void feed(stream **ss, int ns) {
     static uint8_t buf[1 << 20]; size_t n;
     while ((n = fread(buf, 1, sizeof buf, stdin)) > 0)
