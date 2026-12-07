@@ -18,10 +18,10 @@ static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONI
 #endif
 
 #ifndef T_LOG8
-#define T_LOG8 17 /* long (8-byte) hash table, log2 entries of 4 bytes */
+#define T_LOG8 18 /* long (8-byte) hash table, log2 entries of 4 bytes */
 #endif
 #ifndef T_LOG4
-#define T_LOG4 17 /* short hash table */
+#define T_LOG4 15 /* short hash table */
 #endif
 #ifndef T_MLS
 #define T_MLS 5 /* bytes hashed for the short table */
@@ -32,8 +32,17 @@ static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONI
 #ifndef T_SB
 #define T_SB 16 /* a match shorter than 8 must save more than T_SB + log2(distance) bits over coding its bytes as literals */
 #endif
-#ifndef T_INS
-#define T_INS 3 /* positions inserted inside a match: 1 = start + 2, 2 = end - 2 */
+#ifndef T_SBR
+#define T_SBR 8 /* the same for a repeat offset */
+#endif
+#ifndef T_KS
+#define T_KS 3 /* positions indexed at the start of a match (start + 1 ...) */
+#endif
+#ifndef T_KE
+#define T_KE 5 /* and at its end (end - 1 ...) */
+#endif
+#ifndef T_LZG
+#define T_LZG 1
 #endif
 #define PMASK ((1u << TH_WINDOW_LOG) - 1) /* table entries hold the position modulo the window */
 
@@ -130,6 +139,7 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint8_t *lit
                 ip += 1 + ((size_t)(ip - anchor) >> T_SS);
                 continue;
             }
+#ifndef T_LZ2
             { /* a short match: is there a long one one byte later? */
                 const uint64_t v1 = rd64(ip + 1);
                 const uint32_t j8 = hash8(v1), t1 = TAG6(v1), eb = t8[j8];
@@ -138,6 +148,19 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint8_t *lit
                 CAND(eb, t1, ip + 1, pos + 1, mb, db);
                 if (mb >= 8) { ip++; mp = ip - db; mlen = mb; }
             }
+#else
+            if (mlen < T_LZ2) { /* is there a longer match one byte later? */
+                const uint64_t v1 = rd64(ip + 1);
+                const uint32_t j8 = hash8(v1), j4 = hash4(v1), t1 = TAG6(v1), eb = t8[j8], ec = t4[j4];
+                const uint32_t me1 = ((pos + 1) & PMASK) | t1 << 26;
+                t8[j8] = me1; t4[j4] = me1;
+                uint32_t mb, db = 0, mc, dc = 0;
+                CAND(eb, t1, ip + 1, pos + 1, mb, db);
+                CAND(ec, t1, ip + 1, pos + 1, mc, dc);
+                if (mc > mb) { mb = mc; db = dc; }
+                if (mb > mlen + T_LZG) { ip++; mp = ip - db; mlen = mb; }
+            }
+#endif
         }
     found:
         if (anchor < ip) { /* extend backwards over the literals before the match */
@@ -152,11 +175,11 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint8_t *lit
             } else while (maxb && ip[-1] == mp[-1]) { ip--; mp--; mlen++; maxb--; }
         }
         dist = (uint32_t)(ip - mp);
-        if (mlen < 8 && mlen * lb16 < T_SB * 16 + 16 * (31u - (uint32_t)__builtin_clz(dist))) { ip += 1 + ((size_t)(ip - anchor) >> T_SS); continue; }
+        ofv = dist == rep0 ? 0 : dist == rep1 ? 1 : dist == rep2 ? 2 : dist + 2;
+        if (mlen < 8 && mlen * lb16 < (ofv < 3 ? T_SBR * 16 : T_SB * 16 + 16 * (31u - (uint32_t)__builtin_clz(dist)))) { ip += 1 + ((size_t)(ip - anchor) >> T_SS); continue; }
 #ifdef T_DEBUG
         if (dist == 0 || memcmp(ip, mp, 4)) { fprintf(stderr, "MP BAD pos %zu dist %u mlen %u\n", (size_t)(ip - base), dist, mlen); abort(); }
 #endif
-        ofv = dist == rep0 ? 0 : dist == rep1 ? 1 : dist == rep2 ? 2 : dist + 2;
     emit:;
 #ifdef T_DEBUG
         { uint32_t dd = ofv == 0 ? rep0 : ofv == 1 ? rep1 : ofv == 2 ? rep2 : ofv - 2; if (memcmp(ip, ip - dd, 4)) { fprintf(stderr, "PARSE BAD ofv %u dd %u rep %u %u %u pos %zu ll %zu mlen %u\n", ofv, dd, rep0, rep1, rep2, (size_t)(ip - base), (size_t)(ip - anchor), mlen); abort(); } }
@@ -174,13 +197,11 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint8_t *lit
             const uint8_t *ms = ip;
             ip += mlen; anchor = ip;
             { const uint64_t wn = rd64(ip); __builtin_prefetch(&t8[hash8(wn)]); __builtin_prefetch(&t4[hash4(wn)]); }
-            if (ip < ilimit) {
-#if T_INS & 1
-                { const uint32_t p2 = (uint32_t)(ms - base) + 2; const uint64_t w = rd64(base + p2); const uint32_t en = ENT(p2, w); t8[hash8(w)] = en; t4[hash4(w)] = en; }
-#endif
-#if T_INS & 2
-                { const uint32_t p3 = (uint32_t)(ip - 2 - base); const uint64_t w = rd64(ip - 2); const uint32_t en = ENT(p3, w); t8[hash8(w)] = en; t4[hash4(w)] = en; }
-#endif
+            if (ip < ilimit) { /* index the first T_KS and last T_KE positions of the match (the ones the next matches most likely start from) */
+                uint32_t k = 1;
+                for (; k <= T_KS && k < mlen; k++) { const uint32_t pp = (uint32_t)(ms - base) + k; const uint64_t w = rd64(base + pp); const uint32_t en = ENT(pp, w); t8[hash8(w)] = en; t4[hash4(w)] = en; }
+                uint32_t j = mlen > T_KE + T_KS ? T_KE : mlen > k ? mlen - k : 0;
+                for (; j >= 1; j--) { const uint8_t *q = ip - j; const uint32_t pp = (uint32_t)(q - base); const uint64_t w = rd64(q); const uint32_t en = ENT(pp, w); t8[hash8(w)] = en; t4[hash4(w)] = en; }
             }
             /* immediate matches at the second repeat offset */
             while (ip < ilimit && (uint32_t)(ip - base) >= rep1 && rd32(ip) == rd32(ip - rep1)) {

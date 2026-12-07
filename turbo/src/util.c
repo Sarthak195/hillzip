@@ -24,20 +24,24 @@ int buf_varint(buf_t *b, uint32_t v) {
 
 /* ---- code construction ---- */
 typedef struct { uint32_t f; uint16_t s; } fs_t;
-static int fs_cmp(const void *a, const void *b) {
-    const fs_t *x = (const fs_t *)a, *y = (const fs_t *)b;
-    if (x->f != y->f) return x->f < y->f ? -1 : 1;
-    return (int)x->s - (int)y->s;
-}
-
 int huff_build(const uint32_t *freq, int nsym, int maxlen, uint8_t *lens) {
     fs_t it[TH_LIT_ALPHA];
+    uint64_t key[TH_LIT_ALPHA];
     int n = 0;
     memset(lens, 0, (size_t)nsym);
-    for (int s = 0; s < nsym; s++) if (freq[s]) { it[n].f = freq[s]; it[n].s = (uint16_t)s; n++; }
+    for (int s = 0; s < nsym; s++) if (freq[s]) key[n++] = (uint64_t)freq[s] << 8 | (uint64_t)s;
     if (n == 0) return 0;
-    if (n == 1) { lens[it[0].s] = 1; return 1; }
-    qsort(it, (size_t)n, sizeof it[0], fs_cmp);
+    if (n == 1) { lens[key[0] & 255] = 1; return 1; }
+    /* shell sort by (frequency, symbol) */
+    for (int gap = n >> 1; gap > 0; gap = gap > 1 ? (gap * 4 + 2) / 9 : 0) { /* shrinking gaps, ends at 1 */
+        for (int i = gap; i < n; i++) {
+            uint64_t v = key[i];
+            int j = i;
+            while (j >= gap && key[j - gap] > v) { key[j] = key[j - gap]; j -= gap; }
+            key[j] = v;
+        }
+    }
+    for (int i = 0; i < n; i++) { it[i].f = (uint32_t)(key[i] >> 8); it[i].s = (uint16_t)(key[i] & 255); }
     uint32_t w[2 * TH_LIT_ALPHA];
     uint16_t par[2 * TH_LIT_ALPHA];
     uint8_t dep[2 * TH_LIT_ALPHA];

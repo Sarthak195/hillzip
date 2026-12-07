@@ -22,7 +22,9 @@
 #define TH_VERSION 1
 #define TH_HEADER_SIZE 15
 
+#ifndef TH_BLOCK_LOG
 #define TH_BLOCK_LOG 17
+#endif
 #define TH_BLOCK (1u << TH_BLOCK_LOG) /* input bytes per block; also bounds every literal/match length */
 #define TH_MINMATCH 3                 /* shortest match the format can express */
 #define TH_NREP 3
@@ -72,7 +74,9 @@ static inline uint32_t of_base(uint32_t c) {
 
 /* ---- FSE ---- */
 #define FSE_MINLOG 5
+#ifndef FSE_MAXLOG
 #define FSE_MAXLOG 8
+#endif
 #define FSE_MAXSTATE ((1u << FSE_MAXLOG) - 1)
 #define FSE_MAXALPHA OF_ALPHA
 #define NS 3 /* streams: ll, ml, of */

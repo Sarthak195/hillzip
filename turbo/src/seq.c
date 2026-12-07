@@ -130,14 +130,25 @@ static void write_norm(fw_t *w, const uint16_t *norm, int alpha, int tlog) {
     }
 }
 
+static float g_log2[257]; /* log2 of a normalized count */
+static void log2_init(void) { if (g_log2[2] == 0.f) for (int i = 1; i <= 256; i++) g_log2[i] = (float)log2((double)i); }
+
+/* Counts f[] (sum total) scaled to sum 1 << tlog, every used symbol at least 1. Rounded proportional shares; the rounding
+ * error goes to the largest symbol when that is small against it, else one by one to the symbols that gain the most. */
 static void normalize(const uint32_t *f, int alpha, uint32_t total, int tlog, uint16_t *norm) {
-    int64_t L = (int64_t)1 << tlog, sum = 0;
+    const int64_t L = (int64_t)1 << tlog;
+    int64_t sum = 0;
+    int big = 0;
     for (int s = 0; s < alpha; s++) {
         if (!f[s]) { norm[s] = 0; continue; }
-        int64_t v = (int64_t)((uint64_t)f[s] * (uint64_t)L / total);
+        int64_t v = (int64_t)(((uint64_t)f[s] * (uint64_t)L + total / 2) / total);
         if (v < 1) v = 1;
         norm[s] = (uint16_t)v; sum += v;
+        if (f[s] > f[big]) big = s;
     }
+    int64_t diff = L - sum;
+    if (diff == 0) return;
+    if ((diff < 0 ? -diff : diff) <= ((int64_t)norm[big] >> 3)) { norm[big] = (uint16_t)((int64_t)norm[big] + diff); return; }
     while (sum != L) {
         int best = -1;
         double bv = 0;
@@ -154,7 +165,7 @@ static void normalize(const uint32_t *f, int alpha, uint32_t total, int tlog, ui
 
 static double data_bits(const uint32_t *f, int alpha, const uint16_t *norm, int tlog) {
     double bits = 0;
-    for (int s = 0; s < alpha; s++) if (f[s]) bits += (double)f[s] * (tlog - log2((double)norm[s]));
+    for (int s = 0; s < alpha; s++) if (f[s]) bits += (double)f[s] * ((double)tlog - (double)g_log2[norm[s]]);
     return bits;
 }
 
@@ -172,6 +183,7 @@ static inline uint32_t enc_state(const fct_t *ct, uint32_t x, uint32_t s, uint32
 #endif
 
 int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, unsigned *mode) {
+    log2_init();
     uint32_t freq[NS][FSE_MAXALPHA];
     memset(freq, 0, sizeof freq);
     for (uint32_t i = 0; i < n; i++) {

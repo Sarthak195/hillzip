@@ -103,13 +103,21 @@ static uint8_t *enc_tail(uint8_t *op, uint64_t bits, unsigned nb, const uint8_t 
 int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode) {
     *mode = LM_RAW;
     if (n == 0) return 0;
-    uint32_t f4[4][TH_LIT_ALPHA];
-    memset(f4, 0, sizeof f4);
+    uint32_t f8[8][TH_LIT_ALPHA];
+    memset(f8, 0, sizeof f8);
     uint32_t i = 0;
-    for (; i + 4 <= n; i += 4) { f4[0][lit[i]]++; f4[1][lit[i + 1]]++; f4[2][lit[i + 2]]++; f4[3][lit[i + 3]]++; }
-    for (; i < n; i++) f4[0][lit[i]]++;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w;
+        memcpy(&w, lit + i, 8);
+        f8[0][w & 255]++; f8[1][(w >> 8) & 255]++; f8[2][(w >> 16) & 255]++; f8[3][(w >> 24) & 255]++;
+        f8[4][(w >> 32) & 255]++; f8[5][(w >> 40) & 255]++; f8[6][(w >> 48) & 255]++; f8[7][w >> 56]++;
+    }
+    for (; i < n; i++) f8[0][lit[i]]++;
     uint32_t freq[TH_LIT_ALPHA], mx = 0;
-    for (int s = 0; s < TH_LIT_ALPHA; s++) { freq[s] = f4[0][s] + f4[1][s] + f4[2][s] + f4[3][s]; if (freq[s] > mx) mx = freq[s]; }
+    for (int s = 0; s < TH_LIT_ALPHA; s++) {
+        freq[s] = f8[0][s] + f8[1][s] + f8[2][s] + f8[3][s] + f8[4][s] + f8[5][s] + f8[6][s] + f8[7][s];
+        if (freq[s] > mx) mx = freq[s];
+    }
     if (mx == n) { *mode = LM_RLE; return buf_byte(out, lit[0]); }
     if (n < 64) return buf_put(out, lit, n);
     uint8_t lens[TH_LIT_ALPHA];
