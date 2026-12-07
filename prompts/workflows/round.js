@@ -188,9 +188,11 @@ if (src && src.improved && src.accepted.length && A.baseCommit) {
   if (t && t.improved) A.best[P.to] = { commit: t.main_commit, total_out: t.total_out, c_mbps: t.c_mbps, d_mbps: t.d_mbps, ok: t.ok }
   const rw = `sed -e 's#^diff --git a/${P.from}/\\(.*\\) b/${P.from}/#diff --git a/${P.to}/\\1 b/${P.to}/#' -e 's#^\\(---\\|+++\\) \\([ab]\\)/${P.from}/#\\1 \\2/${P.to}/#'`
   const portNote = `This step ports, it does not propose. ${P.relation || `Track "${P.from}" started round ${RT} as a copy of "${P.to}" (main ${A.baseCommit})`}; its integrator accepted these jobs and merged them into main: ${ids.join(', ')} (final merge branch climb/r${RT}-${P.from}-merge, which shows how their conflicts were resolved). Each candidate below is one of those jobs; it has no worktree for your track, so instead of step 1's re-score of a worktree, build each port yourself: in your merge worktree, apply the job's change to ${P.to}/ as a patch, \`git diff --no-renames --binary ${A.baseCommit} <its commit> -- ${P.from}/ | ${rw} | git apply --3way\`, resolve any conflict so the idea works in ${P.to}/, keep ${P.to}'s own stream magic and header, then score it. Steps 1 and 2 become: start climb/r${RT}-${P.to}-merge at main, port the candidates one at a time in the order ${ids.join(', ')}, and keep each port only if the result improves on the running candidate by the rule below; otherwise \`git reset --hard\` back. ${P.note || ''}`
-  if (ids.length) integration[P.to] = await agent(integratorPrompt(P.to, cands).replace('Steps:\n', () => `${portNote}\nSteps:\n`),
+  // the port result is kept apart, so an integrator that ran for the target track in this round keeps its report
+  const portKey = integration[P.to] ? `${P.to}_port` : P.to
+  if (ids.length) integration[portKey] = await agent(integratorPrompt(P.to, cands).replace('Steps:\n', () => `${portNote}\nSteps:\n`),
     { ...((A.integratorTier || {})[P.to] === 'hard' ? HARD : STANDARD), label: `r${RT}:port-${P.from}-to-${P.to}`, phase: 'Port', schema: INTEG })
-  const it = integration[P.to]
+  const it = integration[portKey]
   if (it) log(`${P.to} (ported from ${P.from}): improved=${it.improved} total_out=${it.total_out} c=${it.c_mbps} d=${it.d_mbps} accepted=[${it.accepted.join(',')}]`)
 }
 return { round: R, results, dropped, integration }

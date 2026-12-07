@@ -13,7 +13,7 @@ for j in "$@"; do
       bash fuzz-vm.sh ~/r5post/fz/$t "${N:-480}" > "fuzz-$t.txt" 2>&1
       ls ~/fuzz-findings 2> /dev/null > "fuzz-$t-findings.txt" ;;
     port)
-      rm -rf pt && mkdir -p pt && cp -r tree/max tree/fast tree/ultra pt/
+      rm -rf pt && mkdir -p pt && cp -r tree/* pt/ && export TRACKS="$(echo $(ls tree))"
       head -c 1048576 /dev/urandom > pt/edge-rand && printf a > pt/edge-1 && : > pt/edge-empty
       bash port-vm.sh ~/r5post/pt /data/climb/xml /data/climb/dickens /data/climb/ooffice /data/climb/x-ray /data/climb/mr \
         /data/climb/sao /data/climb/reymont /data/climb/samba ~/r5post/pt/edge-rand ~/r5post/pt/edge-1 ~/r5post/pt/edge-empty ${PORT_EXTRA:-} \
