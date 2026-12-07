@@ -271,7 +271,7 @@ static size_t wrt_emit(wdict *d, const wplan *pl, size_t nsel, const uint8_t *in
 
 static size_t trial_size(const uint8_t *s, size_t n) {
     hz_params p = hz_params_default();
-    p.chain_depth = 4; p.nice_len = 24; p.hash_bits = 16;
+    p.chain_depth = 4; p.nice_len = 24; p.hash_bits = 16; p.no_litctx = 1;
     uint8_t *o; size_t on;
     if (lz_compress(s, n, &p, &o, &on) < 0) return (size_t)-1;
     free(o);
@@ -437,14 +437,22 @@ static size_t build_dict(const wdict *d, const uint8_t *in, const uint32_t *ord,
     return q;
 }
 
-static int wrt_try(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n, uint8_t **side, size_t *side_n) {
-    *out = NULL; *side = NULL; *out_n = *side_n = 0;
+/* byte histogram of the input; the transform needs enough unused byte values and a mostly-letter input */
+static int wrt_screen(const uint8_t *in, size_t n, unsigned *freeb) {
     size_t hist[256] = { 0 }, letters = 0;
     for (size_t i = 0; i < n; i++) hist[in[i]]++;
     for (int c = 0; c < 256; c++) if (is_let((unsigned)c)) letters += hist[c];
-    unsigned freeb[256], nf = 0;
+    unsigned nf = 0;
     for (int c = 255; c >= 0; c--) if (!hist[c]) freeb[nf++] = (unsigned)c;
-    if (nf < W_MINFREE || letters * 10 < n * 3) return 0;
+    return nf < W_MINFREE || letters * 10 < n * 3 ? -1 : (int)nf;
+}
+
+static int wrt_try(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n, uint8_t **side, size_t *side_n) {
+    *out = NULL; *side = NULL; *out_n = *side_n = 0;
+    unsigned freeb[256];
+    int nfs = wrt_screen(in, n, freeb);
+    if (nfs < 0) return 0;
+    unsigned nf = (unsigned)nfs;
     wdict d = { NULL, 0, 0, NULL, 0, in, 0 };
     d.tsz = 1 << 16;
     d.tab = (int32_t *)malloc(d.tsz * sizeof *d.tab);
@@ -585,4 +593,9 @@ int wrt_encode(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n, uint8_
     *out = NULL; *side = NULL; *out_n = *side_n = 0;
     if (n < ((size_t)1 << 15) || n >= 0xFFFFFFF0u / 2) return 0;
     return wrt_try(in, n, out, out_n, side, side_n);
+}
+
+int wrt_possible(const uint8_t *in, size_t n) {
+    unsigned freeb[256];
+    return n >= ((size_t)1 << 15) && n < 0xFFFFFFF0u / 2 && wrt_screen(in, n, freeb) >= 0;
 }
