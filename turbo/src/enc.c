@@ -18,10 +18,10 @@ static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONI
 #endif
 
 #ifndef T_LOG8
-#define T_LOG8 18 /* long (8-byte) hash table, log2 entries of 4 bytes */
+#define T_LOG8 17 /* long (8-byte) hash table, log2 entries of 4 bytes */
 #endif
 #ifndef T_LOG4
-#define T_LOG4 15 /* short hash table */
+#define T_LOG4 16 /* short hash table */
 #endif
 #ifndef T_MLS
 #define T_MLS 5 /* bytes hashed for the short table */
