@@ -11,14 +11,25 @@
 # the first path component under the dir ("-" for a file at the top); a file's name in the rows is its path below the
 # domain. Rows carry set and domain, so key them by set/domain/file. The top-level total_in, total_out, ratio,
 # c_mbps, d_mbps, gates and beats_line stay computed on the corpus (Silesia) ONLY; roundtrip_ok covers every file of
-# every set; ok = roundtrip_ok and the Silesia gates; sets{name: files, in, out, c_cpu, d_cpu, c_mbps, d_mbps,
+# every set; ok = roundtrip_ok and the Silesia gates (and, with extra sets, a base file that exists); sets{name: files, in, out, c_cpu, d_cpu, c_mbps, d_mbps,
 # roundtrip_ok} covers every set, silesia included.
-# base (optional, used only when the file exists) = {"files": {"<set>/<domain>/<file>": {"ref": bytes,
-# "ref_who": ..., "inc": bytes}}}: adds objective {score, raw, domains, files}, per_domain, regress, missing for the
-# extra sets. r = out/ref per file; a domain's value is the geomean of max(r,0.85) (clipped) and of r (raw); score =
-# equal-weight geomean over domains of the clipped values (lower is better). regress lists, in raw bytes, the files
-# with out > 1.005*inc and the domains with sum(out) > 1.01*sum(inc); missing = extra-set files absent from base
-# (left out of the objective).
+# base = {"files": {"<set>/<domain>/<file>": {"ref": bytes, "ref_who": ..., "inc": bytes}}, "domains" (optional):
+# {"<set>/<domain>": {"ref_c": MB/s, "ref_d": MB/s, "inc_c": MB/s, "inc_d": MB/s}}} (ref = the reference compressor,
+# inc = the incumbent, today's track; any key may be absent). A file that is not valid JSON of that shape fails the run
+# at once (err "bad base file <path>"). Whenever extra sets are given the output carries base {path, present, sha256,
+# files_with_ref, files_with_inc} (and, when present, domains: the file's domains block as read, {} if none; bench/score-all
+# recomputes slow from it). If the file is absent the sets are still measured but ok is false (err "no baseline
+# file <path> for track <t>") and objective, per_domain, regress, missing and slow are null; if present: objective
+# {score, raw, domains, files}, per_domain, regress, missing, slow. r = out/ref per file; a domain's value is the geomean
+# of max(r,0.85) (clipped) and of r (raw); score = equal-weight geomean over domains of the clipped values (lower is
+# better). One key format everywhere: per_domain keys, regress.domains entries and the base "domains" keys are all
+# "<set>/<domain>" (regress.files entries are "<set>/<domain>/<file>"). per_domain[d] = {files, out, ref, inc, clipped,
+# raw, c_cpu, d_cpu, c_mbps, d_mbps}, over the domain's files that have a ref (speed = sum of their bytes in / sum of
+# their cpu seconds, like the set totals). regress lists, in raw bytes, the files with out > 1.005*inc and the domains
+# with sum(out) > 1.01*sum(inc); missing = extra-set files absent from base (left out of the objective).
+# slow = [{domain, which: "c"|"d", mbps, floor}] for every domain whose speed is below its floor: floor = min(0.95*inc,
+# 1.03*ref) when the base has both, 0.95*inc when only inc, no floor (not listed) without inc. It is informational
+# here (one VM is noisy; bench/score-all judges the averages) and never changes ok.
 # jobs = files measured at once; bench/score passes 1 since the VMs went to 2 cores (round 5), so every
 # measurement runs alone on its core.
 set -uo pipefail
@@ -35,6 +46,10 @@ esac
 [ -n "$BASE" ] || BASE=$H/base6-$TRACK.json
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 fail() { jq -cn --arg e "$1" --arg t "$TRACK" '{ok:false, track:$t, err:$e}'; exit 1; }
+# a base file that exists but is not usable fails the run before anything is built (only when extra sets are given)
+if [ -n "${SETS// /}" ] && [ -f "$BASE" ]; then
+  jq -e '(.files|type=="object") and ((.domains // {})|type=="object")' "$BASE" >/dev/null 2>&1 || fail "bad base file $BASE"
+fi
 
 make -s clean >/dev/null 2>&1
 make -s >"$W/build.log" 2>&1 || fail "build failed: $(tail -c 1500 "$W/build.log")"
@@ -102,29 +117,44 @@ jq -s --arg t "$TRACK" --arg vs "$VS" --argjson bin "$BIN" --argjson line "$LINE
             roundtrip_ok: (all(.ok) and length==$E[$g[0].set])})}) | from_entries),
     files: (sort_by([.set, .domain, .file])) }' "$W/files.jsonl" >"$W/res.json"
 
-if [ -f "$BASE" ] && jq -e 'any(.files[]; .set!="silesia")' "$W/res.json" >/dev/null; then
-  jq --slurpfile b "$BASE" '
-    def gm: if length==0 then null else ((map(log)|add)/length|exp) end;
-    ($b[0].files // {}) as $B |
-    [.files[] | select(.set!="silesia") | . + {key: "\(.set)/\(.domain)/\(.file)"}] as $X |
-    ($X|map(.set)|unique|length) as $ns |
-    [$X[] | select(($B[.key].ref|type)=="number" and $B[.key].ref>0)
-      | . + {ref: $B[.key].ref, inc: $B[.key].inc, who: ($B[.key].ref_who // "?"),
-             r: (.out/$B[.key].ref), dk: (if $ns>1 then "\(.set)/\(.domain)" else .domain end)}] as $Y |
-    ($Y|map(.key)) as $have |
-    ($Y | group_by(.dk) | map({key: .[0].dk, value: (
-        map(select(.inc!=null)) as $I |
-        {files: length, out: (map(.out)|add), ref: (map(.ref)|add),
-         inc: (if ($I|length)>0 then ($I|map(.inc)|add) else null end),
-         inc_out: (if ($I|length)>0 then ($I|map(.out)|add) else null end),
-         clipped: (map([.r,0.85]|max)|gm), raw: (map([.r,1e-9]|max)|gm)})}) | from_entries) as $PD |
-    . + {
-      objective: {score: ($PD|[.[]|.clipped]|gm), raw: ($PD|[.[]|.raw]|gm), domains: ($PD|length), files: ($Y|length),
-                  ref_who: ($Y|group_by(.who)|map({key: .[0].who, value: length})|from_entries)},
-      per_domain: ($PD|map_values(del(.inc_out))),
-      regress: {files: [$Y[]|select(.inc!=null and .out>1.005*.inc)|.key],
-                domains: [$PD|to_entries[]|select(.value.inc!=null and .value.inc_out>1.01*.value.inc)|.key]},
-      missing: ($X|map(.key) - $have)}' "$W/res.json"
+if jq -e 'any(.files[]; .set!="silesia")' "$W/res.json" >/dev/null; then
+  if [ -f "$BASE" ]; then
+    jq --slurpfile b "$BASE" --arg bp "$BASE" --arg bsha "$(sha256sum "$BASE" | cut -d' ' -f1)" '
+      def gm: if length==0 then null else ((map(log)|add)/length|exp) end;
+      def num: type=="number";
+      ($b[0].files // {}) as $B | ($b[0].domains // {}) as $BD |
+      [.files[] | select(.set!="silesia") | . + {key: "\(.set)/\(.domain)/\(.file)"}] as $X |
+      [$X[] | select(($B[.key].ref|num) and $B[.key].ref>0)
+        | . + {ref: $B[.key].ref, inc: $B[.key].inc, who: ($B[.key].ref_who // "?"),
+               r: (.out/$B[.key].ref), dk: "\(.set)/\(.domain)"}] as $Y |
+      ($Y|map(.key)) as $have |
+      ($Y | group_by(.dk) | map({key: .[0].dk, value: (
+          map(select(.inc!=null)) as $I | (map(.in)|add) as $in | (map(.c_cpu)|add) as $cc | (map(.d_cpu)|add) as $dc |
+          {files: length, out: (map(.out)|add), ref: (map(.ref)|add),
+           inc: (if ($I|length)>0 then ($I|map(.inc)|add) else null end),
+           inc_out: (if ($I|length)>0 then ($I|map(.out)|add) else null end),
+           clipped: (map([.r,0.85]|max)|gm), raw: (map([.r,1e-9]|max)|gm),
+           c_cpu: $cc, d_cpu: $dc, c_mbps: ($in/1e6/([$cc,1e-9]|max)), d_mbps: ($in/1e6/([$dc,1e-9]|max))})}) | from_entries) as $PD |
+      . + {
+        base: {path: $bp, present: true, sha256: $bsha, domains: $BD,
+               files_with_ref: ([$B[]|select((.ref|num) and .ref>0)]|length), files_with_inc: ([$B[]|select(.inc|num)]|length)},
+        objective: {score: ($PD|[.[]|.clipped]|gm), raw: ($PD|[.[]|.raw]|gm), domains: ($PD|length), files: ($Y|length),
+                    ref_who: ($Y|group_by(.who)|map({key: .[0].who, value: length})|from_entries)},
+        per_domain: ($PD|map_values(del(.inc_out))),
+        regress: {files: [$Y[]|select(.inc!=null and .out>1.005*.inc)|.key],
+                  domains: [$PD|to_entries[]|select(.value.inc!=null and .value.inc_out>1.01*.value.inc)|.key]},
+        missing: ($X|map(.key) - $have),
+        slow: [$PD|to_entries[] | .key as $k | .value as $v | ($BD[$k] // {}) as $bd | ("c","d") as $w
+               | $bd["inc_"+$w] as $inc | $bd["ref_"+$w] as $ref | $v[$w+"_mbps"] as $m
+               | select(($inc|num) and $inc>0)
+               | ([0.95*$inc] + (if ($ref|num) and $ref>0 then [1.03*$ref] else [] end) | min) as $fl
+               | select($m<$fl) | {domain: $k, which: $w, mbps: $m, floor: $fl}]}' "$W/res.json"
+  else
+    jq --arg bp "$BASE" --arg t "$TRACK" '. + {
+      ok: false, err: (.err // "no baseline file \($bp) for track \($t)"),
+      base: {path: $bp, present: false, sha256: null, files_with_ref: null, files_with_inc: null},
+      objective: null, per_domain: null, regress: null, missing: null, slow: null}' "$W/res.json"
+  fi
 else
   cat "$W/res.json"
 fi
