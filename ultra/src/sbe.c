@@ -236,7 +236,7 @@ int sbe_decode(const uint8_t *in, size_t in_n, uint16_t *sym, size_t n, unsigned
 
 /* ---- context-coded stream ---- */
 #define MC_RMIN 10
-#define MC_RMAX 13
+#define MC_RMAX 12
 
 size_t sbe_mc_bound(size_t n, unsigned nsym, unsigned nctx) { return 5 * n + 4 * (size_t)nsym * nctx + 64; }
 
