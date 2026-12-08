@@ -7,7 +7,7 @@
 #include <string.h>
 #if defined(__ARM_FEATURE_CRC32)
 #include <arm_acle.h>
-#if (defined(__ARM_FEATURE_AES) || defined(__ARM_FEATURE_CRYPTO)) && !defined(HZ_NO_PMULL) && 0
+#if (defined(__ARM_FEATURE_AES) || defined(__ARM_FEATURE_CRYPTO)) && !defined(HZ_NO_PMULL)
 #include <arm_neon.h>
 #define HZ_CRC_PMULL 1
 #endif
