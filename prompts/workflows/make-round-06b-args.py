@@ -3,7 +3,8 @@ usage: python make-round-06b-args.py <base_commit> <scoreall-ultra.json> <scorea
   scoreall-*.json: bench/score-all of main's ultra / max with the default extra set (c6) and the re-installed base6 files
   (incumbent sizes and speeds ratcheted to main after round 6a).
 Round 6b runs the owner-approved jobs U6-3 and U6-7 again (in round 6a their agents did no work: the only user message
-they could see was a status question) and the approved job U6-6. U6-8 waits until U6-3 has landed. paca -10's Silesia
+they could see was a status question), the approved job U6-6, and U6-9, a small job the owner approved on 2026-12-08 for
+round 6a's perl tar regression. U6-8 waits until U6-3 has landed. paca -10's Silesia
 per-file sizes come from results/r5/stats-final5-*.jsonl (round 5's final run, all rows round-tripped)."""
 import glob, json, sys
 
@@ -78,6 +79,11 @@ jobs = [
      f"Code the streams with ultra's own coder, or with {SBE} where a static table clearly wins (on real CSV ultra's coder already beats paca -10's columnar codec). "
      "paca's CSV path (MIT licence, read-only at C:/Users/Sarthak/Documents/hillzip/local/pr/paca, under codec/) may be read for ideas; write your own code and copy none. "
      f"Targets: c6 and t6 'tabular' (real CSV: airline on-time records, bike-share trips, a COVID data table; c6/tabular today {pd['c6/tabular']['out']:,} bytes vs paca -10 {pd['c6/tabular']['ref']:,}) and the CSV-like parts of 'small'; on data you cannot see, paca -10 is 31 to 61% smaller on generated CSV tables. Real tables must not get bigger. Report per-domain bytes and decode speed."},
+    {"id": "U6-9", "track": "ultra", "kind": "propose", "maxRuns": 8, "idea": "Block chooser that sees far repeats",
+     "detail": GOAL + "Round 6a's decode-time block chooser (choose_block in ultra/src/main.c) estimates LZ against BWT on a 1 MiB sample from the middle of each block of 2 MiB or more. Repeats farther apart than the sample are invisible to it, so on a source tarball it picks BWT where LZ wins: the training file /data/t6/source/perl-5.40.0-a.tar (8 MiB) grew from 1,370,369 bytes (round 5's ultra, and max today: 1,370,368) to 1,518,657 (+10.8%). "
+     "A fix that runs a quick LZ pass over the whole block exists on branch fix/r6a-regress (commits 8952606 and c0cc8fa; read them with git show) and restores the file, but it cut ultra's Silesia compress speed from about 3.50 to 2.91 MB/s, so it was not merged. "
+     "Your job: the same correction at almost no cost. For example, a cheap far-repeat estimate over the whole block (hashes of sparse fixed-size chunks, counting chunks whose match lies outside the sample window) that decides when the sample's verdict cannot be trusted, then the quick LZ pass or a corrected estimate only for those blocks; or samples spread over the block instead of one middle window. Generic methods only, nothing keyed to tar headers or file names. "
+     "Limits: Silesia's block choices must stay as they are unless a change is a gain (check them yourself), Silesia compress speed within 1% of today's, decode unchanged, regress and slow empty. Report perl-5.40.0-a.tar's bytes, the t6 'source' domain total (/data/t6/source, today's ultra against max), Silesia total and c/d, and the c6 objective."},
 ]
 
 args = {
@@ -85,8 +91,8 @@ args = {
     "roundTag": "6b",
     "userRequest": {
         "quote": "can we make something better than ultra?, maybe have a larger dataset to make our model for?",
-        "approved": "round 6 as bundle C: jobs U6-1 to U6-8 on ultra (U6-1 and U6-4 also ported to max), on the full 600 MB training set plus a fresh frozen test set, with Silesia's gates unchanged and no regressions elsewhere. This second wave runs the approved jobs U6-3 and U6-7 again (in the first wave their agents did no work) together with the approved job U6-6",
-        "when": "answers to the main agent's plan questions in this session, 2026-12-07 around 14:00 IST",
+        "approved": "round 6 as bundle C: jobs U6-1 to U6-8 on ultra (U6-1 and U6-4 also ported to max), on the full 600 MB training set plus a fresh frozen test set, with Silesia's gates unchanged and no regressions elsewhere. The owner then held this second wave, and on 2026-12-08 released it (\"resume all work, try to parallelize\", then the answer \"Run 6b in parallel\": wave 6b now, beside turbo round 8, plus one small job for the perl tar regression). This second wave runs the approved jobs U6-3 and U6-7 again (in the first wave their agents did no work), the approved job U6-6, and the perl tar job U6-9",
+        "when": "the round 6 plan: answers to the main agent's plan questions, 2026-12-07 around 14:00 IST; this wave: 2026-12-08",
     },
     "baseCommit": base,
     "vmCores": 2,
@@ -112,12 +118,13 @@ args = {
                   "- (a) V.objective.raw <= X.objective.raw - 0.001 and V.total_out <= 1.001 * X.total_out;\n"
                   "- (b) V.total_out < X.total_out and V.objective.raw <= X.objective.raw + 0.0005;\n"
                   "- (c) V.total_out <= X.total_out and V.objective.raw <= X.objective.raw and (V.c_mbps >= 1.05 * X.c_mbps or V.d_mbps >= 1.05 * X.d_mbps);\n"
-                  "- (d) a decode-speed enabler: V.total_out <= 1.0001 * X.total_out, V.objective.raw <= X.objective.raw + 0.0002 and V.d_mbps >= 1.10 * X.d_mbps.\n"
+                  "- (d) a decode-speed enabler: V.total_out <= 1.0001 * X.total_out, V.objective.raw <= X.objective.raw + 0.0002 and V.d_mbps >= 1.10 * X.d_mbps;\n"
+                  "- (e) U6-9 only, a regression fix: V.total_out <= X.total_out, V.objective.raw <= X.objective.raw + 0.0002, V.c_mbps >= 0.99 * X.c_mbps, V.d_mbps >= 0.99 * X.d_mbps, and on one VM (shared lock: flock -s /opt/hzbench) V's build compresses /data/t6/source/perl-5.40.0-a.tar to at most 1,400,000 bytes and round-trips it (cmp), where X's build gives more.\n"
                   "regress and slow compare against main at the start of this wave (the installed baseline), not against X. In notes, report the final candidate's Silesia total, c, d, objective, and its per-domain bytes against paca -10."),
     },
     "integratorNotes": {
-        "ultra": (f"The jobs spend one Silesia decode budget (about {slack:.2f} s of slack below the 70.2 MB/s gate). Merge order: U6-6 (tensors and images on the static back end: should FREE decode time on x-ray and mr), U6-7 (typed CSV), then U6-3 (BWT coder: costs decode time on every BWT block, and changes the chooser's BWT pricing) last. "
-                  "U6-6 and U6-7 may both extend ultra/src/sbe.c or filter.c: resolve conflicts so both work. After U6-3, re-check that the chooser's BWT decode model matches the merged coder. Re-check the gates, regress and slow after every addition.")},
+        "ultra": (f"The jobs spend one Silesia decode budget (about {slack:.2f} s of slack below the 70.2 MB/s gate). Merge order: U6-6 (tensors and images on the static back end: should FREE decode time on x-ray and mr), U6-7 (typed CSV), U6-9 (far-repeat check in the block chooser), then U6-3 (BWT coder: costs decode time on every BWT block, and changes the chooser's BWT pricing) last. "
+                  "U6-6 and U6-7 may both extend ultra/src/sbe.c or filter.c: resolve conflicts so both work. U6-9 and U6-3 both change choose_block in ultra/src/main.c: keep U6-9's far-repeat check when merging U6-3. After U6-3, re-check that the chooser's BWT decode model matches the merged coder and that perl-5.40.0-a.tar stays at most 1,400,000 bytes. Re-check the gates, regress and slow after every addition.")},
     "measured": {"ultra": U, "max": M},
 }
 json.dump(args, open(out, 'w', newline='\n'), indent=1)
