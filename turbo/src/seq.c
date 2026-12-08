@@ -293,8 +293,8 @@ int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, unsigned *mode) {
         const uint64_t b1 = (uint64_t)(s[i].ll - vbs[cl]) | b0 << vxb[cl];
         const unsigned nbb = vxb[cl] + nbo + nbm;
         const uint64_t b2 = b1 | (uint64_t)(x0 & ((1u << nbl) - 1)) << nbb;
-        PUT(a1, na1); FLUSH();
-        PUT(b2, nbb + nbl); FLUSH();
+        if (LIKELY(na1 + nbb + nbl <= 56)) { PUT(a1 | b2 << na1, na1 + nbb + nbl); FLUSH(); } /* nb < 8 here: all of it fits one 64-bit put */
+        else { PUT(a1, na1); FLUSH(); PUT(b2, nbb + nbl); FLUSH(); }
         x0 = sl; x1 = sm; x2 = so;
     }
     x[0] = x0; x[1] = x1; x[2] = x2;
