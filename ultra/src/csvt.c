@@ -531,7 +531,7 @@ static int emit_form(const cview *v, const col_t *c, const fdec *d, const keyrin
         if (dr < 0) { dictst_free(&ds); return -1; }
         if (dr == 1) {
             bw_byte(mt, F_DICT); bw_var(mt, ds.card); bw_byte(mt, ds.w);
-            sl_add(sl, &ds.dict, 0); sl_add(sl, &ds.idx, 1);
+            sl_add(sl, &ds.dict, 0); sl_add(sl, &ds.idx, ds.w);
             dictst_free(&ds);
             return 0;
         }
@@ -550,7 +550,7 @@ static int emit_form(const cview *v, const col_t *c, const fdec *d, const keyrin
     bw_byte(mt, F_NUM); bw_byte(mt, ns.flags); bw_byte(mt, c->S); bw_byte(mt, d->mode);
     if (d->mode == M_KEY) bw_var(mt, kr->colid[d->keyslot]);
     bw_var(mt, ns.rn); bw_byte(mt, ns.w);
-    sl_add(sl, &ns.val, 1);
+    sl_add(sl, &ns.val, ns.w);
     if (ns.flags & 1) sl_add(sl, &ns.cls, 1);
     if (ns.flags & 2) sl_add(sl, &ns.scl, 1);
     if (ns.flags & 4) sl_add(sl, &ns.strs, 0);

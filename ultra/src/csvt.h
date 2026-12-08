@@ -20,7 +20,7 @@
 #define CSVT_MAXC 256
 #define CSVT_MAXST (3 + 4 * CSVT_MAXC)
 
-typedef struct { uint8_t *p; size_t n; int bin; } csvt_stream; /* bin: planes and class bytes (the generic coder's light path suffices), else text */
+typedef struct { uint8_t *p; size_t n; int bin; } csvt_stream; /* bin: byte planes (that many, n divisible by it) of a number, index or class stream; 0: text */
 typedef struct {
     uint8_t *meta; size_t meta_n; double ratio; /* estimate: typed over plain text, from the columns' samples */
     csvt_stream *st; unsigned nst;

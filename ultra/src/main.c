@@ -21,6 +21,7 @@
 #include "bwt.h"
 #include "rec.h"
 #include "csvt.h"
+#include "sbe.h"
 
 /* Block choice. Each block is coded as LZ or as BWT, whichever costs less in bytes plus decode time:
  *   cost = bytes + lambda * modelled decode seconds
@@ -268,15 +269,46 @@ static int compress_plain(uint8_t *in, size_t n, uint8_t **cout, size_t *coutn) 
     return 0;
 }
 
-/* a stream of bytes that need no transform or block choice (planes, class bytes): one LZ stream with the literal
- * context fixed to the top 3 bits of the previous byte, which the menu picks for nearly every such stream. */
-static int compress_light(uint8_t *in, size_t n, uint8_t **cout, size_t *coutn) {
+/* Streams of byte planes (numbers, indices, class bytes): the planes coded with the static back end (container mode 4: a
+ * byte plane count, then one sbe stream per plane) or as one LZ stream with the literal context fixed to the top 3
+ * bits of the previous byte (which the menu picks for nearly every such stream), whichever is smaller. Static tables
+ * beat the adaptive models on near-uniform planes; the LZ stream wins when the planes have structure. */
+static size_t quick_lz(const uint8_t *s, size_t n) {
+    hz_params p = hz_params_default();
+    p.chain_depth = 4; p.nice_len = 24; p.hash_bits = 16; p.no_litctx = 1; p.lc = 3; p.lp = 0;
+    uint8_t *o; size_t on;
+    if (lz_compress(s, n, &p, &o, &on) < 0) return (size_t)-1;
+    free(o);
+    return on;
+}
+
+static int compress_light(uint8_t *in, size_t n, unsigned planes, uint8_t **cout, size_t *coutn) {
+    uint8_t *sb = NULL; size_t sbn = 0, m = planes && n % planes == 0 ? n / planes : 0;
+    if (m && planes <= 8) { /* the static planes */
+        uint16_t *sym = (uint16_t *)malloc(m * sizeof *sym);
+        size_t cap = planes * sbe_bound(m), o = 10;
+        sb = (uint8_t *)malloc(cap + 16);
+        if (!sym || !sb) { free(sym); free(sb); return -1; }
+        memset(sb, 0, 9); sb[8] = 4; sb[9] = (uint8_t)planes; /* mode 4, plane count */
+        for (unsigned k = 0; k < planes && sb; k++) {
+            size_t got;
+            for (size_t i = 0; i < m; i++) sym[i] = in[k * m + i];
+            if (sbe_encode(sym, m, 256, sb + o, cap - (o - 10), &got) < 0) { free(sb); sb = NULL; }
+            else o += got;
+        }
+        free(sym);
+        sbn = sb ? o : 0;
+    }
+    int try_lz = !sb || (double)sbn > 0.97 * (double)quick_lz(in, n);
+    if (!try_lz) { *cout = sb; *coutn = sbn; return 0; }
     hz_params p = hz_params_default();
     p.no_litctx = 1; p.lc = 3; p.lp = 0;
     uint8_t *body; size_t bn;
-    if (lz_compress(in, n, &p, &body, &bn) < 0) return -1;
+    if (lz_compress(in, n, &p, &body, &bn) < 0) { free(sb); return -1; }
+    if (sb && sbn <= 9 + bn) { free(body); *cout = sb; *coutn = sbn; return 0; }
+    free(sb);
     uint8_t *c = (uint8_t *)malloc(9 + bn);
-    if (!c) return -1;
+    if (!c) { free(body); return -1; }
     memset(c, 0, 8); c[8] = 0;
     memcpy(c + 9, body, bn);
     free(body);
@@ -291,7 +323,7 @@ static int csv_compress(csvt_out *co, uint8_t **rc, size_t *rcn) {
     size_t *cl = (size_t *)calloc(co->nst, sizeof *cl), tot = 9 + 4 + co->meta_n + 5 * (size_t)co->nst;
     if (!cs || !cl) return -1;
     for (unsigned i = 0; i < co->nst; i++) {
-        if (co->st[i].n && (co->st[i].bin ? compress_light(co->st[i].p, co->st[i].n, &cs[i], &cl[i]) : compress_container(co->st[i].p, co->st[i].n, 0, &cs[i], &cl[i])) < 0) return -1;
+        if (co->st[i].n && (co->st[i].bin ? compress_light(co->st[i].p, co->st[i].n, (unsigned)co->st[i].bin, &cs[i], &cl[i]) : compress_container(co->st[i].p, co->st[i].n, 0, &cs[i], &cl[i])) < 0) return -1;
         tot += cl[i];
     }
     uint8_t *c = (uint8_t *)malloc(tot);
@@ -506,6 +538,27 @@ done:
     return rc;
 }
 
+/* Mode 4: a plane count, then one sbe stream per plane (size divisible by the count). */
+static int decode_planes(const uint8_t *in, size_t in_n, uint8_t *out, size_t n) {
+    if (in_n < 1) return -1;
+    size_t np = in[0], ip = 1;
+    if (np < 1 || np > 8 || n % np) return -1;
+    size_t m = n / np;
+    uint16_t *sym = (uint16_t *)malloc(m * sizeof *sym);
+    if (!sym) return -1;
+    int rc = -1;
+    for (size_t k = 0; k < np; k++) {
+        size_t used;
+        if (sbe_decode(in + ip, in_n - ip, sym, m, 256, &used) < 0) goto done;
+        ip += used;
+        for (size_t i = 0; i < m; i++) out[k * m + i] = (uint8_t)sym[i];
+    }
+    rc = ip == in_n ? 0 : -1;
+done:
+    free(sym);
+    return rc;
+}
+
 /* Decodes a container (see compress_container) of an input of `size` bytes (size >= 1) into out. */
 static int decode_container(const uint8_t *in, size_t n, uint8_t *out, size_t size, int depth) {
     hz_params p = hz_params_default();
@@ -524,6 +577,10 @@ static int decode_container(const uint8_t *in, size_t n, uint8_t *out, size_t si
     const uint8_t *wside = in + used;
     used += wsn;
     if (used >= n) return -1;
+    if (in[used] == 4) { /* byte planes, static back end */
+        if (sn || wsn) return -1;
+        return decode_planes(in + used + 1, n - used - 1, out, size);
+    }
     if (in[used] == 3) { /* typed columns */
         if (sn || wsn) return -1;
         return decode_csv(in + used + 1, n - used - 1, out, size, depth);
