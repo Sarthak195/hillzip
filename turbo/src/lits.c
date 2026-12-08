@@ -180,3 +180,118 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode) {
     if (!reuse) { g_prev.valid = 1; memcpy(g_prev.lens, lens, sizeof lens); }
     return 0;
 }
+
+/* ---- level 1 encoder (enc1.c) ---- */
+#ifndef L_REUSE
+#define L_REUSE 6 /* the previous table is kept without a look at a new one while it codes within 1/2^L_REUSE of the entropy */
+#endif
+/* the last table sent: lengths and encoder codes */
+static struct { int valid; uint8_t lens[TH_LIT_ALPHA]; uint32_t ct[TH_LIT_ALPHA]; } g_prev1;
+
+void lits1_reset(void) { g_prev1.valid = 0; }
+size_t lits1_state_size(void) { return sizeof g_prev1; }
+void lits1_state_get(void *d) { memcpy(d, &g_prev1, sizeof g_prev1); }
+void lits1_state_set(const void *s) { memcpy(&g_prev1, s, sizeof g_prev1); }
+
+/* As lits_encode, quicker: four counter sets, the previous table kept without building a new one when it codes within a hair of the
+ * entropy, and its codes cached. */
+int lits_encode1(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode) {
+    *mode = LM_RAW;
+    if (n == 0) return 0;
+    uint32_t f4[4][TH_LIT_ALPHA]; /* four sets of counters, 16 bytes a step */
+    memset(f4, 0, sizeof f4);
+    uint32_t i = 0;
+    for (; i + 16 <= n; i += 16) {
+        uint64_t w, x;
+        memcpy(&w, lit + i, 8); memcpy(&x, lit + i + 8, 8);
+        f4[0][w & 255]++; f4[1][(w >> 8) & 255]++; f4[2][(w >> 16) & 255]++; f4[3][(w >> 24) & 255]++;
+        f4[0][(w >> 32) & 255]++; f4[1][(w >> 40) & 255]++; f4[2][(w >> 48) & 255]++; f4[3][w >> 56]++;
+        f4[0][x & 255]++; f4[1][(x >> 8) & 255]++; f4[2][(x >> 16) & 255]++; f4[3][(x >> 24) & 255]++;
+        f4[0][(x >> 32) & 255]++; f4[1][(x >> 40) & 255]++; f4[2][(x >> 48) & 255]++; f4[3][x >> 56]++;
+    }
+    for (; i < n; i++) f4[0][lit[i]]++;
+    uint32_t freq[TH_LIT_ALPHA], mx = 0;
+    for (int s = 0; s < TH_LIT_ALPHA; s++) {
+        freq[s] = f4[0][s] + f4[1][s] + f4[2][s] + f4[3][s];
+        if (freq[s] > mx) mx = freq[s];
+    }
+    if (mx == n) { *mode = LM_RLE; return buf_byte(out, lit[0]); }
+    if (n < 64) return buf_put(out, lit, n);
+    uint64_t pb = UINT64_MAX; /* bits with the previous table, if it codes every symbol present */
+    if (g_prev1.valid) {
+        pb = 0;
+        for (int s = 0; s < TH_LIT_ALPHA && pb != UINT64_MAX; s++) {
+            if (freq[s] && !g_prev1.lens[s]) pb = UINT64_MAX; else pb += (uint64_t)freq[s] * g_prev1.lens[s];
+        }
+    }
+    uint8_t lens[TH_LIT_ALPHA];
+    uint8_t hbuf[TH_LIT_ALPHA + 8]; /* a table header is at most 256 nibbles (one per symbol), so this never grows */
+    buf_t hb = { hbuf, 0, sizeof hbuf, 0 };
+    int reuse;
+    uint64_t cost, bits = 0;
+    if (pb != UINT64_MAX && (double)pb <= th_ent_bits(freq, TH_LIT_ALPHA, n) * (1.0 + 1.0 / (1 << L_REUSE))) { reuse = 1; cost = pb / 8 + 24; } /* within a hair of the entropy: no new table is built */
+    else {
+        huff_build(freq, TH_LIT_ALPHA, TH_HLOG, lens);
+        for (int s = 0; s < TH_LIT_ALPHA; s++) bits += (uint64_t)freq[s] * lens[s];
+        if (huff_write_lens(&hb, lens, TH_LIT_ALPHA)) return -1;
+        uint64_t cost_new = bits / 8 + hb.n + 24, cost_prev = pb == UINT64_MAX ? UINT64_MAX : pb / 8 + 24;
+        reuse = cost_prev <= cost_new;
+        if (reuse) hb.n = 0; /* no table header */
+        cost = reuse ? cost_prev : cost_new;
+    }
+    if (cost + 16 >= n) return buf_put(out, lit, n);
+    uint32_t ctn[TH_LIT_ALPHA];
+    const uint32_t *ct = g_prev1.ct;
+    if (!reuse) {
+        uint16_t codes[TH_LIT_ALPHA];
+        huff_codes(lens, TH_LIT_ALPHA, codes);
+        for (int s = 0; s < TH_LIT_ALPHA; s++) ctn[s] = codes[s] | (uint32_t)lens[s] << 16;
+        ct = ctn;
+    }
+    uint32_t seg = (n + 3) / 4, cnt3 = n - 3 * seg;
+    size_t stride = (size_t)seg * TH_HLOG / 8 + 32;
+    if (buf_reserve(out, hb.n + 4 * 5 + 4 * stride + 16)) return -1;
+    /* streams are written at fixed strides past the header and sizes, then packed down */
+    uint8_t *base = out->p + out->n, *sp[4];
+    uint8_t *scratch = base + hb.n + 20; /* streams start here, then move */
+    uint64_t sb[4];
+    unsigned sn[4];
+    uint8_t *so[4];
+    for (int k = 0; k < 4; k++) sp[k] = scratch + (size_t)k * stride;
+    const uint8_t *src[4] = { lit, lit + seg, lit + 2 * seg, lit + 3 * seg };
+    /* five symbols per stream between flushes: 5 x 11 bits plus at most 7 left over fit the 64-bit container */
+    uint64_t b0 = 0, b1 = 0, b2 = 0, b3 = 0;
+    unsigned n0 = 0, n1 = 0, n2 = 0, n3 = 0;
+    uint8_t *o0 = sp[0], *o1 = sp[1], *o2 = sp[2], *o3 = sp[3];
+    const uint8_t *s0 = src[0], *s1 = src[1], *s2 = src[2], *s3 = src[3];
+    const uint32_t g = cnt3 / 5;
+#define E1(b, nb, c) do { const uint32_t e_ = ct[c]; (b) |= (uint64_t)(e_ & 0xFFFF) << (nb); (nb) += e_ >> 16; } while (0)
+#define FL(o, b, nb) do { memcpy((o), &(b), 8); (o) += (nb) >> 3; (b) >>= (nb) & ~7u; (nb) &= 7; } while (0)
+    for (uint32_t j = 0; j < g; j++) {
+        for (int m = 0; m < 5; m++) { E1(b0, n0, s0[m]); E1(b1, n1, s1[m]); E1(b2, n2, s2[m]); E1(b3, n3, s3[m]); }
+        FL(o0, b0, n0); FL(o1, b1, n1); FL(o2, b2, n2); FL(o3, b3, n3);
+        s0 += 5; s1 += 5; s2 += 5; s3 += 5;
+    }
+#undef E1
+#undef FL
+    so[0] = o0; so[1] = o1; so[2] = o2; so[3] = o3;
+    sb[0] = b0; sb[1] = b1; sb[2] = b2; sb[3] = b3;
+    sn[0] = n0; sn[1] = n1; sn[2] = n2; sn[3] = n3;
+    uint32_t cnts[4] = { seg, seg, seg, cnt3 };
+    uint32_t sz[4];
+    for (int k = 0; k < 4; k++) {
+        so[k] = enc_tail(so[k], sb[k], sn[k], src[k] + 5 * g, cnts[k] - 5 * g, ct);
+        sz[k] = (uint32_t)(so[k] - sp[k]);
+    }
+    /* header, sizes, streams (the streams move down: memmove, since the regions can overlap only forward) */
+    uint8_t *w = base;
+    if (hb.n) { memcpy(w, hb.p, hb.n); w += hb.n; }
+    for (int k = 0; k < 4; k++) { uint32_t v = sz[k]; while (v >= 128) { *w++ = (uint8_t)(v | 128); v >>= 7; } *w++ = (uint8_t)v; }
+    for (int k = 0; k < 4; k++) { memmove(w, sp[k], sz[k]); w += sz[k]; }
+    out->n = (size_t)(w - out->p);
+    *mode = reuse ? LM_REUSE : LM_HUFF;
+    if (!reuse) {
+        g_prev1.valid = 1; memcpy(g_prev1.lens, lens, sizeof lens); memcpy(g_prev1.ct, ctn, sizeof ctn);
+    }
+    return 0;
+}
