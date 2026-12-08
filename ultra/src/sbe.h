@@ -31,4 +31,29 @@ int sbe_decode(const uint8_t *in, size_t in_n, uint16_t *sym, size_t n, unsigned
  * (table and states included; scale 1 when h is the whole stream). */
 double sbe_cost_bits(const uint32_t *h, unsigned nsym, size_t n, double scale);
 
+
+/* ---- context-coded stream (sbe_mc): one stream of symbols (< nsym) whose static frequency table is chosen per symbol
+ * by a context (< nctx, at most SBE_MC_MAXCTX) that the decoder derives from what it has already decoded. One 64-bit
+ * rANS state, probabilities of r bits (r the same for every context, chosen by the encoder). Layout: the bit-packed
+ * tables (byte aligned), a u64 LE state, then u32 LE words read forward. */
+#define SBE_MC_MAXCTX 64
+typedef struct { uint16_t sym, f, bias, pad; } sbe_de;
+size_t sbe_mc_bound(size_t n, unsigned nsym, unsigned nctx);
+int sbe_mc_encode(const uint16_t *sym, const uint8_t *ctx, size_t n, unsigned nsym, unsigned nctx, uint8_t *out, size_t cap, size_t *outn);
+typedef struct { sbe_de *de; unsigned r; uint64_t x; const uint8_t *p, *end; int err; } sbe_mc;
+/* Parses the tables and the initial state; returns 0 or -1 (malformed, out of memory). sbe_mc_close frees the tables. */
+int sbe_mc_open(sbe_mc *d, const uint8_t *in, size_t in_n, unsigned nsym, unsigned nctx);
+void sbe_mc_close(sbe_mc *d);
+/* After the last symbol: 0 when the stream was consumed exactly (and nothing was read past its end), else -1; *used = bytes used. */
+int sbe_mc_finish(const sbe_mc *d, const uint8_t *in, size_t *used);
+static inline unsigned sbe_mc_get(sbe_mc *d, unsigned ctx) {
+    sbe_de e = d->de[((size_t)ctx << d->r) + (d->x & ((1u << d->r) - 1))];
+    d->x = (uint64_t)e.f * (d->x >> d->r) + e.bias;
+    if (d->x < (1ull << 31)) {
+        if (d->end - d->p < 4) { d->err = 1; d->x |= 1ull << 31; }
+        else { d->x = d->x << 32 | (uint32_t)d->p[0] | (uint32_t)d->p[1] << 8 | (uint32_t)d->p[2] << 16 | (uint32_t)d->p[3] << 24; d->p += 4; }
+    }
+    return e.sym;
+}
+
 #endif

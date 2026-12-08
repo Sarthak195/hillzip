@@ -5,6 +5,7 @@
  *   0: one LZ stream of the whole input;
  *   1: blocks of BWT_MAX_BLOCK bytes (the last one shorter), each a type byte (0 LZ, 1 BWT), a u32 LE
  *      payload length and the payload;
+ *   4: numeric array (num.h): as mode 2, with the payload of a region of 16-bit image samples;
  *   2: typed records (rec.h), only with empty side descriptions: a u32 LE payload length, the payload (the region of
  *      fixed-length records, coded field by field with the static back end sbe.h), then the container of the rest buffer
  *      (the bytes around the region and the pass-through fields), coded by the generic path.
@@ -19,6 +20,7 @@
 #include "crc.h"
 #include "bwt.h"
 #include "rec.h"
+#include "num.h"
 
 /* Block choice. Each block is coded as LZ or as BWT, whichever costs less in bytes plus decode time:
  *   cost = bytes + lambda * modelled decode seconds
@@ -73,6 +75,14 @@
 #endif
 #ifndef REC_SURE_RATIO
 #define REC_SURE_RATIO 0.9
+#endif
+
+/* a numeric region is tried in full when its coding of a slice is below this multiple of the generic coder's on the same slice */
+#ifndef NUM_TRIAL_RATIO
+#define NUM_TRIAL_RATIO 1.02
+#endif
+#ifndef NUM_SURE_RATIO
+#define NUM_SURE_RATIO 0.80
 #endif
 
 /* An LZ coding of a block: coded bytes and token counts (scaled from the sample when estimated). */
@@ -299,6 +309,37 @@ static int compress_container(uint8_t *in, size_t n, int allow_rec, uint8_t **co
             free(ic); free(pay); free(rest);
         }
     }
+    if (!rc && allow_rec && n >= 131072) { /* a numeric array (images): the same plan, trial and container as the typed records, mode 4 */
+        num_plan *np = NULL;
+        int r = num_plan_make(in, n, &np);
+        if (r < 0) return -1;
+        if (r == 1) {
+            size_t so, sl, ls = 0, nbytes = num_plan_slice_bytes(np, in);
+            num_plan_trial(np, &so, &sl);
+            uint8_t *sc = (uint8_t *)malloc(sl), *sb = NULL;
+            if (sc) { memcpy(sc, in + so, sl); if (compress_container(sc, sl, 0, &sb, &ls) < 0) ls = 0; free(sb); free(sc); }
+            if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: numeric slice %zu bytes, generic on the slice %zu\n", nbytes, ls);
+            if (!nbytes || !ls || (double)nbytes > NUM_TRIAL_RATIO * (double)ls) { num_plan_free(np); np = NULL; r = 0; }
+            else sure = (double)nbytes < NUM_SURE_RATIO * (double)ls;
+        }
+        if (r == 1) {
+            uint8_t *pay, *rest; size_t pn, rn;
+            int er = num_plan_encode(np, in, n, &pay, &pn, &rest, &rn);
+            num_plan_free(np);
+            if (er < 0) r = 0;
+            else {
+                uint8_t *ic = NULL; size_t icn = 0;
+                if (rn && compress_container(rest, rn, 0, &ic, &icn) < 0) return -1;
+                rcn = 4 + 4 + 1 + 4 + pn + icn;
+                rc = (uint8_t *)malloc(rcn);
+                if (!rc) return -1;
+                memset(rc, 0, 8); rc[8] = 4; put32(rc + 9, pn);
+                memcpy(rc + 13, pay, pn); if (icn) memcpy(rc + 13 + pn, ic, icn);
+                free(ic); free(pay); free(rest);
+            }
+        }
+        if (r != 1) sure = 0;
+    }
     if (rc && sure) { *cout = rc; *coutn = rcn; return 0; }
     uint8_t *pc = NULL; size_t pcn = 0;
 #ifdef HZ_REC_DEBUG
@@ -350,19 +391,19 @@ static int decode_body(const uint8_t *in, size_t in_n, unsigned mode, uint8_t *o
     return ip == in_n ? 0 : -1;
 }
 
-/* Mode 2: u32 LE payload length, the payload, then the container of the rest buffer (none when that is empty). */
-static int decode_recs(const uint8_t *in, size_t in_n, uint8_t *out, size_t n, int depth) {
+/* Modes 2 and 4: u32 LE payload length, the payload, then the container of the rest buffer (none when that is empty). */
+static int decode_recs(const uint8_t *in, size_t in_n, uint8_t *out, size_t n, int depth, int numeric) {
     if (depth > 0 || in_n < 4) return -1;
     size_t pn = 0;
     for (int i = 0; i < 4; i++) pn |= (size_t)in[i] << (8 * i);
     if (pn > in_n - 4) return -1;
     const uint8_t *pay = in + 4, *ic = pay + pn;
-    size_t icn = in_n - 4 - pn, rn = rec_rest_size(pay, pn, n);
+    size_t icn = in_n - 4 - pn, rn = numeric ? num_rest_size(pay, pn, n) : rec_rest_size(pay, pn, n);
     if (rn == (size_t)-1 || rn > n || (rn == 0) != (icn == 0)) return -1;
     uint8_t *rest = (uint8_t *)malloc(rn ? rn : 1);
     if (!rest) return -1;
     int rc = -1;
-    if (rn == 0 || decode_container(ic, icn, rest, rn, depth + 1) == 0) rc = rec_decode(pay, pn, rest, rn, out, n);
+    if (rn == 0 || decode_container(ic, icn, rest, rn, depth + 1) == 0) rc = numeric ? num_decode(pay, pn, rest, rn, out, n) : rec_decode(pay, pn, rest, rn, out, n);
     free(rest);
     return rc;
 }
@@ -385,9 +426,9 @@ static int decode_container(const uint8_t *in, size_t n, uint8_t *out, size_t si
     const uint8_t *wside = in + used;
     used += wsn;
     if (used >= n) return -1;
-    if (in[used] == 2) { /* typed records: no filters, no word transform */
+    if (in[used] == 2 || in[used] == 4) { /* typed records, numeric array: no filters, no word transform */
         if (sn || wsn) return -1;
-        return decode_recs(in + used + 1, n - used - 1, out, size, depth);
+        return decode_recs(in + used + 1, n - used - 1, out, size, depth, in[used] == 4);
     }
     if (wsn == 0) return decode_body(in + used + 1, n - used - 1, in[used], out, size, &p) < 0 || filter_decode(out, size, side, sn) < 0 ? -1 : 0;
     size_t tn = wrt_side_tlen(wside, wsn);
