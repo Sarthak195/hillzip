@@ -1,6 +1,6 @@
 {
- "made": "2026-12-07",
- "inc_commit": "864894789bb3a235ed2e8015419a7dc4091eebc6",
+ "made": "2026-12-07; 2026-12-08 c6 inc ratcheted to fb453e7 (ultra/ unchanged to 78f030a) from score-all scoreall-fb453e7-ultra.json (t6 inc unchanged)",
+ "inc_commit": "fb453e7 (ultra/ unchanged to 78f030a)",
  "files": {
   "c6/exe/gh-2.63.0-macos-arm64.macho": {
    "ref": 262504,
@@ -10,47 +10,47 @@
   "c6/exe/nvim-0.11.0-linux-arm64.elf": {
    "ref": 427962,
    "ref_who": "pv4-10",
-   "inc": 447448
+   "inc": 408750
   },
   "c6/exe/nvim-0.11.0-linux-x86_64.elf": {
    "ref": 502075,
    "ref_who": "pv4-10",
-   "inc": 478054
+   "inc": 449714
   },
   "c6/exe/nvim-0.11.0-macos-arm64.macho": {
    "ref": 359428,
    "ref_who": "pv4-10",
-   "inc": 384593
+   "inc": 338022
   },
   "c6/exe/nvim-0.11.0-win64-x86_64.exe": {
    "ref": 480267,
    "ref_who": "pv4-10",
-   "inc": 459898
+   "inc": 432605
   },
   "c6/exe/ripgrep-14.1.1-linux-aarch64.elf": {
    "ref": 345938,
    "ref_who": "pv4-10",
-   "inc": 362372
+   "inc": 323066
   },
   "c6/exe/ripgrep-14.1.1-linux-x86_64-musl.elf": {
    "ref": 398722,
    "ref_who": "pv4-10",
-   "inc": 383310
+   "inc": 363645
   },
   "c6/exe/ripgrep-14.1.1-macos-arm64.macho": {
    "ref": 339776,
    "ref_who": "pv4-10",
-   "inc": 352620
+   "inc": 317219
   },
   "c6/exe/shellcheck-0.10.0-darwin-aarch64.macho": {
    "ref": 127048,
    "ref_who": "pv4-10",
-   "inc": 125390
+   "inc": 111641
   },
   "c6/exe/shellcheck-0.10.0-linux-aarch64.elf": {
    "ref": 132049,
    "ref_who": "pv4-10",
-   "inc": 143949
+   "inc": 135970
   },
   "c6/exe/shellcheck-0.10.0-linux-x86_64.elf": {
    "ref": 155795,
@@ -60,12 +60,12 @@
   "c6/genomic/bsub-168-dna.fa": {
    "ref": 541388,
    "ref_who": "pv4-10",
-   "inc": 544241
+   "inc": 495209
   },
   "c6/genomic/dmel-bdgp646-dna.fa": {
    "ref": 545330,
    "ref_who": "pv4-10",
-   "inc": 544023
+   "inc": 486267
   },
   "c6/genomic/human-grch38-pep.fa": {
    "ref": 268084,
@@ -75,12 +75,12 @@
   "c6/genomic/mtb-h37rv-dna.fa": {
    "ref": 530898,
    "ref_who": "pv4-10",
-   "inc": 525569
+   "inc": 485793
   },
   "c6/genomic/yeast-r64-dna.fa": {
    "ref": 547214,
    "ref_who": "pv4-10",
-   "inc": 539194
+   "inc": 496617
   },
   "c6/images/ds000001-sub01-t1w.nii": {
    "ref": 763787,
@@ -120,17 +120,17 @@
   "c6/records/legacysurveys-dr9-north-sweep-000m005-010p000.fits": {
    "ref": 981281,
    "ref_who": "pv4-10",
-   "inc": 955896
+   "inc": 816047
   },
   "c6/records/sdss-dr16q-v4.fits": {
    "ref": 490556,
    "ref_who": "pv4-10",
-   "inc": 474052
+   "inc": 414703
   },
   "c6/records/tiger2020-la-county-edges.dbf": {
    "ref": 218014,
    "ref_who": "pv4-10",
-   "inc": 209799
+   "inc": 207675
   },
   "c6/small/django-docs-4.2-genindex.html": {
    "ref": 46259,
@@ -140,7 +140,7 @@
   "c6/small/typescript-5.3.3-lib.dom.d.ts": {
    "ref": 123453,
    "ref_who": "pv4-10",
-   "inc": 126108
+   "inc": 119963
   },
   "c6/small/vega-zipcodes.csv": {
    "ref": 485664,
@@ -150,7 +150,7 @@
   "c6/small/wordnet-3.1-data.noun": {
    "ref": 455829,
    "ref_who": "pv4-10",
-   "inc": 465878
+   "inc": 444754
   },
   "c6/small/wordnet-3.1-data.verb": {
    "ref": 448592,
@@ -800,8 +800,8 @@
    "ref_bytes": 108000000,
    "ref_rows": 99,
    "ref_vms": 3,
-   "inc_c": 0.804,
-   "inc_d": 76.099
+   "inc_c": 1.409,
+   "inc_d": 77.164
   },
   "c6/genomic": {
    "ref_c": 1.16,
@@ -809,8 +809,8 @@
    "ref_bytes": 90000000,
    "ref_rows": 45,
    "ref_vms": 3,
-   "inc_c": 0.846,
-   "inc_d": 121.605
+   "inc_c": 2.928,
+   "inc_d": 281.834
   },
   "c6/images": {
    "ref_c": 5.896,
@@ -818,8 +818,8 @@
    "ref_bytes": 72000000,
    "ref_rows": 63,
    "ref_vms": 3,
-   "inc_c": 0.669,
-   "inc_d": 50.256
+   "inc_c": 0.977,
+   "inc_d": 50.286
   },
   "c6/records": {
    "ref_c": 0.483,
@@ -827,8 +827,8 @@
    "ref_bytes": 72000000,
    "ref_rows": 27,
    "ref_vms": 3,
-   "inc_c": 1.127,
-   "inc_d": 116.373
+   "inc_c": 1.648,
+   "inc_d": 590.482
   },
   "c6/small": {
    "ref_c": 1.913,
@@ -836,8 +836,8 @@
    "ref_bytes": 71444052,
    "ref_rows": 45,
    "ref_vms": 3,
-   "inc_c": 0.823,
-   "inc_d": 79.683
+   "inc_c": 1.117,
+   "inc_d": 67.878
   },
   "c6/source": {
    "ref_c": 1.016,
@@ -845,8 +845,8 @@
    "ref_bytes": 108000000,
    "ref_rows": 72,
    "ref_vms": 3,
-   "inc_c": 0.871,
-   "inc_d": 128.993
+   "inc_c": 1.397,
+   "inc_d": 129.413
   },
   "c6/structured": {
    "ref_c": 1.466,
@@ -854,8 +854,8 @@
    "ref_bytes": 90000000,
    "ref_rows": 63,
    "ref_vms": 3,
-   "inc_c": 0.944,
-   "inc_d": 65.49
+   "inc_c": 1.168,
+   "inc_d": 65.718
   },
   "c6/tabular": {
    "ref_c": 2.528,
@@ -863,8 +863,8 @@
    "ref_bytes": 90000000,
    "ref_rows": 27,
    "ref_vms": 3,
-   "inc_c": 1.743,
-   "inc_d": 106.558
+   "inc_c": 2.71,
+   "inc_d": 106.503
   },
   "c6/tensors": {
    "ref_c": 2.861,
@@ -872,8 +872,8 @@
    "ref_bytes": 63000000,
    "ref_rows": 36,
    "ref_vms": 3,
-   "inc_c": 0.669,
-   "inc_d": 42.08
+   "inc_c": 1.207,
+   "inc_d": 42.024
   },
   "c6/tensors-q": {
    "ref_c": 2.462,
@@ -881,8 +881,8 @@
    "ref_bytes": 18874368,
    "ref_rows": 18,
    "ref_vms": 3,
-   "inc_c": 0.393,
-   "inc_d": 34.402
+   "inc_c": 0.757,
+   "inc_d": 34.442
   },
   "c6/text": {
    "ref_c": 1.524,
@@ -890,8 +890,8 @@
    "ref_bytes": 126000000,
    "ref_rows": 72,
    "ref_vms": 3,
-   "inc_c": 0.94,
-   "inc_d": 58.244
+   "inc_c": 1.115,
+   "inc_d": 58.012
   }
  }
 }

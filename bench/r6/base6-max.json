@@ -1,6 +1,6 @@
 {
- "made": "2026-12-07",
- "inc_commit": "864894789bb3a235ed2e8015419a7dc4091eebc6",
+ "made": "2026-12-07; 2026-12-08 c6 inc ratcheted to fb453e7 (max/ unchanged to 78f030a) from score-all scoreall-fb453e7-max.json (t6 inc unchanged)",
+ "inc_commit": "fb453e7 (max/ unchanged to 78f030a)",
  "files": {
   "c6/exe/gh-2.63.0-macos-arm64.macho": {
    "ref": 262504,
@@ -10,47 +10,47 @@
   "c6/exe/nvim-0.11.0-linux-arm64.elf": {
    "ref": 427962,
    "ref_who": "pv4-10",
-   "inc": 447447
+   "inc": 408749
   },
   "c6/exe/nvim-0.11.0-linux-x86_64.elf": {
    "ref": 502075,
    "ref_who": "pv4-10",
-   "inc": 478053
+   "inc": 449713
   },
   "c6/exe/nvim-0.11.0-macos-arm64.macho": {
    "ref": 359428,
    "ref_who": "pv4-10",
-   "inc": 384592
+   "inc": 338021
   },
   "c6/exe/nvim-0.11.0-win64-x86_64.exe": {
    "ref": 480267,
    "ref_who": "pv4-10",
-   "inc": 459897
+   "inc": 432604
   },
   "c6/exe/ripgrep-14.1.1-linux-aarch64.elf": {
    "ref": 345938,
    "ref_who": "pv4-10",
-   "inc": 362371
+   "inc": 323065
   },
   "c6/exe/ripgrep-14.1.1-linux-x86_64-musl.elf": {
    "ref": 398722,
    "ref_who": "pv4-10",
-   "inc": 383309
+   "inc": 363644
   },
   "c6/exe/ripgrep-14.1.1-macos-arm64.macho": {
    "ref": 339776,
    "ref_who": "pv4-10",
-   "inc": 352619
+   "inc": 317218
   },
   "c6/exe/shellcheck-0.10.0-darwin-aarch64.macho": {
    "ref": 127048,
    "ref_who": "pv4-10",
-   "inc": 125389
+   "inc": 111640
   },
   "c6/exe/shellcheck-0.10.0-linux-aarch64.elf": {
    "ref": 132049,
    "ref_who": "pv4-10",
-   "inc": 143948
+   "inc": 135969
   },
   "c6/exe/shellcheck-0.10.0-linux-x86_64.elf": {
    "ref": 155795,
@@ -800,8 +800,8 @@
    "ref_bytes": 108000000,
    "ref_rows": 99,
    "ref_vms": 3,
-   "inc_c": 1.618,
-   "inc_d": 75.986
+   "inc_c": 1.545,
+   "inc_d": 77.167
   },
   "c6/genomic": {
    "ref_c": 1.16,
@@ -809,8 +809,8 @@
    "ref_bytes": 90000000,
    "ref_rows": 45,
    "ref_vms": 3,
-   "inc_c": 1.57,
-   "inc_d": 121.633
+   "inc_c": 1.572,
+   "inc_d": 121.756
   },
   "c6/images": {
    "ref_c": 5.896,
@@ -818,8 +818,8 @@
    "ref_bytes": 72000000,
    "ref_rows": 63,
    "ref_vms": 3,
-   "inc_c": 1.084,
-   "inc_d": 59.747
+   "inc_c": 1.085,
+   "inc_d": 59.726
   },
   "c6/records": {
    "ref_c": 0.483,
@@ -827,8 +827,8 @@
    "ref_bytes": 72000000,
    "ref_rows": 27,
    "ref_vms": 3,
-   "inc_c": 1.654,
-   "inc_d": 116.445
+   "inc_c": 1.664,
+   "inc_d": 116.696
   },
   "c6/small": {
    "ref_c": 1.913,
@@ -836,8 +836,8 @@
    "ref_bytes": 71444052,
    "ref_rows": 45,
    "ref_vms": 3,
-   "inc_c": 1.213,
-   "inc_d": 90.097
+   "inc_c": 1.219,
+   "inc_d": 90.086
   },
   "c6/source": {
    "ref_c": 1.016,
@@ -845,8 +845,8 @@
    "ref_bytes": 108000000,
    "ref_rows": 72,
    "ref_vms": 3,
-   "inc_c": 1.507,
-   "inc_d": 129.332
+   "inc_c": 1.512,
+   "inc_d": 129.524
   },
   "c6/structured": {
    "ref_c": 1.466,
@@ -854,8 +854,8 @@
    "ref_bytes": 90000000,
    "ref_rows": 63,
    "ref_vms": 3,
-   "inc_c": 1.251,
-   "inc_d": 101.049
+   "inc_c": 1.256,
+   "inc_d": 100.969
   },
   "c6/tabular": {
    "ref_c": 2.528,
@@ -863,8 +863,8 @@
    "ref_bytes": 90000000,
    "ref_rows": 27,
    "ref_vms": 3,
-   "inc_c": 2.614,
-   "inc_d": 123.501
+   "inc_c": 2.629,
+   "inc_d": 123.815
   },
   "c6/tensors": {
    "ref_c": 2.861,
@@ -872,8 +872,8 @@
    "ref_bytes": 63000000,
    "ref_rows": 36,
    "ref_vms": 3,
-   "inc_c": 1.42,
-   "inc_d": 42.455
+   "inc_c": 1.422,
+   "inc_d": 42.23
   },
   "c6/tensors-q": {
    "ref_c": 2.462,
@@ -881,8 +881,8 @@
    "ref_bytes": 18874368,
    "ref_rows": 18,
    "ref_vms": 3,
-   "inc_c": 0.815,
-   "inc_d": 34.674
+   "inc_c": 0.819,
+   "inc_d": 34.648
   },
   "c6/text": {
    "ref_c": 1.524,
@@ -890,8 +890,8 @@
    "ref_bytes": 126000000,
    "ref_rows": 72,
    "ref_vms": 3,
-   "inc_c": 1.224,
-   "inc_d": 95.314
+   "inc_c": 1.206,
+   "inc_d": 95.465
   }
  }
 }
