@@ -273,14 +273,20 @@ int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, const uint32_t freq[NS]
         { uint32_t nb2 = (uint32_t)(t2->sy[co].dnb + (1 << 15)) >> 16, value = (nb2 << 16) - (uint32_t)t2->sy[co].dnb; x[2] = t2->st[(int32_t)(value >> nb2) + t2->sy[co].dfs]; }
     }
     uint32_t x0 = x[0], x1 = x[1], x2 = x[2];
+    /* each stream's two tables through its own pointer: one-instruction indexed loads in the loop */
+    const fsy_t *y0 = t0->sy, *y1 = t1->sy, *y2 = t2->sy;
+    const uint16_t *s0 = t0->st, *s1 = t1->st, *s2 = t2->st;
+    const uint64_t *vt = vtb, *ot = otb;
+    __asm__("" : "+r"(y0), "+r"(y1), "+r"(y2), "+r"(s0), "+r"(s1), "+r"(s2), "+r"(vt), "+r"(ot));
+#define ENCS(y, st, x, c, nbv) ({ const fsy_t y_ = (y)[c]; (nbv) = (uint32_t)((int32_t)(x) + y_.dnb) >> 16; (uint32_t)(st)[(int32_t)((x) >> (nbv)) + y_.dfs]; })
     for (uint32_t i = n - 1; i-- > 0;) {
         const uint32_t cl = s[i].cl, cm = s[i].cm, co = s[i].co;
         /* extra bits of the offset and match length, then the literal length's and the three state transitions: two puts of one value each */
-        const uint64_t to = otb[co], tm = vtb[cm], tl = vtb[cl];
+        const uint64_t to = ot[co], tm = vt[cm], tl = vt[cl];
         const uint64_t a1 = (uint64_t)(s[i].ofv - VB(to)) | (uint64_t)(s[i].ml - VB(tm)) << XB(to);
         const unsigned na1 = XB(to) + XB(tm);
         uint32_t nbo, nbm, nbl;
-        const uint32_t so = enc_state(t2, x2, co, &nbo), sm = enc_state(t1, x1, cm, &nbm), sl = enc_state(t0, x0, cl, &nbl);
+        const uint32_t so = ENCS(y2, s2, x2, co, nbo), sm = ENCS(y1, s1, x1, cm, nbm), sl = ENCS(y0, s0, x0, cl, nbl);
         const uint64_t b0 = (uint64_t)(x2 & ((1u << nbo) - 1)) | (uint64_t)(x1 & ((1u << nbm) - 1)) << nbo;
         const uint64_t b1 = (uint64_t)(s[i].ll - VB(tl)) | b0 << XB(tl);
         const unsigned nbb = XB(tl) + nbo + nbm;
@@ -298,6 +304,7 @@ int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, const uint32_t freq[NS]
 #undef FLUSH
 #undef VB
 #undef XB
+#undef ENCS
     TPE(2);
     size_t sn = (size_t)(op - sbuf);
     size_t hsize = hn + 5 + sn;
