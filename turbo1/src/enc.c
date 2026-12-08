@@ -1,11 +1,12 @@
-/* enc.c: encoder. Per block: a one-pass greedy parser (long and short hash tables, repeat offset checks, one-byte lazy step,
- * step-ahead on incompressible stretches), then literals (one Huffman table) and sequences (FSE) are coded. */
+/* enc.c: turbo -1 encoder (turbo's format). Per block: a one-pass greedy parser (one small tagged hash table searched two positions
+ * per round, repeat offset checks, step-ahead on stretches without matches), then literals (one Huffman table) and sequences (FSE)
+ * are coded. */
 #include <stdio.h>
 #include <stdlib.h>
 #include "th.h"
 #ifdef T_PROF
 #include <time.h>
-static double tt[6]; static size_t cn_seq, cn_lit, cn_it;
+static double tt[6]; static size_t cn_seq, cn_lit, cn_it, cn_lb, cn_sb, cn_raw;
 double tp[16], tp_t;
 double tnow(void);
 static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + (double)t.tv_nsec * 1e-9; }
@@ -18,35 +19,42 @@ double tnow(void) { return now(); }
 #endif
 
 #ifndef F_HLOG
-#define F_HLOG 14 /* hash table, log2 entries of 4 bytes */
+#define F_HLOG 15 /* hash table, log2 entries of 4 bytes */
 #endif
 #ifndef F_MLS
-#define F_MLS 6 /* bytes hashed (4..8) */
+#define F_MLS 7 /* bytes hashed (4..8) */
 #endif
 #ifndef F_WLOG
 #define F_WLOG 26 /* longest distance searched: 2^F_WLOG - 1 */
 #endif
 #define F_WMAX ((1u << F_WLOG) - 1u)
+#ifndef F_REP2
+#define F_REP2 2 /* the repeat offset is checked at ip + 1 and, 2: also at ip + 2 before the candidate of ip + 1, 1: at ip */
+#endif
+#ifndef F_L8
+#define F_L8 52 /* literal cost (1/16 bit per byte) below which 8 bytes are hashed */
+#endif
 #ifndef F_KS
 #define F_KS 2 /* the position indexed after a match start */
 #endif
 #ifndef T_SS
 #define T_SS 7 /* step grows by one every 2^T_SS literals since the last match */
 #endif
+#ifndef T_SBR
+#define T_SBR 8 /* the same at a repeat offset distance */
+#endif
 #ifndef T_SB
 #define T_SB 16 /* a match shorter than 8 must save more than T_SB + log2(distance) bits over coding its bytes as literals */
-#endif
-#ifndef T_SBR
-#define T_SBR 8 /* the same for a repeat offset */
 #endif
 #define PMASK ((1u << TH_WINDOW_LOG) - 1) /* table entries hold the position modulo the window */
 
 static inline uint64_t rd64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
 static inline uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
-static inline uint32_t hashF(uint64_t v) { return (uint32_t)(((v << (64 - 8 * F_MLS)) * 0xCF1BBCDCB7A56463ull) >> (64 - F_HLOG)); }
+/* hash of the low bytes of v; sh = 64 - 8 * (bytes hashed) */
+static inline uint32_t hashF(uint64_t v, unsigned sh) { return (uint32_t)(((v << sh) * 0xCF1BBCDCB7A56463ull) >> (64 - F_HLOG)); }
 /* entry: position (26 bits) | 6-bit tag of the first 4 bytes at that position, so most false candidates cost no data access */
 #define TAG6(v) (((uint32_t)(v) * 0x9E3779B1u) >> 26)
-#define ENT(pos, v) (((uint32_t)(pos) & PMASK) | TAG6(v) << 26)
+#define TPUT(pos, v) (T[hashF(v, hsh)] = ((uint32_t)(pos) & PMASK) | TAG6(v) << 26)
 
 /* number of equal bytes at a and b, a stopping at alimit (a + 8 <= alimit on entry) */
 static inline uint32_t count(const uint8_t *a, const uint8_t *b, const uint8_t *alimit) {
@@ -92,6 +100,8 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint8_t *lit
     uint32_t rep0 = e->rep[0], rep1 = e->rep[1], rep2 = e->rep[2];
     uint32_t nseq = 0;
     const uint32_t lb16 = e->lb16;
+    /* cheap literals: a match shorter than 8 bytes never pays, so the table keys on 8 bytes */
+    const unsigned hsh = lb16 < F_L8 ? 0 : 64 - 8 * F_MLS;
     uint8_t *lp = lits;
     while (ip < ilimit) {
         const uint8_t *mp;
@@ -100,29 +110,53 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint8_t *lit
             PCNT(cn_it);
             const uint32_t pos = (uint32_t)(ip - base);
             const uint64_t v0 = rd64(ip), v1 = rd64(ip + 1);
-            const uint32_t h0 = hashF(v0), h1 = hashF(v1), g0 = TAG6(v0), g1 = TAG6(v1);
+            const uint32_t h0 = hashF(v0, hsh), h1 = hashF(v1, hsh), g0 = TAG6(v0), g1 = TAG6(v1);
             const uint32_t e0 = T[h0];
             T[h0] = (pos & PMASK) | g0 << 26;
             const uint32_t e1 = T[h1];
             T[h1] = ((pos + 1) & PMASK) | g1 << 26;
+#if F_REP2 == 1
+            if (pos >= rep0 && (uint32_t)v0 == rd32(ip - rep0)) { mlen = 4 + count(ip + 4, ip + 4 - rep0, iend); ofv = 0; goto emit; }
+#endif
             if (pos + 1 >= rep0 && (uint32_t)v1 == rd32(ip + 1 - rep0)) { /* repeat offset at the next byte */
                 ip++;
                 mlen = 4 + count(ip + 4, ip + 4 - rep0, iend);
                 ofv = 0;
                 goto emit;
             }
+            /* the bits a short match must save: few at a repeat offset's distance (it is coded as that repeat), else T_SB + log2(distance) */
+#define MTHR(d) (((d) == rep0) | ((d) == rep1) | ((d) == rep2) ? T_SBR * 16 : T_SB * 16 + 16 * (31u - (uint32_t)__builtin_clz(d)))
+            /* a candidate is taken when its first 8 bytes already make a match worth coding: a match shorter than 8 must save more than
+             * T_SB + log2(distance) bits over its bytes as literals (lb16: literal cost of the previous block), so most short false hits
+             * are dropped here without leaving the loop */
             if ((e0 >> 26) == g0) {
                 const uint32_t d = (pos - e0) & PMASK;
-                if (d - 1u < (pos < F_WMAX ? pos : F_WMAX) && rd32(ip - d) == (uint32_t)v0) { mp = ip - d; break; }
+                if (d - 1u < (pos < F_WMAX ? pos : F_WMAX)) {
+                    const uint64_t x = v0 ^ rd64(ip - d);
+                    const uint32_t m8 = x ? (uint32_t)__builtin_ctzll(x) >> 3 : 8;
+                    if (m8 >= 4 && m8 * lb16 + (m8 >> 3) * 4096 >= MTHR(d)) { mp = ip - d; mlen = m8; break; }
+                }
             }
+#if F_REP2 == 2
+            if (pos + 2 >= rep0 && (uint32_t)(v1 >> 8) == rd32(ip + 2 - rep0)) { /* repeat offset two bytes on */
+                ip += 2;
+                mlen = 4 + count(ip + 4, ip + 4 - rep0, iend);
+                ofv = 0;
+                goto emit;
+            }
+#endif
             if ((e1 >> 26) == g1) {
                 const uint32_t d = (pos + 1 - e1) & PMASK;
-                if (d - 1u < (pos + 1 < F_WMAX ? pos + 1 : F_WMAX) && rd32(ip + 1 - d) == (uint32_t)v1) { ip++; mp = ip - d; break; }
+                if (d - 1u < (pos + 1 < F_WMAX ? pos + 1 : F_WMAX)) {
+                    const uint64_t x = v1 ^ rd64(ip + 1 - d);
+                    const uint32_t m8 = x ? (uint32_t)__builtin_ctzll(x) >> 3 : 8;
+                    if (m8 >= 4 && m8 * lb16 + (m8 >> 3) * 4096 >= MTHR(d)) { ip++; mp = ip - d; mlen = m8; break; }
+                }
             }
             ip += 2 + ((size_t)(ip - anchor) >> T_SS);
             if (ip >= ilimit) goto done;
         }
-        mlen = 4 + count(ip + 4, mp + 4, iend);
+        if (mlen == 8) mlen += count(ip + 8, mp + 8, iend);
         if (anchor < ip) { /* extend backwards over the literals before the match */
             size_t maxb = (size_t)(ip - anchor), mb = (size_t)(mp - base);
             maxb = maxb < mb ? maxb : mb;
@@ -137,7 +171,6 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint8_t *lit
         {
             const uint32_t dist = (uint32_t)(ip - mp);
             ofv = dist == rep0 ? 0 : dist == rep1 ? 1 : dist == rep2 ? 2 : dist + 2;
-            if (mlen < 8 && mlen * lb16 < (ofv < 3 ? T_SBR * 16 : T_SB * 16 + 16 * (31u - (uint32_t)__builtin_clz(dist)))) { ip += 1 + ((size_t)(ip - anchor) >> T_SS); continue; }
         }
     emit:
         {
@@ -153,8 +186,8 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint8_t *lit
             const uint8_t *ms = ip;
             ip += mlen; anchor = ip;
             if (ip < ilimit) { /* index a position near the start and one near the end of the match */
-                if (mlen > F_KS) { const uint32_t pp = (uint32_t)(ms - base) + F_KS; const uint64_t w = rd64(base + pp); T[hashF(w)] = ENT(pp, w); }
-                { const uint8_t *q = ip - 2; const uint32_t pp = (uint32_t)(q - base); const uint64_t w = rd64(q); T[hashF(w)] = ENT(pp, w); }
+                if (mlen > F_KS) { const uint32_t pp = (uint32_t)(ms - base) + F_KS; TPUT(pp, rd64(base + pp)); }
+                { const uint8_t *q = ip - 2; const uint32_t pp = (uint32_t)(q - base); TPUT(pp, rd64(q)); }
             }
             /* immediate matches at the second repeat offset */
             while (ip < ilimit && (uint32_t)(ip - base) >= rep1 && rd32(ip) == rd32(ip - rep1)) {
@@ -162,8 +195,7 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint8_t *lit
                 seqs[nseq].ll = 0; seqs[nseq].ml = ml2 - TH_MINMATCH; seqs[nseq].ofv = 1; nseq++;
                 { uint32_t t = rep0; rep0 = rep1; rep1 = t; }
                 const uint32_t pp = (uint32_t)(ip - base);
-                const uint64_t w = rd64(ip);
-                T[hashF(w)] = ENT(pp, w);
+                TPUT(pp, rd64(ip));
                 ip += ml2; anchor = ip;
             }
         }
@@ -246,8 +278,14 @@ int th_compress(const uint8_t *in, size_t n, int (*put)(const void *, size_t)) {
         size_t litbytes = 0;
         int eb; TM(1, eb = emit_block(&ob, lits, nlits, seqs, nseq, &litbytes)); if (eb) goto fail;
         if (nlits >= 512) { uint32_t v = (uint32_t)(litbytes * 128 / nlits); e.lb16 = v < 48 ? 48 : v > 128 ? 128 : v; }
+#ifdef T_LB
+        fprintf(stderr, "%u ", e.lb16);
+#endif
 #ifdef T_DEBUG
         fprintf(stderr, "blk %zu L %u nlits %u nseq %u out %zu\n", bs, L, nlits, nseq, ob.n - h);
+#endif
+#ifdef T_PROF
+        if (ob.n - h + 32 < L) { cn_lb += litbytes; cn_sb += ob.n - h - litbytes; } else cn_raw += L;
 #endif
         if (ob.n - h + 32 >= L) { /* coding saves next to nothing: store the block raw; tables and repeat offsets stay as they were */
             ob.n = h;
@@ -265,8 +303,9 @@ int th_compress(const uint8_t *in, size_t n, int (*put)(const void *, size_t)) {
     if (put(ob.p, ob.n)) goto fail;
     if (raw_n && put_raw(put, in + raw_at, raw_n)) goto fail;
 #ifdef T_PROF
+    fprintf(stderr, "litbytes %zu seqbytes %zu raw %zu\n", cn_lb, cn_sb, cn_raw);
     fprintf(stderr, "tp:"); for (int k = 0; k < 16; k++) if (tp[k] > 0) fprintf(stderr, " %d=%.4f", k, tp[k]); fputc('\n', stderr);
-    fprintf(stderr, "parse %.3f emit %.3f (lits %.3f seqs %.3f) nseq %zu nlits %zu iters %zu\n", tt[0], tt[1], tt[2], tt[3], cn_seq, cn_lit, cn_it);
+    fprintf(stderr, "parse %.3f emit %.3f (lits %.3f seqs %.3f) nseq %zu nlits %zu iters %zu rej %zu\n", tt[0], tt[1], tt[2], tt[3], cn_seq, cn_lit, cn_it);
 #endif
     free(seqs); free(lits); free(lst); free(sst); free(ob.p);
     return 0;
