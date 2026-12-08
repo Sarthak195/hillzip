@@ -1,19 +1,24 @@
 /* num.c: numeric array coder, see num.h.
  *
  * Image payload (kind 1): byte 1, varint region offset, varint samples m, varint row width w, flags byte (bit 0 big-endian,
- * bit 1 signed, bits 2-3 context coarsening cs, bits 4-5 predictor mode), byte shift, varint low bits, varint length of the
- * rANS stream, the rANS stream (sbe_mc: the residual buckets, one table per context), then the raw bits of the residuals
- * (LSB first, to the end of the payload).
+ * bit 1 signed, bits 2-3 context coarsening cs, bits 4-6 predictor mode, bit 7 intensity contexts), byte shift, varint low
+ * bits, with intensity contexts the varint thresholds t0 and t1, then the body: varint value dictionary size D (0: none) and
+ * its D values (the first, then the gaps minus one), varint length of the rANS stream, the rANS stream (sbe_mc: the
+ * residual buckets, one table per context), then the raw bits of the residuals (LSB first, to the end of the payload).
  *
  * A sample is read in the stated byte order, flipped to a signed order when signed, and shifted right by `shift` (the
- * low bits are the same constant `low` in every sample). It is predicted from the samples before it (rows of w):
+ * low bits are the same constant `low` in every sample); with a dictionary it is then replaced by its rank among the values
+ * present (a scaled or companded image has few distinct values). It is predicted from the samples before it (rows of w):
  *   mode 0: the median edge detector;
  *   mode 1, 2: a normalised-LMS predictor with 10 or 14 taps over the neighbours in this and the two rows above, on the
  *              difference to the mean of the left and upper neighbours (integer arithmetic, so the decoder follows the
- *              encoder exactly).
+ *              encoder exactly; the weights learn with a delay of one sample);
+ *   mode 3, 4: mode 2 plus a second LMS stage with 8 or 16 taps that predicts the error of the first from the errors of the
+ *              neighbours.
  * The residual is zigzagged, z < 4 is its own symbol, and larger z is a bucket symbol (position of the leading bit and the
  * next two bits) plus the remaining bits raw. The context of a symbol is the log-class of a weighted sum of the magnitudes
- * of the residuals of the neighbours (left, above, above-left, above-right, two left, two above). */
+ * of the residuals of the neighbours (left, above, above-left, above-right, two left, two above), coarsened by cs, and with
+ * intensity contexts also which third of the sample values the prediction falls in. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
