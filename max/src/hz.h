@@ -23,6 +23,7 @@ typedef struct {
     int nice_len;    /* stop searching, and stop optimising, at a match this long */
     int hash_bits;   /* log2 of hash head table size (upper bound; shrunk for small inputs) */
     int window_log;  /* log2 of max match distance window (<= 26 for 64 MiB) */
+    int no_litctx;   /* encoder: skip the literal context menu (quick trial passes) */
 } hz_params;
 
 hz_params hz_params_default(void);
