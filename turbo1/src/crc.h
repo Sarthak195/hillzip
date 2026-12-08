@@ -8,6 +8,10 @@
 #if defined(__ARM_FEATURE_CRC32)
 #include <arm_acle.h>
 #endif
+#if defined(__ARM_FEATURE_CRC32) && defined(__ARM_FEATURE_AES) && defined(__ARM_NEON) && !defined(HZ_NO_PMULL)
+#include <arm_neon.h>
+#define HZ_PMULL 1
+#endif
 
 #define HZ_CRC_POLY 0x82F63B78u
 
@@ -22,9 +26,13 @@ static inline uint32_t hz_multmodp(uint32_t a, uint32_t b) { /* a * b mod P, ref
     }
     return p;
 }
-static inline uint32_t hz_crc_combine(uint32_t crc1, uint32_t crc2, size_t len2) {
-    static uint32_t x2n[64]; /* x^(2^k) mod P */
+static inline const uint32_t *hz_crc_combine_x2n(void) { /* x^(2^k) mod P */
+    static uint32_t x2n[64];
     if (!x2n[0]) { uint32_t p = (uint32_t)1 << 30; for (int k = 0; k < 64; k++) { x2n[k] = p; p = hz_multmodp(p, p); } }
+    return x2n;
+}
+static inline uint32_t hz_crc_combine(uint32_t crc1, uint32_t crc2, size_t len2) {
+    const uint32_t *const x2n = hz_crc_combine_x2n();
     uint32_t p = (uint32_t)1 << 31; /* x^0 */
     for (unsigned k = 3; len2; len2 >>= 1, k++) if (len2 & 1) p = hz_multmodp(x2n[k & 63], p);
     return hz_multmodp(p, crc1) ^ crc2;
@@ -43,6 +51,48 @@ static inline uint32_t hz_crc32c_1(uint32_t c, const uint8_t *p, size_t n) { /* 
     while (n--) c = __crc32cb(c, *p++);
     return c;
 }
+#if HZ_PMULL
+/* x^k mod P in zlib's reflected form (bit 31 is x^0) */
+static inline uint32_t hz_xpow(uint64_t k) {
+    uint32_t p = (uint32_t)1 << 31;
+    for (unsigned b = 0; k; k >>= 1, b++) if (k & 1) p = hz_multmodp(hz_crc_combine_x2n()[b & 63], p);
+    return p;
+}
+/* Carry-less folding (PMULL) of 64-byte strides into four 128-bit accumulators, then the CRC32 instructions on the result and the
+ * tail. A 128-bit chunk read little-endian holds its first bit at bit 0, the highest power: folding it over d bits multiplies its low
+ * half by x^(d+63) mod P and its high half by x^(d-1) mod P (the extra x of a carry-less product of reflected values included). */
+static inline uint64x2_t hz_fold(uint64x2_t a, uint64x2_t k) {
+    const poly128_t lo = vmull_p64((poly64_t)vgetq_lane_u64(a, 0), (poly64_t)vgetq_lane_u64(k, 0));
+    const poly128_t hi = vmull_high_p64(vreinterpretq_p64_u64(a), vreinterpretq_p64_u64(k));
+    return veorq_u64(vreinterpretq_u64_p128(lo), vreinterpretq_u64_p128(hi));
+}
+static inline uint32_t hz_crc32c(const uint8_t *p, size_t n) {
+    if (n < 256) return ~hz_crc32c_1(0xFFFFFFFFu, p, n);
+    static uint64_t k[4];
+    if (!k[0]) {
+        k[0] = (uint64_t)hz_xpow(128 + 63) << 32; k[1] = (uint64_t)hz_xpow(128 - 1) << 32; /* fold by 128 bits */
+        k[2] = (uint64_t)hz_xpow(512 + 63) << 32; k[3] = (uint64_t)hz_xpow(512 - 1) << 32; /* by 512 */
+    }
+    const uint64x2_t k1 = vld1q_u64(k), k4 = vld1q_u64(k + 2);
+    uint64x2_t a0 = vld1q_u64((const uint64_t *)p), a1 = vld1q_u64((const uint64_t *)(p + 16));
+    uint64x2_t a2 = vld1q_u64((const uint64_t *)(p + 32)), a3 = vld1q_u64((const uint64_t *)(p + 48));
+    a0 = veorq_u64(a0, vsetq_lane_u64(0xFFFFFFFFull, vdupq_n_u64(0), 0)); /* the initial register, as a change of the first 4 bytes */
+    size_t i = 64;
+    for (; i + 64 <= n; i += 64) {
+        a0 = veorq_u64(hz_fold(a0, k4), vld1q_u64((const uint64_t *)(p + i)));
+        a1 = veorq_u64(hz_fold(a1, k4), vld1q_u64((const uint64_t *)(p + i + 16)));
+        a2 = veorq_u64(hz_fold(a2, k4), vld1q_u64((const uint64_t *)(p + i + 32)));
+        a3 = veorq_u64(hz_fold(a3, k4), vld1q_u64((const uint64_t *)(p + i + 48)));
+    }
+    a1 = veorq_u64(hz_fold(a0, k1), a1);
+    a2 = veorq_u64(hz_fold(a1, k1), a2);
+    a3 = veorq_u64(hz_fold(a2, k1), a3);
+    for (; i + 16 <= n; i += 16) a3 = veorq_u64(hz_fold(a3, k1), vld1q_u64((const uint64_t *)(p + i)));
+    uint32_t c = __crc32cd(0, vgetq_lane_u64(a3, 0));
+    c = __crc32cd(c, vgetq_lane_u64(a3, 1));
+    return ~hz_crc32c_1(c, p + i, n - i);
+}
+#else
 static inline uint32_t hz_crc32c(const uint8_t *p, size_t n) {
     if (n < 3 * 4096) return ~hz_crc32c_1(0xFFFFFFFFu, p, n);
     const size_t L = (n / 3) & ~(size_t)7; /* three lanes of L bytes, the rest goes to the last lane */
@@ -59,6 +109,7 @@ static inline uint32_t hz_crc32c(const uint8_t *p, size_t n) {
     c = hz_crc_combine(c, ~c2, n - 2 * L);
     return c;
 }
+#endif
 #else
 static inline uint32_t hz_crc32c(const uint8_t *p, size_t n) {
     static uint32_t t[256];
