@@ -1,0 +1,8 @@
+{"vm":"hillzip-bench","tag":"valmac8-hzb","pass":1,"set":"pacaholdout","who":"hz-ultra","file":"binary.macho","in":2358448,"out":660520,"c":1.715274,"d":[0.028008],"ok":true,"stopped":false}
+{"vm":"hillzip-bench","tag":"valmac8-hzb","pass":1,"set":"pacaholdout","who":"hz-max","file":"binary.macho","in":2358448,"out":660519,"c":1.439695,"d":[0.028185],"ok":true,"stopped":false}
+{"vm":"hillzip-bench","tag":"valmac8-hzb","pass":1,"set":"pacaholdout","who":"hz-ultra","file":"web.html","in":2097152,"out":286820,"c":1.359656,"d":[0.016774],"ok":true,"stopped":false}
+{"vm":"hillzip-bench","tag":"valmac8-hzb","pass":1,"set":"pacaholdout","who":"hz-max","file":"web.html","in":2097152,"out":286819,"c":1.286969,"d":[0.016637],"ok":true,"stopped":false}
+{"vm":"hillzip-bench","tag":"valmac8-hzb","pass":1,"set":"pacatrain","who":"hz-ultra","file":"web.html","in":2097152,"out":278046,"c":1.340448,"d":[0.015968],"ok":true,"stopped":false}
+{"vm":"hillzip-bench","tag":"valmac8-hzb","pass":1,"set":"pacatrain","who":"hz-max","file":"web.html","in":2097152,"out":278045,"c":1.272623,"d":[0.015876],"ok":true,"stopped":false}
+{"vm":"hillzip-bench","tag":"valmac8-hzb","pass":1,"set":"pacatrain","who":"hz-ultra","file":"binary.macho","in":2038928,"out":428084,"c":1.066710,"d":[0.020125],"ok":true,"stopped":false}
+{"vm":"hillzip-bench","tag":"valmac8-hzb","pass":1,"set":"pacatrain","who":"hz-max","file":"binary.macho","in":2038928,"out":428083,"c":0.938280,"d":[0.020024],"ok":true,"stopped":false}
