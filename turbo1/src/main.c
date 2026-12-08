@@ -99,19 +99,19 @@ static int write_all(const void *p, size_t n) {
     return 0;
 }
 
+static int put_out(const void *p, size_t n) { return write_all(p, n); }
+
 static int do_compress(void) {
     uint8_t *in; size_t n;
     if (read_all(&in, &n) < 0) { fprintf(stderr, "hz: failed to read input\n"); return 1; }
-    uint8_t *body; size_t bn;
     if (n >= 0xFFFFFFF0u) { fprintf(stderr, "hz: input too large (limit is just under 4 GiB)\n"); return 1; } /* positions are 32-bit */
     uint32_t crc = hz_crc32c(in, n);
-    TPE(9);
-    if (th_compress(in, n, &body, &bn) < 0) { fprintf(stderr, "hz: compression failed (input too large or out of memory)\n"); return 1; }
     uint8_t hdr[TH_HEADER_SIZE] = { TH_MAGIC0, TH_MAGIC1, TH_VERSION };
     for (int i = 0; i < 8; i++) hdr[3 + i] = (uint8_t)((uint64_t)n >> (8 * i));
     for (int i = 0; i < 4; i++) hdr[11 + i] = (uint8_t)(crc >> (8 * i));
-    if (write_all(hdr, sizeof hdr) < 0 || write_all(body, bn) < 0) { fprintf(stderr, "hz: write error\n"); return 1; }
-    free(body); big_free(in);
+    if (write_all(hdr, sizeof hdr) < 0) { fprintf(stderr, "hz: write error\n"); return 1; }
+    if (th_compress(in, n, put_out) < 0) { fprintf(stderr, "hz: compression failed (write error or out of memory)\n"); return 1; }
+    big_free(in);
     return 0;
 }
 

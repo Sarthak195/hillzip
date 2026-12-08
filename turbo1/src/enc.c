@@ -192,16 +192,19 @@ static int emit_block(buf_t *ob, const uint8_t *lits, uint32_t nlits, const th_s
     return 0;
 }
 
-static int flush_raw(buf_t *ob, const uint8_t *in, size_t at, size_t len) {
-    if (!len) return 0;
-    if (buf_byte(ob, TH_BLOCK_RAW) || buf_varint(ob, (uint32_t)len)) return -1;
-    return buf_put(ob, in + at, len);
+/* A stored run: header, then the bytes straight from the input. */
+static int put_raw(int (*put)(const void *, size_t), const uint8_t *p, size_t len) {
+    uint8_t hdrb[8]; size_t hl = 0;
+    hdrb[hl++] = TH_BLOCK_RAW;
+    { uint32_t v = (uint32_t)len; while (v >= 128) { hdrb[hl++] = (uint8_t)(v | 128); v >>= 7; } hdrb[hl++] = (uint8_t)v; }
+    return put(hdrb, hl) || put(p, len);
 }
 
-int th_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) {
+#define OB_FLUSH ((size_t)1 << 20) /* the output buffer is handed to put() once it holds this much: it stays small and cache-hot */
+
+int th_compress(const uint8_t *in, size_t n, int (*put)(const void *, size_t)) {
     buf_t ob = { 0, 0, 0 };
-    *out = NULL; *out_n = 0;
-    if (n == 0) { *out = (uint8_t *)malloc(1); return *out ? 0 : -1; }
+    if (n == 0) return 0;
     if (n > 0xFFFFFFF0u) return -1;
     enc_t e;
     e.base = in; e.rep[0] = 1; e.rep[1] = 4; e.rep[2] = 8; e.lb16 = 96;
@@ -211,10 +214,11 @@ int th_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) {
     uint8_t *lits = (uint8_t *)malloc(TH_BLOCK + 64);
     uint8_t *lst = (uint8_t *)malloc(lits_state_size()), *sst = (uint8_t *)malloc(seqs_state_size());
     if (!t8 || !t4 || !seqs || !lits || !lst || !sst) goto fail;
-    if (buf_reserve(&ob, n + (n >> 4) + (4u << 20))) goto fail;
+    if (buf_reserve(&ob, OB_FLUSH + (TH_BLOCK << 1) + (1u << 16))) goto fail;
     seqs_reset(); lits_reset();
     size_t raw_at = 0, raw_n = 0;
     for (size_t bs = 0; bs < n;) {
+        if (ob.n >= OB_FLUSH) { if (put(ob.p, ob.n)) goto fail; ob.n = 0; } /* a pending stored run comes after these bytes */
         size_t be = n - bs > TH_BLOCK ? bs + TH_BLOCK : n;
         uint32_t L = (uint32_t)(be - bs), nlits, rep_save[TH_NREP];
         memcpy(rep_save, e.rep, sizeof rep_save);
@@ -251,27 +255,20 @@ int th_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) {
             memcpy(e.rep, rep_save, sizeof rep_save);
             if (!raw_n) raw_at = bs;
             raw_n += L;
-        } else if (raw_n) { /* a stored run precedes this block: insert its header before the block */
-            size_t bn = ob.n - h;
-            uint8_t hdrb[8]; size_t hl = 0;
-            hdrb[hl++] = TH_BLOCK_RAW;
-            { uint32_t v = (uint32_t)raw_n; while (v >= 128) { hdrb[hl++] = (uint8_t)(v | 128); v >>= 7; } hdrb[hl++] = (uint8_t)v; }
-            if (buf_reserve(&ob, hl + raw_n)) goto fail;
-            memmove(ob.p + h + hl + raw_n, ob.p + h, bn);
-            memcpy(ob.p + h, hdrb, hl);
-            memcpy(ob.p + h + hl, in + raw_at, raw_n);
-            ob.n = h + hl + raw_n + bn;
+        } else if (raw_n) { /* a stored run precedes this block: write what comes before it, the run (straight from the input), then the block */
+            if (put(ob.p, h) || put_raw(put, in + raw_at, raw_n) || put(ob.p + h, ob.n - h)) goto fail;
+            ob.n = 0;
             raw_n = 0;
         }
         bs = be;
     }
-    if (flush_raw(&ob, in, raw_at, raw_n)) goto fail;
+    if (put(ob.p, ob.n)) goto fail;
+    if (raw_n && put_raw(put, in + raw_at, raw_n)) goto fail;
 #ifdef T_PROF
     fprintf(stderr, "tp:"); for (int k = 0; k < 16; k++) if (tp[k] > 0) fprintf(stderr, " %d=%.4f", k, tp[k]); fputc('\n', stderr);
     fprintf(stderr, "parse %.3f emit %.3f (lits %.3f seqs %.3f) nseq %zu nlits %zu iters %zu\n", tt[0], tt[1], tt[2], tt[3], cn_seq, cn_lit, cn_it);
 #endif
-    free(seqs); free(lits); free(lst); free(sst);
-    *out = ob.p; *out_n = ob.n;
+    free(seqs); free(lits); free(lst); free(sst); free(ob.p);
     return 0;
 fail:
     free(seqs); free(lits); free(lst); free(sst); free(ob.p);

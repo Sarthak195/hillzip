@@ -185,7 +185,8 @@ size_t seqs_state_size(void);
 void seqs_state_get(void *d);
 void seqs_state_set(const void *s);
 
-int th_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n);
+/* Writes the compressed blocks through put (returns 0 on success). */
+int th_compress(const uint8_t *in, size_t n, int (*put)(const void *, size_t));
 /* in must have TH_SLACK readable bytes after in_n, out TH_SLACK writable bytes after out_n. */
 int th_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n);
 
