@@ -170,6 +170,71 @@ static size_t fmt_dt(uint8_t *out, int64_t v, unsigned kind) {
     return 19;
 }
 
+/* ---- numbers with a fixed prefix and suffix (kind 5): prefix, digits (zero padded to at least W), suffix ---- */
+typedef struct { uint8_t pre[24], suf[24]; unsigned prel, sufl, W; } affix;
+#define KIND_AFFIX 5
+static unsigned ndigits(uint64_t v) { unsigned n = 1; while (v >= 10) { v /= 10; n++; } return n; }
+static int classify_af(const uint8_t *p, size_t len, const affix *af, int64_t *val) {
+    if (!len) return CL_EMPTY;
+    if (len < af->prel + af->sufl + 1 || len - af->prel - af->sufl > 18) return CL_STR;
+    if (memcmp(p, af->pre, af->prel) || memcmp(p + len - af->sufl, af->suf, af->sufl)) return CL_STR;
+    size_t L = len - af->prel - af->sufl;
+    uint64_t v = 0;
+    for (size_t i = 0; i < L; i++) { unsigned d = (unsigned)(p[af->prel + i] - '0'); if (d > 9) return CL_STR; v = v * 10 + d; }
+    unsigned nd = ndigits(v);
+    if (L != (af->W > nd ? af->W : nd)) return CL_STR;
+    *val = (int64_t)v;
+    return CL_NUM;
+}
+static size_t fmt_af(uint8_t *out, int64_t v, const affix *af) {
+    if (v < 0) return 0;
+    uint64_t a = (uint64_t)v;
+    unsigned nd = ndigits(a), L = af->W > nd ? af->W : nd;
+    size_t o = 0;
+    memcpy(out, af->pre, af->prel); o = af->prel;
+    for (unsigned i = L; i > 0; i--) { out[o + i - 1] = (uint8_t)('0' + a % 10); a /= 10; }
+    o += L;
+    memcpy(out + o, af->suf, af->sufl);
+    return o + af->sufl;
+}
+/* the shape of the first non-empty field (around its last or its first digit run); the candidate that fits more of the
+ * first fields wins. Returns 1 with af filled. */
+static int sniff_af(const uint8_t *in, const uint32_t *fs, const uint32_t *fe, size_t R, affix *af) {
+    size_t i0 = 0;
+    while (i0 < R && fs[i0] == fe[i0]) i0++;
+    if (i0 == R) return 0;
+    const uint8_t *f = in + fs[i0];
+    size_t len = fe[i0] - fs[i0];
+    int bestn = -1;
+    for (int pass = 0; pass < 2; pass++) {
+        size_t a = len, b = len;
+        if (pass == 0) { /* last digit run */
+            size_t e = len;
+            while (e > 0 && !(f[e - 1] >= '0' && f[e - 1] <= '9')) e--;
+            if (!e) continue;
+            size_t s = e;
+            while (s > 0 && f[s - 1] >= '0' && f[s - 1] <= '9') s--;
+            a = s; b = e;
+        } else { /* first digit run */
+            size_t s = 0;
+            while (s < len && !(f[s] >= '0' && f[s] <= '9')) s++;
+            if (s == len) continue;
+            size_t e = s;
+            while (e < len && f[e] >= '0' && f[e] <= '9') e++;
+            a = s; b = e;
+        }
+        if (a > 24 || len - b > 24 || b - a > 18) continue;
+        affix t;
+        t.prel = (unsigned)a; t.sufl = (unsigned)(len - b);
+        memcpy(t.pre, f, a); memcpy(t.suf, f + b, len - b);
+        t.W = b - a > 1 && f[a] == '0' ? (unsigned)(b - a) : 0;
+        int cnt = 0;
+        for (size_t i = i0; i < R && i < i0 + 64; i++) { int64_t x; cnt += classify_af(in + fs[i], fe[i] - fs[i], &t, &x) == CL_NUM; }
+        if (cnt > bestn) { bestn = cnt; *af = t; }
+    }
+    return bestn >= 8;
+}
+
 /* ---- parsing the lines ---- */
 typedef struct {
     const uint8_t *in; size_t n;
@@ -271,7 +336,8 @@ static inline uint32_t ve(const cview *v, size_t i) { return FE(v->cx, v->rows ?
 typedef struct {
     uint8_t *cls, *sc;  /* per view row */
     int64_t *mv;        /* mantissa at the column's scale S */
-    unsigned S, dt;     /* dt: date kind (csvt dates), 0 for decimals */
+    unsigned S, dt;     /* dt: date kind (csvt dates), KIND_AFFIX, 0 for decimals */
+    affix af;
     size_t nnum, nempty;
 } col_t;
 
@@ -282,7 +348,7 @@ static void col_analyse(const cview *v, col_t *c, unsigned dt) {
     for (size_t r = 0; r < R; r++) {
         uint32_t a = vs(v, r), b = ve(v, r);
         int64_t m = 0; unsigned s = 0;
-        int k = dt ? classify_dt(v->cx->in + a, b - a, dt, &m) : classify(v->cx->in + a, b - a, &m, &s);
+        int k = dt == KIND_AFFIX ? classify_af(v->cx->in + a, b - a, &c->af, &m) : dt ? classify_dt(v->cx->in + a, b - a, dt, &m) : classify(v->cx->in + a, b - a, &m, &s);
         c->cls[r] = (uint8_t)k;
         if (k == CL_NUM) { c->mv[r] = m; c->sc[r] = (uint8_t)s; if (s > S) S = s; c->nnum++; }
         else if (k == CL_EMPTY) c->nempty++;
@@ -542,6 +608,21 @@ static int choose_form(const cview *v, col_t *c, const keyring *kr, int allow_ke
             break;
         }
     }
+    if (!isnum && R >= 8) { /* numbers with a prefix, suffix or zero padding */
+        uint32_t *fs = (uint32_t *)malloc(R * sizeof *fs), *fe = (uint32_t *)malloc(R * sizeof *fe);
+        if (!fs || !fe) { free(fs); free(fe); return -1; }
+        for (size_t i = 0; i < R; i++) { fs[i] = vs(v, i); fe[i] = ve(v, i); }
+        affix af;
+        int ok = sniff_af(v->cx->in, fs, fe, R, &af);
+        free(fs); free(fe);
+        if (ok) {
+            col_t save = *c;
+            c->af = af;
+            col_analyse(v, c, KIND_AFFIX);
+            isnum = c->nnum >= 8 && c->nnum * 10 >= 9 * (R - c->nempty);
+            if (!isnum) { save.af = af; *c = save; }
+        }
+    }
     d->form = F_TEXT; d->mode = M_ABS; d->keyslot = -1; d->rows = rs;
     bufw tx; memset(&tx, 0, sizeof tx);
     text_build(v, rs, &tx);
@@ -624,6 +705,7 @@ static int emit_form(const cview *v, const col_t *c, const fdec *d, const keyrin
     numst ns; memset(&ns, 0, sizeof ns);
     if (num_build(v, c, R, d->mode, d->mode == M_KEY ? &kr->ring[d->keyslot] : NULL, &ns) < 0) { numst_free(&ns); return -1; }
     bw_byte(mt, F_NUM); bw_byte(mt, ns.flags); bw_byte(mt, c->S | c->dt << 4); bw_byte(mt, d->mode);
+    if (c->dt == KIND_AFFIX) { bw_byte(mt, c->af.prel); bw_put(mt, c->af.pre, c->af.prel); bw_byte(mt, c->af.sufl); bw_put(mt, c->af.suf, c->af.sufl); bw_byte(mt, c->af.W); }
     if (d->mode == M_KEY) bw_var(mt, kr->colid[d->keyslot]);
     bw_var(mt, ns.rn); bw_byte(mt, ns.w);
     sl_add(sl, &ns.val, ns.w);
@@ -931,11 +1013,23 @@ int csvt_decode(const uint8_t *meta, size_t meta_n, const uint8_t *const *st, co
         } else if (form == F_NUM) {
             unsigned flags = rd_byte(&r), S = rd_byte(&r), mode = rd_byte(&r), dt = S >> 4;
             S &= 15;
+            affix af;
+            memset(&af, 0, sizeof af);
             uint64_t key = 0;
             if (mode == M_KEY) key = rd_var(&r);
+            if (dt == KIND_AFFIX) {
+                af.prel = rd_byte(&r);
+                if (af.prel > 24) goto done;
+                for (unsigned q = 0; q < af.prel; q++) af.pre[q] = (uint8_t)rd_byte(&r);
+                af.sufl = rd_byte(&r);
+                if (af.sufl > 24) goto done;
+                for (unsigned q = 0; q < af.sufl; q++) af.suf[q] = (uint8_t)rd_byte(&r);
+                af.W = rd_byte(&r);
+                if (af.W > 18) goto done;
+            }
             uint64_t rn = rd_var(&r);
             unsigned w = rd_byte(&r);
-            if (r.bad || flags > 7 || S > 9 || dt > 4 || (dt && S) || mode > M_KEY || w < 1 || w > 8 || rn > Rr) goto done;
+            if (r.bad || flags > 7 || S > 9 || dt > KIND_AFFIX || (dt && S) || mode > M_KEY || w < 1 || w > 8 || rn > Rr) goto done;
             if (mode == M_KEY && (keyed || key >= j || !keyv[key])) goto done;
             if (si >= nst) goto done;
             const uint8_t *vp = st[si];
@@ -946,7 +1040,7 @@ int csvt_decode(const uint8_t *meta, size_t meta_n, const uint8_t *const *st, co
             else if (rn != Rr) goto done;
             if (flags & 2) { if (si >= nst || stn[si] != rn) goto done; sp = st[si++]; }
             if (flags & 4) { if (si >= nst) goto done; strp = st[si]; strn = stn[si]; si++; }
-            buf = (uint8_t *)malloc((size_t)tlr + 32);
+            buf = (uint8_t *)malloc((size_t)tlr + 80);
             if (!buf) goto done;
             int64_t *kv = keyed ? NULL : (int64_t *)malloc(R * sizeof(int64_t));
             uint8_t *kc = keyed ? NULL : (uint8_t *)malloc(R);
@@ -967,18 +1061,19 @@ int csvt_decode(const uint8_t *meta, size_t meta_n, const uint8_t *const *st, co
                     unsigned t = sp ? sp[ri] : 0;
                     if (t > S) goto numbad;
                     ri++;
-                    if (o2 + 24 > tlr + 32) goto numbad;
-                    if (dt) { size_t fl = fmt_dt(buf + o2, (int64_t)v, dt); if (!fl) goto numbad; o2 += fl; }
+                    if (o2 + 72 > tlr + 80) goto numbad;
+                    if (dt == KIND_AFFIX) { size_t fl = fmt_af(buf + o2, (int64_t)v, &af); if (!fl) goto numbad; o2 += fl; }
+                    else if (dt) { size_t fl = fmt_dt(buf + o2, (int64_t)v, dt); if (!fl) goto numbad; o2 += fl; }
                     else o2 += fmt_num(buf + o2, (int64_t)v, S, t);
                     buf[o2++] = '\n';
                 } else if (c == CL_EMPTY) {
-                    if (o2 + 1 > tlr + 32) goto numbad;
+                    if (o2 + 1 > tlr + 80) goto numbad;
                     buf[o2++] = '\n';
                 } else if (c == CL_STR) {
                     const uint8_t *q = strp && strpos < strn ? memchr(strp + strpos, '\n', strn - strpos) : NULL;
                     if (!q) goto numbad;
                     size_t sl2 = (size_t)(q - strp) - strpos + 1;
-                    if (o2 + sl2 > tlr + 32) goto numbad;
+                    if (o2 + sl2 > tlr + 80) goto numbad;
                     memcpy(buf + o2, strp + strpos, sl2); o2 += sl2; strpos += sl2;
                 } else goto numbad;
             }
