@@ -40,11 +40,11 @@ void fse_build_ct(const uint16_t *norm, int alpha, int tlog, fct_t *ct) {
     for (int s = 0; s < alpha; s++) { cumul[s] = cum; cum += norm[s]; }
     for (uint32_t u = 0; u < L; u++) ct->st[cumul[tsym[u]]++] = (uint16_t)(L + u);
     for (int s = 0; s < alpha; s++) {
-        if (norm[s] == 0) { ct->dnb[s] = 0; ct->dfs[s] = 0; }
-        else if (norm[s] == 1) { ct->dnb[s] = (int32_t)(((uint32_t)tlog << 16) - L); ct->dfs[s] = total - 1; total++; }
+        if (norm[s] == 0) { ct->sy[s].dnb = 0; ct->sy[s].dfs = 0; }
+        else if (norm[s] == 1) { ct->sy[s].dnb = (int32_t)(((uint32_t)tlog << 16) - L); ct->sy[s].dfs = total - 1; total++; }
         else {
             uint32_t mb = (uint32_t)(tlog - highbit(norm[s] - 1u)), msp = (uint32_t)norm[s] << mb;
-            ct->dnb[s] = (int32_t)((mb << 16) - msp); ct->dfs[s] = total - norm[s]; total += norm[s];
+            ct->sy[s].dnb = (int32_t)((mb << 16) - msp); ct->sy[s].dfs = total - norm[s]; total += norm[s];
         }
     }
 }

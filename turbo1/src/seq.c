@@ -173,9 +173,10 @@ enum { TK_NEW, TK_REUSE, TK_RLE, TK_NONE };
 #define SYMBITS 7
 
 static inline uint32_t enc_state(const fct_t *ct, uint32_t x, uint32_t s, uint32_t *nbo) {
-    uint32_t nb = (uint32_t)((int32_t)x + ct->dnb[s]) >> 16;
+    const fsy_t y = ct->sy[s];
+    uint32_t nb = (uint32_t)((int32_t)x + y.dnb) >> 16;
     *nbo = nb;
-    return ct->st[(int32_t)(x >> nb) + ct->dfs[s]];
+    return ct->st[(int32_t)(x >> nb) + y.dfs];
 }
 
 #ifndef SQ_MAXLOG
@@ -273,9 +274,9 @@ int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, unsigned *mode) {
         const uint32_t i = n - 1, cl = qcl[i], cm = qcm[i], co = qco[i];
         PUT(s[i].ofv - obs[co], oxb[co]); PUT(s[i].ml - vbs[cm], vxb[cm]); FLUSH();
         PUT(s[i].ll - vbs[cl], vxb[cl]); FLUSH();
-        { uint32_t nb2 = (uint32_t)(t0->dnb[cl] + (1 << 15)) >> 16, value = (nb2 << 16) - (uint32_t)t0->dnb[cl]; x[0] = t0->st[(int32_t)(value >> nb2) + t0->dfs[cl]]; }
-        { uint32_t nb2 = (uint32_t)(t1->dnb[cm] + (1 << 15)) >> 16, value = (nb2 << 16) - (uint32_t)t1->dnb[cm]; x[1] = t1->st[(int32_t)(value >> nb2) + t1->dfs[cm]]; }
-        { uint32_t nb2 = (uint32_t)(t2->dnb[co] + (1 << 15)) >> 16, value = (nb2 << 16) - (uint32_t)t2->dnb[co]; x[2] = t2->st[(int32_t)(value >> nb2) + t2->dfs[co]]; }
+        { uint32_t nb2 = (uint32_t)(t0->sy[cl].dnb + (1 << 15)) >> 16, value = (nb2 << 16) - (uint32_t)t0->sy[cl].dnb; x[0] = t0->st[(int32_t)(value >> nb2) + t0->sy[cl].dfs]; }
+        { uint32_t nb2 = (uint32_t)(t1->sy[cm].dnb + (1 << 15)) >> 16, value = (nb2 << 16) - (uint32_t)t1->sy[cm].dnb; x[1] = t1->st[(int32_t)(value >> nb2) + t1->sy[cm].dfs]; }
+        { uint32_t nb2 = (uint32_t)(t2->sy[co].dnb + (1 << 15)) >> 16, value = (nb2 << 16) - (uint32_t)t2->sy[co].dnb; x[2] = t2->st[(int32_t)(value >> nb2) + t2->sy[co].dfs]; }
     }
     uint32_t x0 = x[0], x1 = x[1], x2 = x[2];
     for (uint32_t i = n - 1; i-- > 0;) {
@@ -289,8 +290,8 @@ int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, unsigned *mode) {
         const uint64_t b1 = (uint64_t)(s[i].ll - vbs[cl]) | b0 << vxb[cl];
         const unsigned nbb = vxb[cl] + nbo + nbm;
         const uint64_t b2 = b1 | (uint64_t)(x0 & ((1u << nbl) - 1)) << nbb;
-        PUT(a1, na1); FLUSH();
-        PUT(b2, nbb + nbl); FLUSH();
+        if (LIKELY(na1 + nbb + nbl <= 56)) { PUT(a1 | b2 << na1, na1 + nbb + nbl); FLUSH(); } /* one flush when it all fits */
+        else { PUT(a1, na1); FLUSH(); PUT(b2, nbb + nbl); FLUSH(); }
         x0 = sl; x1 = sm; x2 = so;
     }
     x[0] = x0; x[1] = x1; x[2] = x2;

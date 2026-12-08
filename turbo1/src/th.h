@@ -93,7 +93,8 @@ static inline uint32_t of_base(uint32_t c) {
 static inline int fse_alpha(int k) { return k == 0 ? TH_LL_ALPHA : k == 1 ? TH_ML_ALPHA : OF_ALPHA; }
 /* Decode entry: the symbol's value base and extra bit count are folded in, so a lookup yields the field directly. */
 typedef struct { uint32_t vbase; uint8_t xbits, nb; uint16_t nstate; } fd_t;
-typedef struct { uint16_t st[1 << FSE_MAXLOG]; int32_t dnb[FSE_MAXALPHA], dfs[FSE_MAXALPHA]; } fct_t;
+typedef struct { int32_t dnb, dfs; } fsy_t; /* per symbol, side by side: one load pair per lookup */
+typedef struct { uint16_t st[1 << FSE_MAXLOG]; fsy_t sy[FSE_MAXALPHA]; } fct_t;
 void fse_build_dt(const uint16_t *norm, int alpha, int tlog, int k, fd_t *dt);
 void fse_build_ct(const uint16_t *norm, int alpha, int tlog, fct_t *ct);
 

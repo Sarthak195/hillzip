@@ -157,18 +157,28 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode) {
     uint8_t *so[4];
     for (int k = 0; k < 4; k++) { sp[k] = scratch + (size_t)k * stride; so[k] = sp[k]; }
     const uint8_t *src[4] = { lit, lit + seg, lit + 2 * seg, lit + 3 * seg };
-    uint32_t g = cnt3 / 4;
+    /* five symbols per stream between flushes: 5 x 11 bits plus at most 7 left over fit the 64-bit container */
+    uint64_t b0 = 0, b1 = 0, b2 = 0, b3 = 0;
+    unsigned n0 = 0, n1 = 0, n2 = 0, n3 = 0;
+    uint8_t *o0 = so[0], *o1 = so[1], *o2 = so[2], *o3 = so[3];
+    const uint8_t *s0 = src[0], *s1 = src[1], *s2 = src[2], *s3 = src[3];
+    const uint32_t g = cnt3 / 5;
+#define E1(b, nb, c) do { const uint32_t e_ = ct[c]; (b) |= (uint64_t)(e_ & 0xFFFF) << (nb); (nb) += e_ >> 16; } while (0)
+#define FL(o, b, nb) do { memcpy((o), &(b), 8); (o) += (nb) >> 3; (b) >>= (nb) & ~7u; (nb) &= 7; } while (0)
     for (uint32_t j = 0; j < g; j++) {
-        for (int k = 0; k < 4; k++) {
-            const uint8_t *s = src[k] + 4 * j;
-            for (int m = 0; m < 4; m++) { uint32_t e = ct[s[m]]; sb[k] |= (uint64_t)(e & 0xFFFF) << sn[k]; sn[k] += e >> 16; }
-            so[k] = put_bits_flush(so[k], &sb[k], &sn[k]);
-        }
+        for (int m = 0; m < 5; m++) { E1(b0, n0, s0[m]); E1(b1, n1, s1[m]); E1(b2, n2, s2[m]); E1(b3, n3, s3[m]); }
+        FL(o0, b0, n0); FL(o1, b1, n1); FL(o2, b2, n2); FL(o3, b3, n3);
+        s0 += 5; s1 += 5; s2 += 5; s3 += 5;
     }
+#undef E1
+#undef FL
+    so[0] = o0; so[1] = o1; so[2] = o2; so[3] = o3;
+    sb[0] = b0; sb[1] = b1; sb[2] = b2; sb[3] = b3;
+    sn[0] = n0; sn[1] = n1; sn[2] = n2; sn[3] = n3;
     uint32_t cnts[4] = { seg, seg, seg, cnt3 };
     uint32_t sz[4];
     for (int k = 0; k < 4; k++) {
-        so[k] = enc_tail(so[k], sb[k], sn[k], src[k] + 4 * g, cnts[k] - 4 * g, ct);
+        so[k] = enc_tail(so[k], sb[k], sn[k], src[k] + 5 * g, cnts[k] - 5 * g, ct);
         sz[k] = (uint32_t)(so[k] - sp[k]);
     }
     /* header, sizes, streams (the streams move down: memmove, since the regions can overlap only forward) */
