@@ -24,13 +24,19 @@ static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONI
 #define F_HLOG 17 /* hash table, log2 entries of 4 bytes */
 #endif
 #ifndef F_MLS
-#define F_MLS 8 /* bytes hashed (4..8) */
+#define F_MLS 8 /* bytes hashed (4..8) at middle literal costs */
 #endif
 #ifndef F_M8B
 #define F_M8B 4096 /* bonus (1/16 bit) for a candidate of 8 or more bytes */
 #endif
 #ifndef F_LBMIN
 #define F_LBMIN 32 /* floor of the literal cost estimate (1/16 bit per byte) */
+#endif
+#ifndef F_LH
+#define F_LH 104 /* literal cost (1/16 bit per byte) from which F_MLH bytes are hashed: poorly compressible data (code, databases) gains from the shorter key */
+#endif
+#ifndef F_MLH
+#define F_MLH 7
 #endif
 #ifndef F_ML0
 #define F_ML0 4 /* bytes hashed when literals are cheap (below F_L8) */
@@ -45,7 +51,7 @@ static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONI
 #define F_KS2 4 /* and a second one this far on */
 #endif
 #ifndef F_SS
-#define F_SS 10 /* step grows by one every 2^F_SS literals since the last match */
+#define F_SS 8 /* step grows by one every 2^F_SS literals since the last match */
 #endif
 #ifndef F_SB
 #define F_SB 16 /* a match shorter than 8 must save more than F_SB + log2(distance) bits over coding its bytes as literals */
@@ -137,7 +143,7 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq1 *seqs, uint32_t fq
     uint32_t nseq = 0;
     const uint32_t lb16 = e->lb16;
     /* cheap literals: a match shorter than 8 bytes never pays, so the table keys on 8 bytes */
-    const unsigned hsh = lb16 < F_L8 ? 64 - 8 * F_ML0 : 64 - 8 * F_MLS;
+    const unsigned hsh = lb16 < F_L8 ? 64 - 8 * F_ML0 : lb16 >= F_LH ? 64 - 8 * F_MLH : 64 - 8 * F_MLS;
     uint8_t *lp = lits;
     while (ip < ilimit) {
         const uint8_t *mp;
