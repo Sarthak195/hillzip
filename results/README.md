@@ -9,6 +9,7 @@ Every measurement behind the [README](../README.md), and the results published b
 | [`r6/`](r6/) | Round 6: paca -10 on the training sample (`stats-pacac6-*.jsonl`, the per-domain reference), the trusted scorer's results for ultra and max after round 6a (`scoreall-fb453e7-*.json`) and on the re-based baseline before wave 6b (`scoreall-52e0e0e-*.json`), and round 6a's fuzz of ultra and max (`post/`) |
 | [`r7/`](r7/) | Round 7: fuzz of turbo and fast, and the x86-64 check of all four tracks (`post/`) |
 | [`r8/`](r8/) | Round 8: fuzz of turbo and turbo -1 after the merge (3c1588e) and of turbo -1 after the port of turbo's speed-ups (`post/fuzz-turbo1-5d07a56*`) |
+| [`r9/`](r9/) | Round 9a: the trusted scorer's results for ultra and max on main after the merge (`scoreall-b2aa59b-*.json`, the baselines after round 9a), fuzz of ultra (version 8), max (version 6), turbo and turbo -1 (now turbo's level 1, `hz c -1`), and the x86-64 check of all five tracks at b2aa59b (`post/`, 55 of 55) |
 | [`r6b/`](r6b/) | Wave 6b: the trusted scorer's result for ultra on main after the merge (`scoreall-652640c-ultra.json`, the baseline for round 9), fuzz of ultra at stream version 7 (652640c) and the x86-64 check of all five tracks at 652640c (`post/port.txt`: same bytes on both architectures and each decodes the other's, 100 of 100 cases) |
 | [`r1/`](r1/) to [`r4/`](r4/) | Rounds 1 to 4: scores, head-to-heads, fuzz and cross-arch logs |
 | [`final/`](final/) | The first submission's final run, including the one blind measurement (`summary.md`) |
