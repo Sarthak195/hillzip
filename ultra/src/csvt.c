@@ -238,7 +238,7 @@ static int sniff_af(const uint8_t *in, const uint32_t *fs, const uint32_t *fe, s
 /* ---- parsing the lines ---- */
 typedef struct {
     const uint8_t *in; size_t n;
-    unsigned delim, C;
+    unsigned delim, C, crlf; /* crlf: every line ends with CR LF; the CR is not part of the last field */
     size_t R, E, hl, tl;
     uint32_t *fst; /* R rows of C + 1 offsets: the start of each field, then the offset after the line's newline */
     size_t *eo, *el, *eg; /* exceptions: line start, length (without newline), regular rows since the previous one */
@@ -289,6 +289,16 @@ static int parse_text(cx_t *cx) {
     size_t L = 0;
     for (size_t i = b0; i < e;) { const uint8_t *q = memchr(p + i, '\n', e - i); i = (size_t)(q - p) + 1; L++; }
     if (L < 64) return 0;
+    {   /* CRLF line ends: the first lines all have one */
+        size_t i = b0; unsigned k = 0, nc = 0;
+        while (i < e && k < 32) {
+            const uint8_t *q = memchr(p + i, '\n', e - i);
+            size_t le = (size_t)(q - p);
+            nc += le > i && p[le - 1] == '\r';
+            k++; i = le + 1;
+        }
+        cx->crlf = nc == k;
+    }
     static const uint8_t dl[] = { ',', '\t', ';', '|' };
     unsigned bestd = 0, bestc = 0, bestm = 0;
     for (unsigned d = 0; d < sizeof dl; d++) {
@@ -297,7 +307,8 @@ static int parse_text(cx_t *cx) {
         while (i < e && ns < 256) {
             const uint8_t *q = memchr(p + i, '\n', e - i);
             size_t le = (size_t)(q - p);
-            unsigned c = split_line(p, i, le, dl[d], NULL, CSVT_MAXC);
+            int okl = !cx->crlf || (le > i && p[le - 1] == '\r');
+            unsigned c = okl ? split_line(p, i, le - cx->crlf, dl[d], NULL, CSVT_MAXC) : 0;
             if (ns == 0) c0 = c;
             if (c && c == c0) m++;
             ns++; i = le + 1;
@@ -316,8 +327,9 @@ static int parse_text(cx_t *cx) {
         const uint8_t *q = memchr(p + i, '\n', e - i);
         size_t le = (size_t)(q - p);
         uint32_t *st = cx->fst + R * (bestc + 1);
-        unsigned c = split_line(p, i, le, bestd, st, bestc);
-        if (c == bestc) { st[bestc] = (uint32_t)(le + 1); R++; gap++; }
+        int okl = !cx->crlf || (le > i && p[le - 1] == '\r');
+        unsigned c = okl ? split_line(p, i, le - cx->crlf, bestd, st, bestc) : 0;
+        if (c == bestc) { st[bestc] = (uint32_t)(le + 1 - cx->crlf); R++; gap++; }
         else { cx->eo[E] = i; cx->el[E] = le - i; cx->eg[E] = gap; E++; gap = 0; excb += le - i + 1; }
         i = le + 1;
     }
@@ -753,7 +765,7 @@ int csvt_encode(const uint8_t *in, size_t n, csvt_out *o) {
         for (size_t e = 0; e < cx.E; e++) { bw_var(&ms, cx.eg[e]); bw_put(&ms, in + cx.eo[e], cx.el[e]); bw_byte(&ms, '\n'); }
         sl_add(&sl, &ms, 0);
     }
-    bw_byte(&mt, cx.delim); bw_var(&mt, C); bw_var(&mt, R); bw_var(&mt, cx.E); bw_var(&mt, cx.hl); bw_var(&mt, cx.tl);
+    bw_byte(&mt, cx.delim | cx.crlf << 7); bw_var(&mt, C); bw_var(&mt, R); bw_var(&mt, cx.E); bw_var(&mt, cx.hl); bw_var(&mt, cx.tl);
     const size_t NS = R < FD_SAMPLE ? R : FD_SAMPLE;
     double est_text = 0, est_typed = 0;
     for (unsigned j = 0; j < C; j++) {
@@ -921,7 +933,8 @@ int csvt_decode(const uint8_t *meta, size_t meta_n, const uint8_t *const *st, co
     rdr r = { meta, meta_n, 0, 0 };
     rd_var(&r);
     for (unsigned i = 0; i < nst; i++) rd_var(&r);
-    unsigned delim = rd_byte(&r);
+    unsigned delim = rd_byte(&r), crlf = delim >> 7;
+    delim &= 127;
     uint64_t C = rd_var(&r), R = rd_var(&r), E = rd_var(&r), hl = rd_var(&r), tl = rd_var(&r);
     if (r.bad || C < 2 || C > CSVT_MAXC || R < 1 || R > n || E > n || hl > n || tl > n) return -1;
     const uint8_t *misc = st[0];
@@ -1127,11 +1140,11 @@ int csvt_decode(const uint8_t *meta, size_t meta_n, const uint8_t *const *st, co
     }
     if (si != nst) goto done;
     /* the output: head, rows (with the exceptions in place), tail */
-    if (hl + tl + sumtl > n) goto done;
+    if (hl + tl + sumtl + (crlf ? (size_t)R : 0) > n) goto done;
     {
         size_t excb = 0;
         for (uint64_t e = 0; e < E; e++) excb += el[e] + 1;
-        if (hl + tl + excb + sumtl != n) goto done;
+        if (hl + tl + excb + sumtl + (crlf ? (size_t)R : 0) != n) goto done;
         size_t o = 0;
         memcpy(out, misc, hl); o = hl;
         const uint8_t *cur[CSVT_MAXC];
@@ -1145,7 +1158,8 @@ int csvt_decode(const uint8_t *meta, size_t meta_n, const uint8_t *const *st, co
                     uint8_t c;
                     while ((c = *q++) != '\n') out[o++] = c;
                     cur[j] = q;
-                    out[o++] = j + 1 < C ? (uint8_t)delim : (uint8_t)'\n';
+                    if (j + 1 < C) out[o++] = (uint8_t)delim;
+                    else { if (crlf) out[o++] = '\r'; out[o++] = '\n'; }
                 }
             }
             rowsdone += rows;
