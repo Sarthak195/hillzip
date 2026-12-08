@@ -23,6 +23,10 @@ double tnow(void) { return now(); }
 #ifndef F_MLS
 #define F_MLS 6 /* bytes hashed (4..8) */
 #endif
+#ifndef F_WLOG
+#define F_WLOG 26 /* longest distance searched: 2^F_WLOG - 1 */
+#endif
+#define F_WMAX ((1u << F_WLOG) - 1u)
 #ifndef F_KS
 #define F_KS 2 /* the position indexed after a match start */
 #endif
@@ -109,11 +113,11 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint8_t *lit
             }
             if ((e0 >> 26) == g0) {
                 const uint32_t d = (pos - e0) & PMASK;
-                if (d - 1u < pos && rd32(ip - d) == (uint32_t)v0) { mp = ip - d; break; }
+                if (d - 1u < (pos < F_WMAX ? pos : F_WMAX) && rd32(ip - d) == (uint32_t)v0) { mp = ip - d; break; }
             }
             if ((e1 >> 26) == g1) {
                 const uint32_t d = (pos + 1 - e1) & PMASK;
-                if (d - 1u < pos + 1 && rd32(ip + 1 - d) == (uint32_t)v1) { ip++; mp = ip - d; break; }
+                if (d - 1u < (pos + 1 < F_WMAX ? pos + 1 : F_WMAX) && rd32(ip + 1 - d) == (uint32_t)v1) { ip++; mp = ip - d; break; }
             }
             ip += 2 + ((size_t)(ip - anchor) >> T_SS);
             if (ip >= ilimit) goto done;
