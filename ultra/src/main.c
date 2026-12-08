@@ -289,43 +289,39 @@ static int compress_light(uint8_t *in, size_t n, uint8_t **cout, size_t *coutn) 
     return 0;
 }
 
-/* Mode 3: typed columns of delimited text (csvt.h). Returns 1 with a container, 0 when the text is not tabular, -1 when out of memory. */
-static int csv_container(const uint8_t *in, size_t n, uint8_t **rc, size_t *rcn, unsigned *nstreams) {
-    csvt_out co;
-    clock_t t0 = clock();
-    int cr = csvt_encode(in, n, &co);
-    if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: csvt_encode %.3f s (%d)\n", (double)(clock() - t0) / CLOCKS_PER_SEC, cr);
-    if (cr <= 0) return cr;
-    uint8_t **cs = (uint8_t **)calloc(co.nst, sizeof *cs);
-    size_t *cl = (size_t *)calloc(co.nst, sizeof *cl), tot = 9 + 4 + co.meta_n + 5 * (size_t)co.nst;
+/* Mode 3: typed columns of delimited text (csvt.h). Codes the streams of co (freed) as containers: returns 0 and the
+ * container, -1 when out of memory. */
+static int csv_compress(csvt_out *co, uint8_t **rc, size_t *rcn) {
+    uint8_t **cs = (uint8_t **)calloc(co->nst, sizeof *cs);
+    size_t *cl = (size_t *)calloc(co->nst, sizeof *cl), tot = 9 + 4 + co->meta_n + 5 * (size_t)co->nst;
     if (!cs || !cl) return -1;
-    for (unsigned i = 0; i < co.nst; i++) {
-        if (co.st[i].n && (co.st[i].bin ? compress_light(co.st[i].p, co.st[i].n, &cs[i], &cl[i]) : compress_container(co.st[i].p, co.st[i].n, 0, &cs[i], &cl[i])) < 0) return -1;
+    for (unsigned i = 0; i < co->nst; i++) {
+        if (co->st[i].n && (co->st[i].bin ? compress_light(co->st[i].p, co->st[i].n, &cs[i], &cl[i]) : compress_container(co->st[i].p, co->st[i].n, 0, &cs[i], &cl[i])) < 0) return -1;
         tot += cl[i];
     }
     uint8_t *c = (uint8_t *)malloc(tot);
     if (!c) return -1;
-    memset(c, 0, 8); c[8] = 3; put32(c + 9, co.meta_n);
+    memset(c, 0, 8); c[8] = 3; put32(c + 9, co->meta_n);
     size_t o = 13;
-    memcpy(c + o, co.meta, co.meta_n); o += co.meta_n;
-    for (unsigned i = 0; i < co.nst; i++) {
+    memcpy(c + o, co->meta, co->meta_n); o += co->meta_n;
+    for (unsigned i = 0; i < co->nst; i++) {
         size_t v = cl[i];
         while (v >= 128) { c[o++] = (uint8_t)(v | 128); v >>= 7; }
         c[o++] = (uint8_t)v;
         if (cl[i]) memcpy(c + o, cs[i], cl[i]);
         o += cl[i];
         free(cs[i]);
-        if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: csv stream %u: %zu -> %zu\n", i, co.st[i].n, cl[i]);
+        if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: csv stream %u: %zu -> %zu\n", i, co->st[i].n, cl[i]);
     }
     free(cs); free(cl);
-    *nstreams = co.nst;
-    csvt_free(&co);
+    csvt_free(co);
     *rc = c; *rcn = o;
-    return 1;
+    return 0;
 }
 
 /* A slice of whole lines from the middle of the input, about CSV_SLICE bytes (*len 0: none). */
 #define CSV_SLICE ((size_t)192 << 10)
+#define CSV_SURE_RATIO 0.88 /* estimated typed over plain text of the columns, judged on samples: below this the generic coder is not tried */
 static size_t csv_slice(const uint8_t *in, size_t n, size_t *len) {
     size_t a = n / 2, b;
     const uint8_t *q = memchr(in + a, '\n', n - a);
@@ -341,31 +337,38 @@ static size_t csv_slice(const uint8_t *in, size_t n, size_t *len) {
 static int compress_container(uint8_t *in, size_t n, int allow_rec, uint8_t **cout, size_t *coutn) {
     uint8_t *rc = NULL; size_t rcn = 0; int sure = 0;
     if (allow_rec && n >= 4096 && !getenv("HZ_NOCSV")) {
-        int want = 2; /* 0 not tabular or not better, 1 typed columns only, 2 both are coded in full and the smaller one is kept */
-        if (n > 2 * CSV_SLICE) { /* both ways on a slice decide */
-            size_t sl, so = csv_slice(in, n, &sl);
-            if (sl) {
-                uint8_t *tc = NULL, *pc = NULL, *cp = (uint8_t *)malloc(sl); size_t tn = 0, pn = 0;
-                if (!cp) return -1;
-                unsigned nsl = 0;
-                int tr = csv_container(in + so, sl, &tc, &tn, &nsl);
-                if (tr < 0) return -1;
-                if (tr == 0) want = 0;
-                else {
-                    memcpy(cp, in + so, sl);
-                    if (compress_container(cp, sl, 0, &pc, &pn) < 0) return -1;
-                    if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: csv slice typed %zu, plain %zu\n", tn, pn);
-                    double te = (double)tn - 24.0 * nsl; /* the per-stream overhead does not grow with the data */
-                    want = te < 0.97 * (double)pn ? 1 : te > 1.03 * (double)pn ? 0 : 2;
+        csvt_out co;
+        clock_t t0 = clock();
+        int tr = csvt_encode(in, n, &co);
+        if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: csvt_encode %.3f s (%d) ratio %.3f\n", (double)(clock() - t0) / CLOCKS_PER_SEC, tr, tr == 1 ? co.ratio : 0.0);
+        if (tr < 0) return -1;
+        if (tr == 1) {
+            int want = 2; /* 1 typed columns only, 2 both are coded in full and the smaller one is kept, 0 the generic coder only */
+            if (co.ratio < CSV_SURE_RATIO) want = 1;
+            else if (n > 2 * CSV_SLICE) { /* both ways on a slice decide */
+                size_t sl, so = csv_slice(in, n, &sl);
+                if (sl) {
+                    csvt_out so_co;
+                    uint8_t *tc = NULL, *pc = NULL, *cp = (uint8_t *)malloc(sl); size_t tn = 0, pn = 0;
+                    if (!cp) return -1;
+                    int sr = csvt_encode(in + so, sl, &so_co);
+                    if (sr < 0) return -1;
+                    if (sr == 0) want = 0;
+                    else {
+                        unsigned nsl = so_co.nst;
+                        if (csv_compress(&so_co, &tc, &tn) < 0) return -1;
+                        memcpy(cp, in + so, sl);
+                        if (compress_container(cp, sl, 0, &pc, &pn) < 0) return -1;
+                        if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: csv slice typed %zu, plain %zu\n", tn, pn);
+                        double te = (double)tn - 24.0 * nsl; /* the per-stream overhead does not grow with the data */
+                        want = te < 0.97 * (double)pn ? 1 : te > 1.03 * (double)pn ? 0 : 2;
+                    }
+                    free(cp); free(tc); free(pc);
                 }
-                free(cp); free(tc); free(pc);
             }
-        }
-        if (want) {
-            unsigned nsf;
-            int cr = csv_container(in, n, &rc, &rcn, &nsf);
-            if (cr < 0) return -1;
-            sure = cr == 1 && want == 1;
+            if (want && csv_compress(&co, &rc, &rcn) < 0) return -1;
+            if (!want) csvt_free(&co);
+            sure = want == 1;
         }
     }
     if (rc) { /* typed columns found: the rec trial is skipped */ }

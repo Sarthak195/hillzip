@@ -198,22 +198,28 @@ static int parse_text(cx_t *cx) {
     return 1;
 }
 
+/* ---- column views ----
+ * A view is a column of the table seen through a list of rows (the rows a column's predictor missed), or all rows. */
+typedef struct { const cx_t *cx; unsigned j; size_t n; const uint32_t *rows; } cview;
+static inline uint32_t vs(const cview *v, size_t i) { return FS(v->cx, v->rows ? v->rows[i] : i, v->j); }
+static inline uint32_t ve(const cview *v, size_t i) { return FE(v->cx, v->rows ? v->rows[i] : i, v->j); }
+
 /* ---- column analysis ---- */
 typedef struct {
-    uint8_t *cls, *sc;  /* per row */
+    uint8_t *cls, *sc;  /* per view row */
     int64_t *mv;        /* mantissa at the column's scale S */
     unsigned S;
     size_t nnum, nempty;
 } col_t;
 
-static void col_analyse(const cx_t *cx, unsigned j, col_t *c) {
-    size_t R = cx->R;
+static void col_analyse(const cview *v, col_t *c) {
+    size_t R = v->n;
     unsigned S = 0;
     c->nnum = c->nempty = 0;
     for (size_t r = 0; r < R; r++) {
-        uint32_t a = FS(cx, r, j), b = FE(cx, r, j);
+        uint32_t a = vs(v, r), b = ve(v, r);
         int64_t m = 0; unsigned s = 0;
-        int k = classify(cx->in + a, b - a, &m, &s);
+        int k = classify(v->cx->in + a, b - a, &m, &s);
         c->cls[r] = (uint8_t)k;
         if (k == CL_NUM) { c->mv[r] = m; c->sc[r] = (uint8_t)s; if (s > S) S = s; c->nnum++; }
         else if (k == CL_EMPTY) c->nempty++;
@@ -229,9 +235,9 @@ static void col_analyse(const cx_t *cx, unsigned j, col_t *c) {
     }
 }
 
-/* ---- stream builders ---- */
-static void text_build(const cx_t *cx, unsigned j, size_t rs, bufw *o) {
-    for (size_t r = 0; r < rs; r++) { bw_put(o, cx->in + FS(cx, r, j), FE(cx, r, j) - FS(cx, r, j)); bw_byte(o, '\n'); }
+/* ---- stream builders (rows [0, rs) of a view) ---- */
+static void text_build(const cview *v, size_t rs, bufw *o) {
+    for (size_t r = 0; r < rs; r++) { bw_put(o, v->cx->in + vs(v, r), ve(v, r) - vs(v, r)); bw_byte(o, '\n'); }
 }
 
 typedef struct { bufw val, cls, scl, strs; unsigned w, flags; size_t rn; } numst;
@@ -281,7 +287,7 @@ static double planes_bits(const uint64_t *z, size_t m, unsigned *wout) {
     return bits;
 }
 
-static int num_build(const cx_t *cx, unsigned j, const col_t *c, size_t rs, int mode, const col_t *key, numst *o) {
+static int num_build(const cview *v, const col_t *c, size_t rs, int mode, const col_t *key, numst *o) {
     size_t m;
     uint64_t *z = num_values(c, rs, mode, key, &m);
     if (!z) return -1;
@@ -301,7 +307,7 @@ static int num_build(const cx_t *cx, unsigned j, const col_t *c, size_t rs, int 
         for (size_t r = 0; r < rs; r++) {
             if (c->cls[r] != CL_STR) continue;
             anystr = 1;
-            bw_put(&o->strs, cx->in + FS(cx, r, j), FE(cx, r, j) - FS(cx, r, j)); bw_byte(&o->strs, '\n');
+            bw_put(&o->strs, v->cx->in + vs(v, r), ve(v, r) - vs(v, r)); bw_byte(&o->strs, '\n');
         }
         if (anystr) o->flags |= 4;
     }
@@ -315,32 +321,36 @@ static int num_build(const cx_t *cx, unsigned j, const col_t *c, size_t rs, int 
 typedef struct { bufw dict, idx; unsigned card, w; } dictst;
 static void dictst_free(dictst *o) { free(o->dict.p); free(o->idx.p); memset(o, 0, sizeof *o); }
 
+static uint64_t fnv(const uint8_t *s, size_t len) {
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < len; i++) h = (h ^ s[i]) * 1099511628211ull;
+    return h ^ (h >> 29);
+}
+
 /* 1 built, 0 more than 65536 distinct fields, -1 out of memory */
-static int dict_build(const cx_t *cx, unsigned j, size_t rs, dictst *o) {
+static int dict_build(const cview *v, size_t rs, dictst *o) {
     size_t tsz = 1;
     while (tsz < 4 * (rs < 65537 ? rs : 65537)) tsz <<= 1;
     uint32_t *tab = (uint32_t *)calloc(tsz, sizeof *tab);
     uint32_t *eo = (uint32_t *)malloc(65536 * sizeof *eo), *el = (uint32_t *)malloc(65536 * sizeof *el);
     uint16_t *ids = (uint16_t *)malloc((rs ? rs : 1) * sizeof *ids);
     if (!tab || !eo || !el || !ids) { free(tab); free(eo); free(el); free(ids); return -1; }
+    const uint8_t *in = v->cx->in;
     unsigned card = 0;
     int rc = 1;
     for (size_t r = 0; r < rs; r++) {
-        const uint8_t *s = cx->in + FS(cx, r, j);
-        size_t len = FE(cx, r, j) - FS(cx, r, j);
-        uint64_t h = 1469598103934665603ull;
-        for (size_t i = 0; i < len; i++) h = (h ^ s[i]) * 1099511628211ull;
-        h ^= h >> 29;
-        size_t k = (size_t)h & (tsz - 1);
+        const uint8_t *s = in + vs(v, r);
+        size_t len = ve(v, r) - vs(v, r);
+        size_t k = (size_t)fnv(s, len) & (tsz - 1);
         for (;;) {
             uint32_t t = tab[k];
             if (!t) {
                 if (card >= 65536) { rc = 0; goto done; }
-                tab[k] = card + 1; eo[card] = FS(cx, r, j); el[card] = (uint32_t)len; ids[r] = (uint16_t)card; card++;
+                tab[k] = card + 1; eo[card] = vs(v, r); el[card] = (uint32_t)len; ids[r] = (uint16_t)card; card++;
                 bw_put(&o->dict, s, len); bw_byte(&o->dict, '\n');
                 break;
             }
-            if (el[t - 1] == len && !memcmp(cx->in + eo[t - 1], s, len)) { ids[r] = (uint16_t)(t - 1); break; }
+            if (el[t - 1] == len && !memcmp(in + eo[t - 1], s, len)) { ids[r] = (uint16_t)(t - 1); break; }
             k = (k + 1) & (tsz - 1);
         }
     }
@@ -362,12 +372,65 @@ static size_t trial_sz(const uint8_t *s, size_t n) {
     free(o);
     return on + 12;
 }
+static size_t bsz(const bufw *b) { return b->n ? trial_sz(b->p, b->n) : 0; }
 
 #define SAMPLE_BYTES 16384
-static size_t sample_rows(const cx_t *cx, unsigned j) {
+static size_t sample_rows(const cview *v) {
     size_t t = 0, r = 0;
-    while (r < cx->R && (t < SAMPLE_BYTES || r < 64)) { t += FE(cx, r, j) - FS(cx, r, j) + 1; r++; }
+    while (r < v->n && (t < SAMPLE_BYTES || r < 64)) { t += ve(v, r) - vs(v, r) + 1; r++; }
     return r;
+}
+
+/* ---- predictor: the value this column had the last time the key column showed the same field ---- */
+typedef struct { const uint8_t *kp, *vp; uint32_t kl, vl; uint64_t h; } fde;
+typedef struct { fde *t; size_t mask, cnt; } fdmap;
+static int fdm_init(fdmap *m) { m->mask = 1023; m->cnt = 0; m->t = (fde *)calloc(m->mask + 1, sizeof(fde)); return m->t ? 0 : -1; }
+static void fdm_free(fdmap *m) { free(m->t); m->t = NULL; }
+static fde *fdm_find(fdmap *m, const uint8_t *k, size_t kl, uint64_t h) { /* the entry of key k, or the empty slot where it goes */
+    size_t i = (size_t)h & m->mask;
+    while (m->t[i].kp && !(m->t[i].h == h && m->t[i].kl == kl && !memcmp(m->t[i].kp, k, kl))) i = (i + 1) & m->mask;
+    return &m->t[i];
+}
+static int fdm_set(fdmap *m, const uint8_t *k, size_t kl, uint64_t h, const uint8_t *vp, size_t vl) {
+    fde *e = fdm_find(m, k, kl, h);
+    if (!e->kp) {
+        if ((m->cnt + 1) * 2 > m->mask + 1) { /* grow, then find again */
+            fde *old = m->t; size_t on = m->mask + 1;
+            m->t = (fde *)calloc(on * 2, sizeof(fde));
+            if (!m->t) { m->t = old; return -1; }
+            m->mask = on * 2 - 1;
+            for (size_t i = 0; i < on; i++) if (old[i].kp) *fdm_find(m, old[i].kp, old[i].kl, old[i].h) = old[i];
+            free(old);
+            e = fdm_find(m, k, kl, h);
+        }
+        m->cnt++;
+    }
+    e->kp = k; e->kl = (uint32_t)kl; e->h = h; e->vp = vp; e->vl = (uint32_t)vl;
+    return 0;
+}
+
+/* Over the first n rows: how often column j repeats the value it last had with the same field of column k. Fills flags
+ * (1 = repeated) and the rows that missed, when given. Returns the hits, or -1 when out of memory. */
+static long fd_scan(const cx_t *cx, unsigned j, unsigned k, size_t n, uint8_t *flags, uint32_t *miss, size_t *nmiss) {
+    fdmap m;
+    if (fdm_init(&m) < 0) return -1;
+    long hits = 0;
+    size_t nm = 0;
+    for (size_t r = 0; r < n; r++) {
+        const uint8_t *kp = cx->in + FS(cx, r, k), *vp = cx->in + FS(cx, r, j);
+        size_t kl = FE(cx, r, k) - FS(cx, r, k), vl = FE(cx, r, j) - FS(cx, r, j);
+        uint64_t h = fnv(kp, kl);
+        fde *e = fdm_find(&m, kp, kl, h);
+        int hit = e->kp && e->vl == vl && !memcmp(e->vp, vp, vl);
+        hits += hit;
+        if (flags) flags[r] = (uint8_t)hit;
+        if (!hit && miss) miss[nm] = (uint32_t)r;
+        nm += !hit;
+        if (fdm_set(&m, kp, kl, h, vp, vl) < 0) { fdm_free(&m); return -1; }
+    }
+    if (nmiss) *nmiss = nm;
+    fdm_free(&m);
+    return hits;
 }
 
 /* ---- encoder ---- */
@@ -393,6 +456,111 @@ static int force_mode(void) {
     return 0;
 }
 
+typedef struct { int form, mode, keyslot; size_t cost, tcost, rows; } fdec; /* cost: trial bytes of the sample of `rows` rows */
+
+typedef struct { col_t ring[8]; unsigned colid[8], ncol; } keyring; /* the last numeric columns: delta keys */
+
+/* The form of a column view: text, dictionary or number (with its mode and key), judged on a sample. */
+static int choose_form(const cview *v, col_t *c, const keyring *kr, int allow_key, fdec *d) {
+    col_analyse(v, c);
+    size_t R = v->n, rs = sample_rows(v);
+    int fm = force_mode();
+    int isnum = c->nnum >= 8 && c->nnum * 10 >= 9 * (R - c->nempty);
+    d->form = F_TEXT; d->mode = M_ABS; d->keyslot = -1; d->rows = rs;
+    bufw tx; memset(&tx, 0, sizeof tx);
+    text_build(v, rs, &tx);
+    size_t tt = bsz(&tx);
+    free(tx.p);
+    d->cost = d->tcost = tt;
+    if (fm == 3) return 0;
+    if (isnum) {
+        size_t m = 0;
+        unsigned w;
+        uint64_t *z = num_values(c, R, M_ABS, NULL, &m);
+        if (!z) return -1;
+        double best = planes_bits(z, m, &w);
+        free(z);
+        z = num_values(c, R, M_DELTA, NULL, &m);
+        if (!z) return -1;
+        double bd = planes_bits(z, m, &w);
+        free(z);
+        int mode = M_ABS, keyslot = -1;
+        if (bd < best * 0.97) { best = bd; mode = M_DELTA; }
+        for (unsigned q = 1; allow_key && q <= 7 && q <= kr->ncol; q++) {
+            unsigned s = (kr->ncol - q) & 7;
+            if (kr->colid[s] == 255 || kr->ring[s].S != c->S) continue;
+            z = num_values(c, R, M_KEY, &kr->ring[s], &m);
+            if (!z) return -1;
+            double bk = planes_bits(z, m, &w);
+            free(z);
+            if (bk < best * 0.9) { best = bk; mode = M_KEY; keyslot = (int)s; }
+        }
+        numst ns; memset(&ns, 0, sizeof ns);
+        if (num_build(v, c, rs, mode, keyslot >= 0 ? &kr->ring[keyslot] : NULL, &ns) < 0) { numst_free(&ns); return -1; }
+        size_t st = bsz(&ns.val) + bsz(&ns.cls) + bsz(&ns.scl) + bsz(&ns.strs);
+        numst_free(&ns);
+#ifdef CSVT_DEBUG
+        if (getenv("HZ_CSVT_V")) fprintf(stderr, "col %u num mode %d S %u nnum %zu/%zu sample typed %zu text %zu\n", v->j, mode, c->S, c->nnum, R, st, tt);
+#endif
+        if (fm == 1 || st < tt) { d->form = F_NUM; d->mode = mode; d->keyslot = keyslot; d->cost = st; }
+        return 0;
+    }
+    dictst ds; memset(&ds, 0, sizeof ds);
+    int dr = dict_build(v, rs, &ds);
+    if (dr < 0) { dictst_free(&ds); return -1; }
+    if (dr == 1 && (fm == 1 || ds.card * 2 <= rs)) {
+        size_t st = bsz(&ds.dict) + bsz(&ds.idx);
+#ifdef CSVT_DEBUG
+        if (getenv("HZ_CSVT_V")) fprintf(stderr, "col %u dict card %u sample typed %zu text %zu\n", v->j, ds.card, st, tt);
+#endif
+        if (fm == 1 || st < tt) { d->form = F_DICT; d->cost = st; }
+    }
+    dictst_free(&ds);
+    return 0;
+}
+
+/* Builds the streams of a column view in its chosen form and writes the form's meta. Returns 0, -1 when out of memory;
+ * a dictionary of too many distinct fields falls back to text. */
+static int emit_form(const cview *v, const col_t *c, const fdec *d, const keyring *kr, bufw *mt, slist *sl, int *isnum) {
+    size_t R = v->n;
+    int form = d->form;
+    *isnum = 0;
+    if (form == F_DICT) {
+        dictst ds; memset(&ds, 0, sizeof ds);
+        int dr = dict_build(v, R, &ds);
+        if (dr < 0) { dictst_free(&ds); return -1; }
+        if (dr == 1) {
+            bw_byte(mt, F_DICT); bw_var(mt, ds.card); bw_byte(mt, ds.w);
+            sl_add(sl, &ds.dict, 0); sl_add(sl, &ds.idx, 1);
+            dictst_free(&ds);
+            return 0;
+        }
+        dictst_free(&ds);
+        form = F_TEXT;
+    }
+    if (form == F_TEXT) {
+        bufw tx; memset(&tx, 0, sizeof tx);
+        text_build(v, R, &tx);
+        bw_byte(mt, F_TEXT);
+        sl_add(sl, &tx, 0);
+        return 0;
+    }
+    numst ns; memset(&ns, 0, sizeof ns);
+    if (num_build(v, c, R, d->mode, d->mode == M_KEY ? &kr->ring[d->keyslot] : NULL, &ns) < 0) { numst_free(&ns); return -1; }
+    bw_byte(mt, F_NUM); bw_byte(mt, ns.flags); bw_byte(mt, c->S); bw_byte(mt, d->mode);
+    if (d->mode == M_KEY) bw_var(mt, kr->colid[d->keyslot]);
+    bw_var(mt, ns.rn); bw_byte(mt, ns.w);
+    sl_add(sl, &ns.val, 1);
+    if (ns.flags & 1) sl_add(sl, &ns.cls, 1);
+    if (ns.flags & 2) sl_add(sl, &ns.scl, 1);
+    if (ns.flags & 4) sl_add(sl, &ns.strs, 0);
+    numst_free(&ns);
+    *isnum = 1;
+    return 0;
+}
+
+#define FD_SAMPLE 4096
+
 int csvt_encode(const uint8_t *in, size_t n, csvt_out *o) {
     memset(o, 0, sizeof *o);
     if (n < 4096 || n >= 0xFFFFFFF0u) return 0;
@@ -406,15 +574,19 @@ int csvt_encode(const uint8_t *in, size_t n, csvt_out *o) {
     int rc = -1;
     slist sl; memset(&sl, 0, sizeof sl);
     bufw meta, mt; memset(&meta, 0, sizeof meta); memset(&mt, 0, sizeof mt); /* mt: the per-column part of the meta */
-    col_t cols[8]; /* the last numbers columns: keys */
-    unsigned ncol = 0;
-    memset(cols, 0, sizeof cols);
+    keyring kr;
+    memset(&kr, 0, sizeof kr);
+    memset(kr.colid, 0xFF, sizeof kr.colid);
+    col_t tmpc; memset(&tmpc, 0, sizeof tmpc); /* the columns' analysis of the predictor's view */
+    uint8_t *flags = (uint8_t *)malloc(R);
+    uint32_t *miss = (uint32_t *)malloc(R * sizeof *miss);
+    unsigned *cardS = (unsigned *)calloc(C, sizeof *cardS);
     for (unsigned k = 0; k < 8; k++) {
-        cols[k].cls = (uint8_t *)malloc(R); cols[k].sc = (uint8_t *)malloc(R); cols[k].mv = (int64_t *)malloc(R * sizeof(int64_t));
-        if (!cols[k].cls || !cols[k].sc || !cols[k].mv) goto done;
+        kr.ring[k].cls = (uint8_t *)malloc(R); kr.ring[k].sc = (uint8_t *)malloc(R); kr.ring[k].mv = (int64_t *)malloc(R * sizeof(int64_t));
+        if (!kr.ring[k].cls || !kr.ring[k].sc || !kr.ring[k].mv) goto done;
     }
-    unsigned colid[8]; /* column index of each ring slot, 255 = none (numeric columns only) */
-    memset(colid, 0xFF, sizeof colid);
+    tmpc.cls = (uint8_t *)malloc(R); tmpc.sc = (uint8_t *)malloc(R); tmpc.mv = (int64_t *)malloc(R * sizeof(int64_t));
+    if (!flags || !miss || !cardS || !tmpc.cls || !tmpc.sc || !tmpc.mv) goto done;
     /* stream 0: misc */
     {
         bufw ms; memset(&ms, 0, sizeof ms);
@@ -424,103 +596,110 @@ int csvt_encode(const uint8_t *in, size_t n, csvt_out *o) {
         sl_add(&sl, &ms, 0);
     }
     bw_byte(&mt, cx.delim); bw_var(&mt, C); bw_var(&mt, R); bw_var(&mt, cx.E); bw_var(&mt, cx.hl); bw_var(&mt, cx.tl);
+    const size_t NS = R < FD_SAMPLE ? R : FD_SAMPLE;
+    double est_text = 0, est_typed = 0;
     for (unsigned j = 0; j < C; j++) {
-        col_t *c = &cols[ncol & 7];
-        col_analyse(&cx, j, c);
+        col_t *c = &kr.ring[kr.ncol & 7];
+        cview v0 = { &cx, j, R, NULL };
+        fdec d0;
+        int cr = choose_form(&v0, c, &kr, 1, &d0);
+        if (cr < 0) goto done;
         size_t tl = 0;
         for (size_t r = 0; r < R; r++) tl += FE(&cx, r, j) - FS(&cx, r, j) + 1;
-        int fm = force_mode();
-        size_t rs = sample_rows(&cx, j);
-        int isnum = c->nnum >= 8 && c->nnum * 10 >= 9 * (R - c->nempty);
-        int form = F_TEXT, mode = M_ABS, keyslot = -1;
-        if (isnum) {
-            /* mode by order-0 cost of the planes: absolute, delta, delta to one of the earlier numeric columns */
-            size_t m;
-            unsigned w;
-            uint64_t *z = num_values(c, R, M_ABS, NULL, &m);
-            if (!z) goto done;
-            double best = planes_bits(z, m, &w);
-            free(z);
-            z = num_values(c, R, M_DELTA, NULL, &m);
-            if (!z) goto done;
-            double bd = planes_bits(z, m, &w);
-            free(z);
-            if (bd < best * 0.97) { best = bd; mode = M_DELTA; }
-            for (unsigned q = 1; q <= 7 && q <= ncol; q++) {
-                unsigned s = (ncol - q) & 7;
-                if (colid[s] == 255 || cols[s].S != c->S) continue;
-                z = num_values(c, R, M_KEY, &cols[s], &m);
-                if (!z) goto done;
-                double bk = planes_bits(z, m, &w);
-                free(z);
-                if (bk < best * 0.9) { best = bk; mode = M_KEY; keyslot = (int)s; }
+        {   /* distinct fields in the first rows */
+            size_t tsz = 1;
+            while (tsz < 4 * NS) tsz <<= 1;
+            uint32_t *tab = (uint32_t *)calloc(tsz, sizeof *tab);
+            if (!tab) goto done;
+            unsigned cnt = 0;
+            for (size_t r = 0; r < NS; r++) {
+                const uint8_t *s = in + FS(&cx, r, j);
+                size_t len = FE(&cx, r, j) - FS(&cx, r, j);
+                uint64_t h = fnv(s, len);
+                size_t k = (size_t)h & (tsz - 1);
+                for (;;) {
+                    uint32_t t = tab[k];
+                    if (!t) { tab[k] = (uint32_t)r + 1; cnt++; break; }
+                    const uint8_t *s2 = in + FS(&cx, t - 1, j);
+                    if (FE(&cx, t - 1, j) - FS(&cx, t - 1, j) == len && !memcmp(s2, s, len)) break;
+                    k = (k + 1) & (tsz - 1);
+                }
             }
-            /* typed against text on a sample */
-            numst ns; memset(&ns, 0, sizeof ns);
-            bufw tx; memset(&tx, 0, sizeof tx);
-            form = F_NUM;
-            if (fm == 0 || fm == 1) {
-                if (num_build(&cx, j, c, rs, mode, keyslot >= 0 ? &cols[keyslot] : NULL, &ns) < 0) { numst_free(&ns); goto done; }
-                text_build(&cx, j, rs, &tx);
-                size_t st = trial_sz(ns.val.p ? ns.val.p : (uint8_t *)"", ns.val.n) + trial_sz(ns.cls.p ? ns.cls.p : (uint8_t *)"", ns.cls.n) + trial_sz(ns.scl.p ? ns.scl.p : (uint8_t *)"", ns.scl.n) + trial_sz(ns.strs.p ? ns.strs.p : (uint8_t *)"", ns.strs.n);
-                size_t tt = trial_sz(tx.p, tx.n);
+            free(tab);
+            cardS[j] = cnt;
 #ifdef CSVT_DEBUG
-                if (getenv("HZ_CSVT_V")) fprintf(stderr, "col %u num mode %d S %u nnum %zu/%zu sample typed %zu text %zu\n", j, mode, c->S, c->nnum, R, st, tt);
+            if (getenv("HZ_CSVT_V")) fprintf(stderr, "col %u distinct %u of %zu\n", j, cnt, NS);
 #endif
-                if (fm == 0 && st >= tt) form = F_TEXT;
-            }
-            if (fm == 3) form = F_TEXT;
-            numst_free(&ns); free(tx.p);
-        } else if (fm != 3) {
-            dictst ds; memset(&ds, 0, sizeof ds);
-            int dr = dict_build(&cx, j, rs, &ds);
-            if (dr < 0) { dictst_free(&ds); goto done; }
-            if (dr == 1 && (fm == 1 || ds.card * 2 <= rs)) {
-                bufw tx; memset(&tx, 0, sizeof tx);
-                text_build(&cx, j, rs, &tx);
-                size_t st = trial_sz(ds.dict.p, ds.dict.n) + trial_sz(ds.idx.p, ds.idx.n), tt = trial_sz(tx.p, tx.n);
-#ifdef CSVT_DEBUG
-                if (getenv("HZ_CSVT_V")) fprintf(stderr, "col %u dict card %u sample typed %zu text %zu\n", j, ds.card, st, tt);
-#endif
-                if (fm == 1 || st < tt) form = F_DICT;
-                free(tx.p);
-            }
-            dictst_free(&ds);
         }
+        /* a predictor: an earlier column whose field tells this column's field */
+        int key = -1;
+        long khits = 0;
+        for (unsigned k = j, tried = 0; k-- > 0 && tried < 12;) {
+            if (cardS[k] < 2 || cardS[k] * 10 > NS * 7) continue;
+            tried++;
+            long h = fd_scan(&cx, j, k, NS, NULL, NULL, NULL);
+            if (h < 0) goto done;
+#ifdef CSVT_DEBUG
+            if (getenv("HZ_CSVT_V")) fprintf(stderr, "col %u cand key %u card %u hits %ld/%zu\n", j, k, cardS[k], h, NS);
+#endif
+            if (h > khits) { khits = h; key = (int)k; }
+        }
+        int keyed = 0;
+        double kper = 0;
+        size_t rj = R, rtl = tl;
+        cview vm = { &cx, j, R, NULL };
+        fdec dm = d0;
+        if (key >= 0 && khits * 10 >= (long)NS * 4 && force_mode() == 0) {
+            /* does coding only the misses (and a flag per row) pay? judged on the first rows */
+            size_t nm;
+            if (fd_scan(&cx, j, (unsigned)key, NS, flags, miss, &nm) < 0) goto done;
+            size_t fcost = trial_sz(flags, NS);
+            double per0 = (double)d0.cost / (double)d0.rows, per1 = 1e30;
+            if (nm >= 16) {
+                cview vs0 = { &cx, j, nm, miss };
+                fdec d1;
+                if (choose_form(&vs0, &tmpc, &kr, 0, &d1) < 0) goto done;
+                per1 = ((double)fcost + (double)d1.cost * (double)nm / (double)d1.rows) / (double)NS;
+            } else per1 = (double)fcost / (double)NS;
+#ifdef CSVT_DEBUG
+            if (getenv("HZ_CSVT_V")) fprintf(stderr, "col %u key %d hits %ld/%zu per-row plain %.3f keyed %.3f\n", j, key, khits, NS, per0, per1);
+#endif
+            if (per1 < 0.85 * per0) {
+                kper = per1;
+                size_t nmf;
+                if (fd_scan(&cx, j, (unsigned)key, R, flags, miss, &nmf) < 0) goto done;
+                vm.n = nmf; vm.rows = miss;
+                if (nmf >= 1) { /* all rows hit is impossible: the first row has nothing to repeat */
+                    if (choose_form(&vm, &tmpc, &kr, 0, &dm) < 0) goto done;
+                    keyed = 1; rj = nmf;
+                    rtl = 0;
+                    for (size_t i = 0; i < nmf; i++) rtl += ve(&vm, i) - vs(&vm, i) + 1;
+                }
+            }
+        }
+        est_text += (double)d0.tcost / (double)d0.rows * (double)R;
+        est_typed += (keyed ? kper : (double)d0.cost / (double)d0.rows) * (double)R;
         bw_var(&mt, tl);
-        if (form == F_TEXT) {
-            bufw tx; memset(&tx, 0, sizeof tx);
-            text_build(&cx, j, R, &tx);
-            bw_byte(&mt, F_TEXT);
-            sl_add(&sl, &tx, 0);
-        } else if (form == F_DICT) {
-            dictst ds; memset(&ds, 0, sizeof ds);
-            int dr = dict_build(&cx, j, R, &ds);
-            if (dr < 0) { dictst_free(&ds); goto done; }
-            if (dr == 0) { /* the full column has too many distinct fields: text */
-                bufw tx; memset(&tx, 0, sizeof tx);
-                text_build(&cx, j, R, &tx);
-                bw_byte(&mt, F_TEXT);
-                sl_add(&sl, &tx, 0);
-            } else {
-                bw_byte(&mt, F_DICT); bw_var(&mt, ds.card); bw_byte(&mt, ds.w);
-                sl_add(&sl, &ds.dict, 0); sl_add(&sl, &ds.idx, 1);
-            }
-            dictst_free(&ds);
+        int isnum = 0;
+        if (keyed) {
+            bufw fb; memset(&fb, 0, sizeof fb);
+            bw_put(&fb, flags, R);
+            bufw sub; memset(&sub, 0, sizeof sub);
+            slist ssl; memset(&ssl, 0, sizeof ssl);
+            if (emit_form(&vm, &tmpc, &dm, &kr, &sub, &ssl, &isnum) < 0) { free(fb.p); free(sub.p); goto done; }
+            /* meta: form byte | 0x80, key, rows, reduced text length, then the form's parameters */
+            bw_byte(&mt, sub.p[0] | 0x80); bw_var(&mt, (uint64_t)key); bw_var(&mt, rj); bw_var(&mt, rtl);
+            bw_put(&mt, sub.p + 1, sub.n - 1);
+            free(sub.p);
+            sl_add(&sl, &fb, 1);
+            for (unsigned i = 0; i < ssl.n; i++) { bufw t; t.p = ssl.v[i].p; t.n = t.cap = ssl.v[i].n; t.fail = 0; sl_add(&sl, &t, ssl.v[i].bin); }
+            free(ssl.v);
+            isnum = 0; /* values of a keyed column are not kept for delta keys */
         } else {
-            numst ns; memset(&ns, 0, sizeof ns);
-            if (num_build(&cx, j, c, R, mode, mode == M_KEY ? &cols[keyslot] : NULL, &ns) < 0) { numst_free(&ns); goto done; }
-            bw_byte(&mt, F_NUM); bw_byte(&mt, ns.flags); bw_byte(&mt, c->S); bw_byte(&mt, mode);
-            if (mode == M_KEY) bw_var(&mt, colid[keyslot]);
-            bw_var(&mt, ns.rn); bw_byte(&mt, ns.w);
-            sl_add(&sl, &ns.val, 1);
-            if (ns.flags & 1) sl_add(&sl, &ns.cls, 1);
-            if (ns.flags & 2) sl_add(&sl, &ns.scl, 1);
-            if (ns.flags & 4) sl_add(&sl, &ns.strs, 0);
-            numst_free(&ns);
+            if (emit_form(&v0, c, &d0, &kr, &mt, &sl, &isnum) < 0) goto done;
         }
-        if (form == F_NUM) { colid[ncol & 7] = j; ncol++; }
-        else colid[ncol & 7] = 255;
+        if (isnum) { kr.colid[kr.ncol & 7] = j; kr.ncol++; }
+        else kr.colid[kr.ncol & 7] = 255;
         if (sl.fail || mt.fail || sl.n > CSVT_MAXST) goto done;
     }
     /* meta: stream table, then the rest */
@@ -528,7 +707,7 @@ int csvt_encode(const uint8_t *in, size_t n, csvt_out *o) {
     for (unsigned i = 0; i < sl.n; i++) bw_var(&meta, sl.v[i].n);
     bw_put(&meta, mt.p, mt.n);
     if (meta.fail) goto done;
-    o->meta = meta.p; o->meta_n = meta.n; o->st = sl.v; o->nst = sl.n;
+    o->meta = meta.p; o->meta_n = meta.n; o->st = sl.v; o->nst = sl.n; o->ratio = est_text > 0 ? est_typed / est_text : 1.0;
     meta.p = NULL; sl.v = NULL;
     rc = 1;
     {   /* the decoder must reproduce the input */
@@ -549,7 +728,8 @@ int csvt_encode(const uint8_t *in, size_t n, csvt_out *o) {
     }
 done:
     if (rc != 1) csvt_free(o);
-    for (unsigned k = 0; k < 8; k++) { free(cols[k].cls); free(cols[k].sc); free(cols[k].mv); }
+    for (unsigned k = 0; k < 8; k++) { free(kr.ring[k].cls); free(kr.ring[k].sc); free(kr.ring[k].mv); }
+    free(tmpc.cls); free(tmpc.sc); free(tmpc.mv); free(flags); free(miss); free(cardS);
     if (sl.v) { for (unsigned i = 0; i < sl.n; i++) free(sl.v[i].p); free(sl.v); }
     free(meta.p); free(mt.p);
     cx_free(&cx);
@@ -590,7 +770,7 @@ int csvt_decode(const uint8_t *meta, size_t meta_n, const uint8_t *const *st, co
     if (hl + tl > mn) return -1;
     tbuf col[CSVT_MAXC];
     uint8_t own[CSVT_MAXC];
-    int64_t *keyv[CSVT_MAXC]; /* values of numeric columns used as keys (found out lazily: all numeric columns keep theirs when a later column keys on it) */
+    int64_t *keyv[CSVT_MAXC]; /* values of the 8 most recent numeric columns, for delta keys */
     uint8_t *keyc[CSVT_MAXC];
     memset(own, 1, sizeof own); memset(col, 0, sizeof col); memset(keyv, 0, sizeof keyv); memset(keyc, 0, sizeof keyc);
     size_t *eo = NULL, *el = NULL, *eg = NULL;
@@ -622,21 +802,35 @@ int csvt_decode(const uint8_t *meta, size_t meta_n, const uint8_t *const *st, co
         if (r.bad || tlen > n) goto done;
         sumtl += (size_t)tlen;
         if (sumtl > n) goto done;
+        int keyed = (form & 0x80) != 0;
+        form &= 0x7F;
+        uint64_t Rr = R, tlr = tlen, kcol = 0;
+        const uint8_t *flg = NULL;
+        if (keyed) {
+            kcol = rd_var(&r); Rr = rd_var(&r); tlr = rd_var(&r);
+            if (r.bad || kcol >= j || Rr < 1 || Rr > R || tlr > tlen || si >= nst || stn[si] != R) goto done;
+            flg = st[si++];
+            size_t zeros = 0;
+            for (size_t i = 0; i < R; i++) { if (flg[i] > 1) goto done; zeros += flg[i] == 0; }
+            if (zeros != Rr) goto done;
+        }
+        uint8_t *buf = NULL; /* the column's (reduced) fields */
+        int bown = 1;
         if (form == F_TEXT) {
-            if (si >= nst || stn[si] != tlen) goto done;
+            if (si >= nst || stn[si] != tlr) goto done;
             const uint8_t *tp = st[si];
             si++;
-            size_t cnt = 0; /* exactly R fields */
-            for (size_t i = 0; i < tlen; i++) cnt += tp[i] == '\n';
-            if (cnt != R || tp[tlen - 1] != '\n') goto done;
-            col[j].p = (uint8_t *)tp; own[j] = 0; /* read only: not freed */
+            size_t cnt = 0; /* exactly Rr fields */
+            for (size_t i = 0; i < tlr; i++) cnt += tp[i] == '\n';
+            if (cnt != Rr || tp[tlr - 1] != '\n') goto done;
+            buf = (uint8_t *)tp; bown = 0; /* read only: not freed */
         } else if (form == F_DICT) {
             uint64_t card = rd_var(&r);
             unsigned w = rd_byte(&r);
             if (r.bad || card < 1 || card > 65536 || w != (card > 256 ? 2u : 1u) || si + 2 > nst) goto done;
             const uint8_t *dp = st[si]; size_t dn = stn[si];
             const uint8_t *ip = st[si + 1];
-            if (stn[si + 1] != R * w) goto done;
+            if (stn[si + 1] != Rr * w) goto done;
             si += 2;
             uint32_t *eo2 = (uint32_t *)malloc(card * sizeof *eo2), *el2 = (uint32_t *)malloc(card * sizeof *el2);
             if (!eo2 || !el2) { free(eo2); free(el2); goto done; }
@@ -647,79 +841,115 @@ int csvt_decode(const uint8_t *meta, size_t meta_n, const uint8_t *const *st, co
                 eo2[k] = (uint32_t)pos; el2[k] = (uint32_t)((size_t)(q - dp) - pos); pos = (size_t)(q - dp) + 1; k++;
             }
             if (k != card || pos != dn) { free(eo2); free(el2); goto done; }
-            col[j].p = (uint8_t *)malloc((size_t)tlen + 1);
-            if (!col[j].p) { free(eo2); free(el2); goto done; }
+            buf = (uint8_t *)malloc((size_t)tlr + 1);
+            if (!buf) { free(eo2); free(el2); goto done; }
             size_t o2 = 0;
-            for (size_t i = 0; i < R; i++) {
-                unsigned id = ip[i] | (w == 2 ? (unsigned)ip[R + i] << 8 : 0u);
-                if (id >= card || o2 + el2[id] + 1 > tlen) { free(eo2); free(el2); goto done; }
-                memcpy(col[j].p + o2, dp + eo2[id], el2[id]); o2 += el2[id]; col[j].p[o2++] = '\n';
+            for (size_t i = 0; i < Rr; i++) {
+                unsigned id = ip[i] | (w == 2 ? (unsigned)ip[Rr + i] << 8 : 0u);
+                if (id >= card || o2 + el2[id] + 1 > tlr) { free(eo2); free(el2); free(buf); goto done; }
+                memcpy(buf + o2, dp + eo2[id], el2[id]); o2 += el2[id]; buf[o2++] = '\n';
             }
             free(eo2); free(el2);
-            if (o2 != tlen) goto done;
+            if (o2 != tlr) { free(buf); goto done; }
         } else if (form == F_NUM) {
             unsigned flags = rd_byte(&r), S = rd_byte(&r), mode = rd_byte(&r);
             uint64_t key = 0;
             if (mode == M_KEY) key = rd_var(&r);
             uint64_t rn = rd_var(&r);
             unsigned w = rd_byte(&r);
-            if (r.bad || flags > 7 || S > 9 || mode > M_KEY || w < 1 || w > 8 || rn > R) goto done;
-            if (mode == M_KEY && (key >= j || !keyv[key])) goto done;
+            if (r.bad || flags > 7 || S > 9 || mode > M_KEY || w < 1 || w > 8 || rn > Rr) goto done;
+            if (mode == M_KEY && (keyed || key >= j || !keyv[key])) goto done;
             if (si >= nst) goto done;
             const uint8_t *vp = st[si];
             if (stn[si] != rn * w) goto done;
             si++;
             const uint8_t *cp = NULL, *sp = NULL, *strp = NULL; size_t strn = 0;
-            if (flags & 1) { if (si >= nst || stn[si] != R) goto done; cp = st[si++]; }
-            else if (rn != R) goto done;
+            if (flags & 1) { if (si >= nst || stn[si] != Rr) goto done; cp = st[si++]; }
+            else if (rn != Rr) goto done;
             if (flags & 2) { if (si >= nst || stn[si] != rn) goto done; sp = st[si++]; }
             if (flags & 4) { if (si >= nst) goto done; strp = st[si]; strn = stn[si]; si++; }
-            col[j].p = (uint8_t *)malloc((size_t)tlen + 32);
-            if (!col[j].p) goto done;
-            /* does a later column key on this one? the meta is parsed in order, so keep the values of every numeric column
-             * when the encoder can use them: it records nothing, so keep them for the 8 most recent numeric columns */
-            int64_t *kv = (int64_t *)malloc(R * sizeof(int64_t));
-            uint8_t *kc = (uint8_t *)malloc(R);
-            if (!kv || !kc) { free(kv); free(kc); goto done; }
+            buf = (uint8_t *)malloc((size_t)tlr + 32);
+            if (!buf) goto done;
+            int64_t *kv = keyed ? NULL : (int64_t *)malloc(R * sizeof(int64_t));
+            uint8_t *kc = keyed ? NULL : (uint8_t *)malloc(R);
+            if (!keyed && (!kv || !kc)) { free(kv); free(kc); free(buf); goto done; }
             size_t o2 = 0, ri = 0, strpos = 0;
             uint64_t prev = 0;
-            for (size_t i = 0; i < R; i++) {
+            for (size_t i = 0; i < Rr; i++) {
                 unsigned c = cp ? cp[i] : CL_NUM;
-                kc[i] = (uint8_t)c;
+                if (kc) kc[i] = (uint8_t)c;
                 if (c == CL_NUM) {
-                    if (ri >= rn) { free(kv); free(kc); goto done; }
+                    if (ri >= rn) goto numbad;
                     uint64_t z = 0;
                     for (unsigned p = 0; p < w; p++) z |= (uint64_t)vp[p * rn + ri] << (8 * p);
                     uint64_t pred = mode == M_DELTA ? prev : mode == M_KEY ? (keyc[key][i] == CL_NUM ? (uint64_t)keyv[key][i] : prev) : 0;
                     uint64_t v = zz_dec(z, pred);
                     prev = v;
-                    kv[i] = (int64_t)v;
+                    if (kv) kv[i] = (int64_t)v;
                     unsigned t = sp ? sp[ri] : 0;
-                    if (t > S) { free(kv); free(kc); goto done; }
+                    if (t > S) goto numbad;
                     ri++;
-                    if (o2 + 24 > tlen + 32) { free(kv); free(kc); goto done; }
-                    o2 += fmt_num(col[j].p + o2, (int64_t)v, S, t);
-                    col[j].p[o2++] = '\n';
+                    if (o2 + 24 > tlr + 32) goto numbad;
+                    o2 += fmt_num(buf + o2, (int64_t)v, S, t);
+                    buf[o2++] = '\n';
                 } else if (c == CL_EMPTY) {
-                    if (o2 + 1 > tlen + 32) { free(kv); free(kc); goto done; }
-                    col[j].p[o2++] = '\n';
+                    if (o2 + 1 > tlr + 32) goto numbad;
+                    buf[o2++] = '\n';
                 } else if (c == CL_STR) {
                     const uint8_t *q = strp && strpos < strn ? memchr(strp + strpos, '\n', strn - strpos) : NULL;
-                    if (!q) { free(kv); free(kc); goto done; }
+                    if (!q) goto numbad;
                     size_t sl2 = (size_t)(q - strp) - strpos + 1;
-                    if (o2 + sl2 > tlen + 32) { free(kv); free(kc); goto done; }
-                    memcpy(col[j].p + o2, strp + strpos, sl2); o2 += sl2; strpos += sl2;
-                } else { free(kv); free(kc); goto done; }
+                    if (o2 + sl2 > tlr + 32) goto numbad;
+                    memcpy(buf + o2, strp + strpos, sl2); o2 += sl2; strpos += sl2;
+                } else goto numbad;
             }
-            if (ri != rn || strpos != strn || o2 != tlen) { free(kv); free(kc); goto done; }
-            keyv[j] = kv; keyc[j] = kc;
-            /* free keys that fell out of the ring of 8 numeric columns */
-            {
-                unsigned cnt = 0;
+            if (ri != rn || strpos != strn || o2 != tlr) {
+            numbad:
+                free(kv); free(kc); free(buf);
+                goto done;
+            }
+            if (!keyed) {
+                keyv[j] = kv; keyc[j] = kc;
+                unsigned cnt = 0; /* keep the values of the 8 most recent numeric columns */
                 for (unsigned q = j + 1; q-- > 0;) if (keyv[q]) { if (++cnt > 8) { free(keyv[q]); free(keyc[q]); keyv[q] = NULL; keyc[q] = NULL; } }
             }
         } else goto done;
-        col[j].n = (size_t)tlen;
+        if (!keyed) { col[j].p = buf; own[j] = (uint8_t)bown; col[j].n = (size_t)tlen; continue; }
+        /* a predicted column: each field is either the next of the reduced fields, or the field this column last had
+         * with the same field of the key column */
+        {
+            uint8_t *fb = (uint8_t *)malloc((size_t)tlen + 1);
+            fdmap m;
+            if (!fb || fdm_init(&m) < 0) { free(fb); if (bown) free(buf); goto done; }
+            const uint8_t *kp = col[kcol].p, *rp = buf;
+            size_t o2 = 0, ro = 0;
+            int bad = 0;
+            for (size_t i = 0; i < R && !bad; i++) {
+                const uint8_t *kq = kp < col[kcol].p + col[kcol].n ? memchr(kp, '\n', (size_t)(col[kcol].p + col[kcol].n - kp)) : NULL;
+                if (!kq) { bad = 1; break; }
+                size_t kl = (size_t)(kq - kp);
+                uint64_t h = fnv(kp, kl);
+                const uint8_t *vp; size_t vl;
+                if (flg[i]) {
+                    fde *e = fdm_find(&m, kp, kl, h);
+                    if (!e->kp) { bad = 1; break; }
+                    vp = e->vp; vl = e->vl;
+                } else {
+                    const uint8_t *q = memchr(rp, '\n', (size_t)(buf + tlr - rp));
+                    if (!q) { bad = 1; break; }
+                    vp = rp; vl = (size_t)(q - rp); rp = q + 1; ro++;
+                }
+                if (o2 + vl + 1 > tlen) { bad = 1; break; }
+                memcpy(fb + o2, vp, vl);
+                if (fdm_set(&m, kp, kl, h, fb + o2, vl) < 0) { bad = 1; break; }
+                o2 += vl; fb[o2++] = '\n';
+                kp = kq + 1;
+            }
+            fdm_free(&m);
+            if (bown) free(buf);
+            if (bad || o2 != tlen || ro != Rr || rp != buf + tlr) { free(fb); goto done; }
+            col[j].p = fb; own[j] = 1; col[j].n = (size_t)tlen;
+        }
     }
     if (si != nst) goto done;
     /* the output: head, rows (with the exceptions in place), tail */
