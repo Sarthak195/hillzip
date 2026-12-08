@@ -744,7 +744,7 @@ static int choose_form(const cview *v, col_t *c, const keyring *kr, int allow_ke
             break;
         }
     }
-    if (!isnum && R >= 8) { /* numbers with a prefix, suffix or zero padding */
+    if ((!isnum || (c->dt == 0 && c->S == 0 && c->nnum * 100 < 99 * (R - c->nempty))) && R >= 8) { /* numbers with a prefix, suffix or zero padding */
         uint32_t *fs = (uint32_t *)malloc(R * sizeof *fs), *fe = (uint32_t *)malloc(R * sizeof *fe);
         if (!fs || !fe) { free(fs); free(fe); return -1; }
         for (size_t i = 0; i < R; i++) { fs[i] = vs(v, i); fe[i] = ve(v, i); }
@@ -753,10 +753,14 @@ static int choose_form(const cview *v, col_t *c, const keyring *kr, int allow_ke
         free(fs); free(fe);
         if (ok) {
             col_t save = *c;
+            int wasnum = isnum;
             c->af = af;
             col_analyse(v, c, KIND_AFFIX);
             isnum = c->nnum >= 8 && c->nnum * 10 >= 9 * (R - c->nempty);
-            if (!isnum) { save.af = af; *c = save; }
+            if (!isnum || (wasnum && c->nnum <= save.nnum)) { /* the plain numbers fit as well or better */
+                *c = save; isnum = wasnum;
+                col_analyse(v, c, wasnum ? 0 : c->dt); /* the arrays hold the affix analysis */
+            }
         }
     }
     d->form = F_TEXT; d->mode = M_ABS; d->keyslot = d->keyslot2 = -1; d->rows = rs; d->isnum = isnum;
