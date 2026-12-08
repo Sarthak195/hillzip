@@ -31,7 +31,7 @@ double tnow(void) { return now(); }
 #define F_KS 2 /* the position indexed after a match start */
 #endif
 #ifndef T_SS
-#define T_SS 7 /* step grows by one every 2^T_SS literals since the last match */
+#define T_SS 6 /* step grows by one every 2^T_SS literals since the last match */
 #endif
 #ifndef T_SBR
 #define T_SBR 8 /* the same at a repeat offset distance */
