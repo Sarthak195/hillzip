@@ -24,9 +24,6 @@ double tnow(void) { return now(); }
 #ifndef F_MLS
 #define F_MLS 7 /* bytes hashed (4..8) */
 #endif
-#ifndef F_REP2
-#define F_REP2 2 /* the repeat offset is checked at ip + 1 and, 2: also at ip + 2 before the candidate of ip + 1, 1: at ip */
-#endif
 #ifndef F_L8
 #define F_L8 52 /* literal cost (1/16 bit per byte) below which 8 bytes are hashed */
 #endif
@@ -119,10 +116,9 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint32_t fq[
             T[h0] = (pos & PMASK) | g0 << F_PB;
             const uint32_t e1 = T[h1];
             T[h1] = ((pos + 1) & PMASK) | g1 << F_PB;
-#if F_REP2 == 1
-            if (pos >= rep0 && (uint32_t)v0 == rd32(ip - rep0)) { mlen = 4 + count(ip + 4, ip + 4 - rep0, iend); ofv = 0; goto emit; }
-#endif
-            if (pos + 1 >= rep0 && (uint32_t)v1 == rd32(ip + 1 - rep0)) { /* repeat offset at the next byte */
+            /* repeat offset at ip + 1 and ip + 2 (rep0 <= pos + 1 always: it is 1 at the start, then a distance already coded) */
+            const uint64_t vr = rd64(ip + 1 - rep0);
+            if ((uint32_t)v1 == (uint32_t)vr) {
                 ip++;
                 mlen = 4 + count(ip + 4, ip + 4 - rep0, iend);
                 ofv = 0;
@@ -141,14 +137,12 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint32_t fq[
                     if (m8 >= 4 && m8 * lb16 + (m8 >> 3) * 4096 >= MTHR(d)) { mp = ip - d; mlen = m8; break; }
                 }
             }
-#if F_REP2 == 2
-            if (pos + 2 >= rep0 && (uint32_t)(v1 >> 8) == rd32(ip + 2 - rep0)) { /* repeat offset two bytes on */
+            if ((uint32_t)(v1 >> 8) == (uint32_t)(vr >> 8)) { /* repeat offset two bytes on, checked before the candidate of ip + 1 */
                 ip += 2;
                 mlen = 4 + count(ip + 4, ip + 4 - rep0, iend);
                 ofv = 0;
                 goto emit;
             }
-#endif
             if ((e1 >> F_PB) == g1) {
                 const uint32_t d = (pos + 1 - e1) & PMASK;
                 if (d - 1u < pos + 1) {
