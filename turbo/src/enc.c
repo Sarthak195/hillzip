@@ -237,17 +237,18 @@ int th_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n, uint3
     if (n > 0xFFFFFFF0u) return -1;
     enc_t e;
     e.base = in; e.rep[0] = 1; e.rep[1] = 4; e.rep[2] = 8; e.lb16 = 96;
-    /* one zeroed region: the hash tables, then the output buffer (the first huge page holds both for a small output). It is never
-     * freed: the process ends after one stream, and the caller must not free *out. */
+    /* one zeroed region: the hash tables, the per-block scratch (sequences, literals, saved coder states), then the output buffer (the first
+     * huge page holds the tables and the scratch, and the start of the output). It is never freed: the process ends after one stream,
+     * and the caller must not free *out. */
+#define AL64(x) (((size_t)(x) + 63) & ~(size_t)63)
     const size_t tbytes = ((size_t)4 << T_LOG8) + ((size_t)4 << T_LOG4), ocap = n + (n >> 4) + (4u << 20);
-    uint8_t *t8 = (uint8_t *)tbl_alloc(tbytes + ocap);
+    const size_t seqb = AL64(sizeof(th_seq) * (TH_BLOCK / 3 + 16)), litb = AL64(TH_BLOCK + 64), lstb = AL64(lits_state_size()), sstb = AL64(seqs_state_size());
+    uint8_t *t8 = (uint8_t *)tbl_alloc(tbytes + seqb + litb + lstb + sstb + ocap);
     if (!t8) return -1;
     e.t8 = (uint32_t *)t8; e.t4 = (uint32_t *)(t8 + ((size_t)4 << T_LOG8));
-    ob.p = t8 + tbytes; ob.cap = ocap; ob.fixed = 1;
-    th_seq *seqs = (th_seq *)malloc(sizeof(th_seq) * (TH_BLOCK / 3 + 16));
-    uint8_t *lits = (uint8_t *)malloc(TH_BLOCK + 64);
-    uint8_t *lst = (uint8_t *)malloc(lits_state_size()), *sst = (uint8_t *)malloc(seqs_state_size());
-    if (!seqs || !lits || !lst || !sst) goto fail;
+    th_seq *seqs = (th_seq *)(t8 + tbytes);
+    uint8_t *lits = (uint8_t *)seqs + seqb, *lst = lits + litb, *sst = lst + lstb;
+    ob.p = sst + sstb; ob.cap = ocap; ob.fixed = 1;
     seqs_reset(); lits_reset();
     size_t raw_at = 0, raw_n = 0;
     for (size_t bs = 0; bs < n;) {
@@ -306,10 +307,8 @@ int th_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n, uint3
 #ifdef T_PROF
     fprintf(stderr, "parse %.3f emit %.3f (lits %.3f seqs %.3f) nseq %zu nlits %zu iters %zu\n", tt[0], tt[1], tt[2], tt[3], cn_seq, cn_lit, cn_it);
 #endif
-    free(seqs); free(lits); free(lst); free(sst);
     *out = ob.p; *out_n = ob.n; *crc_out = crc;
     return 0;
 fail:
-    free(seqs); free(lits); free(lst); free(sst);
     return -1;
 }
