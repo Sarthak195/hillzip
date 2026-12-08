@@ -2,9 +2,10 @@
  *
  * Image payload (kind 1): byte 1, varint region offset, varint samples m, varint row width w, flags byte (bit 0 big-endian,
  * bit 1 signed, bits 2-3 context coarsening cs, bits 4-6 predictor mode, bit 7 intensity contexts), byte shift, varint low
- * bits, with intensity contexts the varint thresholds t0 and t1, then the body: varint value dictionary size D (0: none) and
- * its D values (the first, then the gaps minus one), varint length of the rANS stream, the rANS stream (sbe_mc: the
- * residual buckets, one table per context), then the raw bits of the residuals (LSB first, to the end of the payload).
+ * bits, with intensity contexts the varint thresholds t0 and t1, then the body: the value dictionaries (varint kind dk: 0 none,
+ * 1 one for the image, 2 one per chunk of rows; the layouts are given at img_encode), varint length of the rANS stream, the
+ * rANS stream (sbe_mc: the residual buckets, one table per context), then the raw bits of the residuals (LSB first, to the end
+ * of the payload).
  *
  * A sample is read in the stated byte order, flipped to a signed order when signed, and shifted right by `shift` (the
  * low bits are the same constant `low` in every sample); with a dictionary it is then replaced by its rank among the values
@@ -40,10 +41,17 @@
 #define IMG_GAP 4            /* windows that may separate good ones in a region */
 #define IMG_DICTMAX 8192 /* largest value dictionary */
 #define NTAP 14
+#define CK_PEN_BITS 1.0 /* bits per row of a chunk, in the search for the chunk boundaries */
+#define CK_DW 0.6       /* weight of the dictionary bytes there (the later chunks code theirs as a delta) */
 
 typedef struct { unsigned w, be, sg, shift, low, mode, cs, ic, t0, t1; } ip_t;
 /* intensity context: the predicted value's class (above the thresholds t0, t1) multiplies the contexts by icm (3), else icm is 1 */
-typedef struct { int t0, t1; unsigned icm; } icp_t;
+typedef struct {
+    int t0, t1; unsigned icm;
+    /* per-chunk value dictionaries (cbd not NULL): the chunk boundaries (chunk c is samples cbd[c]..cbd[c+1]), the largest rank and
+     * the intensity thresholds of each chunk, and the chunks' dictionaries (cdv, chunk c is cdv[cdo[c]..cdo[c+1])) */
+    const size_t *cbd; const unsigned *cmx; const int *ct0, *ct1; const uint16_t *cdv; const size_t *cdo;
+} icp_t;
 
 typedef struct { unsigned hyp, tz; size_t blk; } fp_t;
 struct num_plan { int kind; size_t off, m, n; unsigned esz; ip_t ip; fp_t fp; };
@@ -210,12 +218,31 @@ static inline uint32_t rb_get(rbits *b, unsigned n) { /* n <= 16 */
     return r;
 }
 
-/* X and R are offset so that X[-k], R[-k] (k up to 2 * w + 8) exist and are zero. Encoder: X holds the samples, sym/cx
- * receive the buckets and context classes, rawp the raw bits (written LSB first, *rawn bytes). Decoder: X is filled in,
- * symbols come from mc and raw bits from rb. */
-static inline __attribute__((always_inline)) void img_loop(int dec, int mode, unsigned w, unsigned maxv, uint16_t *X, uint16_t *R, size_t m,
+/* When the chunks of the image have their own dictionaries, the neighbours of the first rows of a chunk (ranks in the previous
+ * chunk's dictionary) are replaced by the nearest ranks of the new one, in the working array X (the samples themselves stay in O). */
+static __attribute__((noinline)) void chunk_switch(uint16_t *X, size_t i, unsigned w, const icp_t *ic, size_t ci) {
+    const uint16_t *od = ic->cdv + ic->cdo[ci - 1], *nw = ic->cdv + ic->cdo[ci];
+    size_t on = ic->cdo[ci] - ic->cdo[ci - 1], nn = ic->cdo[ci + 1] - ic->cdo[ci];
+    size_t span = 3 * (size_t)w + 8, lo = i > span ? i - span : 0;
+    if (!nn) return;
+    for (size_t k = lo; k < i; k++) {
+        unsigned r = X[k], v = r < on ? od[r] : 0;
+        size_t a = 0, b = nn;
+        while (a < b) { size_t md = (a + b) >> 1; if (nw[md] < v) a = md + 1; else b = md; }
+        if (a == nn) a = nn - 1; else if (a > 0 && v - nw[a - 1] <= nw[a] - v) a--;
+        X[k] = (uint16_t)a;
+    }
+}
+
+/* X (the working array) and R are offset so that X[-k], R[-k] (k up to 2 * w + 8) exist and are zero. O holds the samples
+ * (the encoder reads them from it, the decoder writes them to it); O is X unless the chunks have dictionaries. Encoder: sym/cx
+ * receive the buckets and context classes, rawp the raw bits (written LSB first, *rawn bytes). Decoder: symbols come from mc and
+ * raw bits from rb. */
+static inline __attribute__((always_inline)) void img_loop(int dec, int mode, unsigned w, unsigned maxv, uint16_t *X, uint16_t *O, uint16_t *R, size_t m,
                                                            uint16_t *sym, uint8_t *cx, uint8_t *rawp, size_t *rawn, sbe_mc *mc, rbits *rb, unsigned cs, int32_t *E, const icp_t *ic) {
-    const int t0 = ic->t0, t1 = ic->t1; const unsigned icm = ic->icm;
+    int t0 = ic->t0, t1 = ic->t1; const unsigned icm = ic->icm;
+    size_t nb = ic->cbd ? ic->cbd[1] : (size_t)-1, ci = 0;
+    if (ic->cbd) { maxv = ic->cmx[0]; t0 = ic->ct0[0]; t1 = ic->ct1[0]; }
     const int nt = MODE_TAPS[mode], n2 = MODE_TAPS2[mode];
     ptrdiff_t t2off[16]; uint64_t w2[16];
     for (int j = 0; j < 16; j++) { t2off[j] = -(ptrdiff_t)RDY[j] * (ptrdiff_t)w + RDX[j]; w2[j] = 0; }
@@ -229,6 +256,7 @@ static inline __attribute__((always_inline)) void img_loop(int dec, int mode, un
     for (int j = 0; j < NTAP; j++) pu[j] = 0;
     for (int j = 0; j < 16; j++) pu2[j] = 0;
     for (size_t i = 0; i < m; i++) {
+        if (i == nb) { ci++; nb = ic->cbd[ci + 1]; maxv = ic->cmx[ci]; t0 = ic->ct0[ci]; t1 = ic->ct1[ci]; chunk_switch(X, i, w, ic, ci); }
         unsigned a = X[i - 1], b = X[i - w];
         int p, ref = 0, u[NTAP]; int64_t pr = 0, c2 = 0; uint64_t acc = 0; int32_t u2[16];
         if (mode == 0) {
@@ -250,7 +278,7 @@ static inline __attribute__((always_inline)) void img_loop(int dec, int mode, un
         unsigned c = ctxclass(s3), cl = (unsigned)(p > t0) + (unsigned)(p > t1);
         unsigned v; int r;
         if (!dec) {
-            v = X[i];
+            v = O[i]; X[i] = (uint16_t)v;
             r = (int16_t)(uint16_t)(v - (unsigned)p);
             unsigned z = (uint16_t)(((unsigned)r << 1) ^ (unsigned)(r >> 15));
             unsigned sy, e = 0, rv = 0;
@@ -267,7 +295,7 @@ static inline __attribute__((always_inline)) void img_loop(int dec, int mode, un
             else { unsigned e = (sy >> 2) - 1; z = (((sy & 3) | 4) << e) | rb_get(rb, e); }
             r = (int16_t)(uint16_t)((z >> 1) ^ (0u - (z & 1)));
             v = ((unsigned)p + (unsigned)r) & 0xFFFFu;
-            X[i] = (uint16_t)v;
+            X[i] = O[i] = (uint16_t)v;
         }
         R[i] = (uint16_t)(r < 0 ? -r : r);
         if (mode != 0) {
@@ -299,22 +327,38 @@ static inline __attribute__((always_inline)) void img_loop(int dec, int mode, un
     if (!dec) { if (wnb) rawp[wpos++] = (uint8_t)wacc; *rawn = wpos; }
 }
 
-typedef struct { uint16_t *x, *r; uint16_t *xb, *rb; int32_t *e, *eb; size_t pad; } imgbuf;
+/* The samples x (padded with zeros on both sides), and for a run the scratch arrays r (residual magnitudes), e (second-stage
+ * errors) and, when the chunks have their own dictionaries, xw (the working copy of the samples the predictors see). */
+typedef struct { uint16_t *x, *r, *xw; int32_t *e; uint16_t *xb, *rb, *wb; int32_t *eb; size_t pad; } imgbuf;
+static void imgbuf_unprep(imgbuf *B) { free(B->rb); free(B->eb); free(B->wb); B->rb = B->wb = NULL; B->eb = NULL; B->r = B->xw = NULL; B->e = NULL; }
+static void imgbuf_free(imgbuf *B) { imgbuf_unprep(B); free(B->xb); B->xb = NULL; B->x = NULL; }
 static int imgbuf_new(imgbuf *B, size_t m, unsigned w) {
+    memset(B, 0, sizeof *B);
     B->pad = 3 * (size_t)w + 8;
     B->xb = (uint16_t *)calloc(m + 2 * B->pad, sizeof(uint16_t));
-    B->rb = (uint16_t *)calloc(m + 2 * B->pad, sizeof(uint16_t));
-    B->eb = (int32_t *)calloc(m + 2 * B->pad, sizeof(int32_t));
-    if (!B->xb || !B->rb || !B->eb) { free(B->xb); free(B->rb); free(B->eb); return -1; }
-    B->x = B->xb + B->pad; B->r = B->rb + B->pad; B->e = B->eb + B->pad;
+    if (!B->xb) return -1;
+    B->x = B->xb + B->pad;
     return 0;
 }
-static void imgbuf_free(imgbuf *B) { free(B->xb); free(B->rb); free(B->eb); }
-static void imgbuf_reset(imgbuf *B, size_t m) { memset(B->rb, 0, (m + 2 * B->pad) * sizeof(uint16_t)); memset(B->eb, 0, (m + 2 * B->pad) * sizeof(int32_t)); }
+/* allocates (first time) and zeroes the scratch arrays for a run of m samples */
+static int imgbuf_prep(imgbuf *B, size_t m, int chunked) {
+    size_t tot = m + 2 * B->pad;
+    if (!B->rb) {
+        B->rb = (uint16_t *)calloc(tot, sizeof(uint16_t));
+        B->eb = (int32_t *)calloc(tot, sizeof(int32_t));
+        if (chunked) B->wb = (uint16_t *)calloc(tot, sizeof(uint16_t));
+        if (!B->rb || !B->eb || (chunked && !B->wb)) { imgbuf_unprep(B); return -1; }
+        B->r = B->rb + B->pad; B->e = B->eb + B->pad; B->xw = chunked ? B->wb + B->pad : NULL;
+    } else {
+        memset(B->rb, 0, tot * sizeof(uint16_t)); memset(B->eb, 0, tot * sizeof(int32_t));
+        if (B->wb) memset(B->wb, 0, tot * sizeof(uint16_t));
+    }
+    return 0;
+}
 
 static void img_run(int dec, unsigned mode, unsigned w, unsigned maxv, imgbuf *B, size_t m, uint16_t *sym, uint8_t *cx, uint8_t *rawp, size_t *rawn, sbe_mc *mc, rbits *rb, unsigned cs, const icp_t *ic) {
-    uint16_t *X = B->x, *R = B->r; int32_t *E = B->e;
-#define RUN(MODE) if (dec) img_loop(1, MODE, w, maxv, X, R, m, sym, cx, rawp, rawn, mc, rb, cs, E, ic); else img_loop(0, MODE, w, maxv, X, R, m, sym, cx, rawp, rawn, mc, rb, cs, E, ic)
+    uint16_t *O = B->x, *X = B->xw ? B->xw : B->x, *R = B->r; int32_t *E = B->e;
+#define RUN(MODE) if (dec) img_loop(1, MODE, w, maxv, X, O, R, m, sym, cx, rawp, rawn, mc, rb, cs, E, ic); else img_loop(0, MODE, w, maxv, X, O, R, m, sym, cx, rawp, rawn, mc, rb, cs, E, ic)
     switch (mode) {
     case 0: RUN(0); break;
     case 1: RUN(1); break;
@@ -360,8 +404,7 @@ static int img_read(const uint8_t *s, size_t m, const ip_t *P, uint16_t *X) {
 }
 
 /* histogram and raw bit count of a pass */
-static void hist_of(const uint16_t *sym, const uint8_t *cx, size_t m, uint32_t *h, double *rawbits) {
-    memset(h, 0, sizeof(uint32_t) * 3 * IMG_NCTX * IMG_NSYM);
+static void hist_acc(const uint16_t *sym, const uint8_t *cx, size_t m, uint32_t *h, double *rawbits) {
     uint64_t rb = 0;
     for (size_t i = 0; i < m; i++) { h[((size_t)(cx[i] >> 6) * IMG_NCTX + (cx[i] & 63)) * IMG_NSYM + sym[i]]++; rb += sym[i] >= 4 ? (sym[i] >> 2) - 1 : 0; }
     *rawbits = (double)rb;
@@ -383,52 +426,322 @@ static void thirds(const uint16_t *x, size_t m, int *t0, int *t1) {
     free(vc);
 }
 
-/* the predictor mode, context coarsening and intensity contexts with the smallest estimated size for the samples in B (rows
- * of w, the values at most maxv); the modes are judged on the whole of them, or on a stretch of the middle (rows aligned) */
-static int eval_modes(imgbuf *B, size_t m, unsigned w, unsigned maxv, uint16_t *sym, uint8_t *cx, uint8_t *rawp, uint32_t *h, unsigned *bmode, unsigned *bcs, unsigned *bic, int *bt0, int *bt1, double *bbits) {
-    size_t tm = m, to = 0, rawn = 0;
-    if (m > IMG_MODESAMP) { tm = IMG_MODESAMP / w * w; to = (m - tm) / 2 / w * w; }
-    icp_t ic = { 0, 0, 3 };
-    thirds(B->x + to, tm, &ic.t0, &ic.t1);
+/* ---- per-chunk value dictionaries ----
+ * The image is cut into chunks of whole blocks of R0 rows (the chunk boundaries are chosen by the encoder), and each chunk has
+ * its own sorted list of the values present (a volume whose slices were scaled or resampled separately has a different value set
+ * in each slice, but the same few hundred values within one). A sample is replaced by its rank in its chunk's list. */
+typedef struct {
+    size_t nch, rows0, *cbd; unsigned *cmx; int *ct0, *ct1; uint16_t *cdv; size_t *cdo; size_t dbytes;
+} chk_t;
+static void chk_free(chk_t *C) { free(C->cbd); free(C->cmx); free(C->ct0); free(C->ct1); free(C->cdv); free(C->cdo); memset(C, 0, sizeof *C); }
+
+static int cmp_u16(const void *a, const void *b) { return (int)*(const uint16_t *)a - (int)*(const uint16_t *)b; }
+static size_t vi_len(uint64_t v) { size_t n = 1; while (v >= 128) { n++; v >>= 7; } return n; }
+
+/* The coding of a chunk's dictionary d[0..nd) (sorted) given the previous chunk's p[0..np): in full ([varint nd << 1][the values:
+ * the first, then the gaps minus one]) or as a delta ([varint (new values) << 1 | 1][a bit per previous value, set when the chunk
+ * has it][the new values: the first, then the gaps minus one]), whichever is shorter. Writes to *q unless q is NULL; returns the
+ * size in bytes. */
+static size_t dict_put(uint8_t **q, const uint16_t *p, size_t np, const uint16_t *d, size_t nd) {
+    size_t full = vi_len((uint64_t)nd << 1), prev = 0, dl = (size_t)-1, nw = 0;
+    for (size_t k = 0; k < nd; k++) { full += vi_len(d[k] - prev); prev = (size_t)d[k] + 1; }
+    if (np) {
+        size_t i = 0, gs = 0; prev = 0;
+        for (size_t k = 0; k < nd; k++) {
+            while (i < np && p[i] < d[k]) i++;
+            if (i < np && p[i] == d[k]) i++;
+            else { gs += vi_len(d[k] - prev); prev = (size_t)d[k] + 1; nw++; }
+        }
+        dl = vi_len((uint64_t)nw << 1 | 1) + (np + 7) / 8 + gs;
+    }
+    if (q) {
+        if (dl < full) {
+            put_vi(q, (uint64_t)nw << 1 | 1);
+            size_t j = 0;
+            for (size_t i = 0; i < np; i += 8) {
+                unsigned b = 0;
+                for (size_t k = 0; k < 8 && i + k < np; k++) { while (j < nd && d[j] < p[i + k]) j++; if (j < nd && d[j] == p[i + k]) b |= 1u << k; }
+                *(*q)++ = (uint8_t)b;
+            }
+            j = 0; prev = 0;
+            for (size_t k = 0; k < nd; k++) {
+                while (j < np && p[j] < d[k]) j++;
+                if (j < np && p[j] == d[k]) continue;
+                put_vi(q, d[k] - prev); prev = (size_t)d[k] + 1;
+            }
+        } else {
+            put_vi(q, (uint64_t)nd << 1); prev = 0;
+            for (size_t k = 0; k < nd; k++) { put_vi(q, d[k] - prev); prev = (size_t)d[k] + 1; }
+        }
+    }
+    return dl < full ? dl : full;
+}
+
+#define CK_MINROWS 5
+#define CK_UNIT 2048u    /* samples per block, at least */
+#define CK_THR_BYTES 4   /* bytes of the thresholds of a chunk, in the cost model */
+
+/* Builds the chunks' dictionaries (chunk c is x[cbd[c]..cbd[c+1]), cbd[0] = 0, cbd[nch] = m) and the rank image rk. Returns 1, 0
+ * when a chunk has too many distinct values, -1 when out of memory. Takes over cbd (malloc'ed, nch + 1 entries) into C. */
+static int chunk_build(const uint16_t *x, size_t *cbd, size_t nch, size_t rows0, uint16_t *rk, chk_t *C) {
+    memset(C, 0, sizeof *C);
+    C->cbd = cbd; C->nch = nch; C->rows0 = rows0;
+    C->cmx = (unsigned *)malloc(nch * sizeof *C->cmx); C->ct0 = (int *)malloc(nch * sizeof *C->ct0); C->ct1 = (int *)malloc(nch * sizeof *C->ct1);
+    C->cdo = (size_t *)malloc((nch + 1) * sizeof *C->cdo);
+    size_t cap = 4096; C->cdv = (uint16_t *)malloc(cap * sizeof *C->cdv);
+    uint32_t *gen = (uint32_t *)calloc(65536, sizeof *gen), *cnt = (uint32_t *)malloc(IMG_DICTMAX * sizeof *cnt);
+    uint16_t *rank = (uint16_t *)malloc(65536 * sizeof *rank);
+    int rc = -1;
+    if (!C->cmx || !C->ct0 || !C->ct1 || !C->cdo || !C->cdv || !gen || !cnt || !rank) goto done;
+    size_t tot = 0, db = 0;
+    for (size_t c = 0; c < nch; c++) {
+        size_t lo = cbd[c], hi = cbd[c + 1];
+        if (tot + IMG_DICTMAX > cap) { cap = cap * 2 + IMG_DICTMAX; uint16_t *t = (uint16_t *)realloc(C->cdv, cap * sizeof *t); if (!t) goto done; C->cdv = t; }
+        uint16_t *d = C->cdv + tot; size_t nd = 0; uint32_t g = (uint32_t)c + 1;
+        for (size_t i = lo; i < hi; i++) {
+            unsigned v = x[i];
+            if (gen[v] != g) { if (nd == IMG_DICTMAX) { rc = 0; goto done; } gen[v] = g; d[nd++] = (uint16_t)v; }
+        }
+        qsort(d, nd, sizeof *d, cmp_u16);
+        for (size_t k = 0; k < nd; k++) rank[d[k]] = (uint16_t)k;
+        db += dict_put(NULL, c ? C->cdv + C->cdo[c - 1] : NULL, c ? tot - C->cdo[c - 1] : 0, d, nd) + CK_THR_BYTES + vi_len((hi - lo) / 64);
+        memset(cnt, 0, nd * sizeof *cnt);
+        size_t n3 = 0;
+        for (size_t i = lo; i < hi; i++) { unsigned r = rank[x[i]]; rk[i] = (uint16_t)r; if (((i - lo) % 3) == 0) { cnt[r]++; n3++; } }
+        size_t cum = 0; int got = 0; int t0 = 0, t1 = 0;
+        for (size_t k = 0; k < nd && got < 2; k++) {
+            cum += cnt[k];
+            if (!got && cum * 3 >= n3) { t0 = (int)k; got = 1; }
+            if (got == 1 && cum * 3 >= 2 * n3) { t1 = (int)k; got = 2; }
+        }
+        C->cmx[c] = (unsigned)nd - 1; C->ct0[c] = t0; C->ct1[c] = t1; C->cdo[c] = tot;
+        tot += nd;
+    }
+    C->cdo[nch] = tot; C->dbytes = db;
+    rc = 1;
+done:
+    free(gen); free(cnt); free(rank);
+    if (rc != 1) chk_free(C);
+    return rc;
+}
+
+/* ---- the encoder's search for the chunk boundaries ----
+ * The image is cut into blocks of R0 rows; a binary tree over them is searched for the cheapest partition into chunks (aligned
+ * runs of blocks). The cost of a chunk is a proxy: the bytes of its dictionary, plus the sum over its samples of log2(1 + |e|)
+ * where e is the median-edge residual of the ranks, plus a charge per chunk for the break in the neighbourhood. */
+typedef struct {
+    const uint16_t *x; size_t m, U; unsigned w; size_t nb;
+    float *lg; uint64_t *bm; uint16_t *rank; size_t *cuts, ncut; double pen;
+} seg_t;
+#define SEG_INF 1e18
+
+static double seg_cost(seg_t *S, size_t b0, size_t b1) {
+    const uint16_t *x = S->x; size_t w = S->w;
+    size_t lo = b0 * S->U, hi = b1 * S->U < S->m ? b1 * S->U : S->m;
+    size_t nd = 0; uint64_t *bm = S->bm;
+    for (size_t i = lo; i < hi; i++) {
+        unsigned v = x[i]; uint64_t bit = (uint64_t)1 << (v & 63);
+        nd += !(bm[v >> 6] & bit); bm[v >> 6] |= bit;
+    }
+    double bytes = 0;
+    if (nd > IMG_DICTMAX) { memset(bm, 0, 1024 * sizeof *bm); return SEG_INF; }
+    bytes = (double)(vi_len(nd) + CK_THR_BYTES + 2); size_t prev = 0, k = 0;
+    for (unsigned wd = 0; wd < 1024; wd++) {
+        uint64_t b = bm[wd];
+        if (!b) continue;
+        bm[wd] = 0;
+        while (b) {
+            size_t v = (size_t)wd * 64 + (size_t)__builtin_ctzll(b); b &= b - 1;
+            S->rank[v] = (uint16_t)k++; bytes += (double)vi_len(v - prev); prev = v + 1;
+        }
+    }
+    double acc = 0; const uint16_t *rk = S->rank;
+    for (size_t r0 = lo; r0 < hi; r0 += w) {
+        size_t re = r0 + w < hi ? r0 + w : hi;
+        for (size_t i = r0; i < re; i++) {
+            int cur = rk[x[i]], p;
+            if (r0 == lo) p = i == r0 ? 0 : rk[x[i - 1]];
+            else if (i == r0) p = rk[x[i - w]];
+            else {
+                int a = rk[x[i - 1]], b = rk[x[i - w]], c = rk[x[i - w - 1]], mx = a > b ? a : b, mn = a < b ? a : b;
+                p = c >= mx ? mn : c <= mn ? mx : a + b - c;
+            }
+            int e = cur - p;
+            acc += S->lg[e < 0 ? -e : e];
+        }
+    }
+    return acc + 8.0 * bytes * CK_DW + S->pen;
+}
+
+static double seg_solve(seg_t *S, size_t b0, size_t b1) {
+    size_t n = b1 - b0;
+    if (n == 1) { S->cuts[S->ncut++] = b1; return seg_cost(S, b0, b1); }
+    size_t half = 1, save = S->ncut;
+    while (half * 2 < n) half *= 2;
+    double L = seg_solve(S, b0, b0 + half), R = seg_solve(S, b0 + half, b1), tot = L + R;
+    if (L >= SEG_INF || R >= SEG_INF) return SEG_INF;
+    double own = seg_cost(S, b0, b1);
+    if (own <= tot) { S->ncut = save; S->cuts[S->ncut++] = b1; return own; }
+    return tot;
+}
+
+/* Is a search for per-chunk dictionaries worth its time? A few blocks spread over the image must have far fewer distinct values
+ * than their range holds (sparse in the small), and when one dictionary for the whole image would do (gnd, its size, is not 0),
+ * stretches of the size of a slice must have clearly fewer values than that. */
+static int chunk_screen(const uint16_t *x, size_t m, size_t U, unsigned gnd) {
+    size_t nb = m / U, big = 16 * U < m / 2 ? 16 * U : m / 2, nds[8];
+    int sparse = 0;
+    if (nb < 4) return 0;
+    uint32_t *gen = (uint32_t *)calloc(65536, sizeof *gen);
+    if (!gen) return 0;
+    for (unsigned t = 0; t < 8; t++) {
+        size_t lo = (nb * (2 * t + 1) / 16) * U, nd = 0, nn = 0, bs = (m - big) / 7 * t; unsigned mn = 65535, mx = 0; uint32_t g = 2 * t + 1;
+        for (size_t i = lo; i < lo + U; i++) { unsigned v = x[i]; if (gen[v] != g) { gen[v] = g; nd++; if (v < mn) mn = v; if (v > mx) mx = v; } }
+        sparse += nd <= IMG_DICTMAX && (mx - mn + 1) >= 2 * nd && nd * 4 <= U;
+        g++;
+        for (size_t i = bs; i < bs + big; i++) { unsigned v = x[i]; if (gen[v] != g) { gen[v] = g; nn++; } }
+        nds[t] = nn;
+    }
+    free(gen);
+    if (gnd) { /* the median of the stretches' counts */
+        for (unsigned i = 1; i < 8; i++) { size_t v = nds[i]; unsigned j = i; while (j && nds[j - 1] > v) { nds[j] = nds[j - 1]; j--; } nds[j] = v; }
+        if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: screen median %zu of %u\n", nds[4], gnd);
+        if (nds[4] * 100 > 60 * (size_t)gnd) return 0;
+    }
+    return sparse >= 4;
+}
+
+/* The boundaries of the cheapest partition into chunks: *cbd (malloc'ed, nch + 1 entries), or nch 0 when there is no
+ * partition worth coding (one chunk, or a chunk with too many values). Returns -1 when out of memory. */
+static int chunk_search(const uint16_t *x, size_t m, unsigned w, unsigned gnd, size_t *rows0, size_t **cbd, size_t *nch) {
+    *nch = 0; *cbd = NULL;
+    size_t r0 = (CK_UNIT + w - 1) / w; if (r0 < CK_MINROWS) r0 = CK_MINROWS;
+    size_t U = r0 * w, nb = (m + U - 1) / U;
+    seg_t S; memset(&S, 0, sizeof S);
+    S.x = x; S.m = m; S.U = U; S.w = w; S.nb = nb;
+    S.lg = (float *)malloc(IMG_DICTMAX * sizeof *S.lg); S.bm = (uint64_t *)calloc(1024, sizeof *S.bm);
+    S.rank = (uint16_t *)malloc(65536 * sizeof *S.rank);
+    S.cuts = (size_t *)malloc((nb + 1) * sizeof *S.cuts);
+    int rc = -1;
+    if (!S.lg || !S.bm || !S.rank || !S.cuts) goto done;
+    rc = 0;
+    if (!chunk_screen(x, m, U, gnd)) goto done;
+    for (unsigned e = 0; e < IMG_DICTMAX; e++) S.lg[e] = log2f(1.0f + (float)e);
+    S.pen = CK_PEN_BITS * (double)w;
+    double c = seg_solve(&S, 0, nb);
+    if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: chunk search U=%zu blocks=%zu chunks=%zu proxy=%.0f bytes\n", U, nb, S.ncut, c / 8);
+    if (c >= SEG_INF || S.ncut < 2) goto done;
+    size_t *b = (size_t *)malloc((S.ncut + 1) * sizeof *b);
+    if (!b) { rc = -1; goto done; }
+    b[0] = 0;
+    for (size_t k = 0; k < S.ncut; k++) b[k + 1] = S.cuts[k] * U < m ? S.cuts[k] * U : m;
+    *cbd = b; *nch = S.ncut; *rows0 = r0;
+done:
+    free(S.lg); free(S.bm); free(S.rank); free(S.cuts);
+    return rc;
+}
+
+/* ---- estimating the size of a coding ---- */
+typedef struct { size_t s, len; } win_t;
+
+/* The stretches of the samples (whole rows) on which the modes are judged: one from the middle, or with multi three spread over
+ * the image; the whole image when it is small. */
+static unsigned pick_windows(size_t m, unsigned w, int multi, win_t *W) {
+    if (m <= IMG_MODESAMP) { W[0].s = 0; W[0].len = m; return 1; }
+    if (!multi) { size_t tm = IMG_MODESAMP / w * w; W[0].len = tm; W[0].s = (m - tm) / 2 / w * w; return 1; }
+    size_t len = IMG_MODESAMP / 3 / w * w;
+    for (unsigned j = 0; j < 3; j++) {
+        size_t center = m / 6 * (2 * j + 1), s = center > len / 2 ? (center - len / 2) / w * w : 0;
+        if (s + len > m) s = (m - len) / w * w;
+        W[j].s = s; W[j].len = len;
+    }
+    return 3;
+}
+
+/* the chunks (and their boundaries relative to s) that intersect x[s..s+len) */
+static int win_chunks(const chk_t *ck, size_t s, size_t len, size_t *c0, size_t *nc, size_t **rel) {
+    size_t a = 0;
+    while (a + 1 < ck->nch && ck->cbd[a + 1] <= s) a++;
+    size_t e = a;
+    while (e < ck->nch && ck->cbd[e] < s + len) e++;
+    *c0 = a; *nc = e - a;
+    *rel = (size_t *)malloc((e - a + 1) * sizeof **rel);
+    if (!*rel) return -1;
+    for (size_t j = 0; j <= e - a; j++) { size_t v = ck->cbd[a + j]; (*rel)[j] = v <= s ? 0 : v - s > len ? len : v - s; }
+    return 0;
+}
+
+/* The smallest estimated size in bits over the predictor modes, context coarsenings and intensity contexts for the samples in B
+ * (rows of w, the values at most maxv, or with ck the ranks in the chunks' dictionaries), judged on the stretches of
+ * pick_windows. Outputs: the mode, context coarsening, intensity contexts, thresholds. */
+static int eval_modes(imgbuf *B, size_t m, unsigned w, unsigned maxv, uint16_t *sym, uint8_t *cx, uint8_t *rawp, uint32_t *h, unsigned *bmode, unsigned *bcs, unsigned *bic, int *bt0, int *bt1, double *bbits, const chk_t *ck, int multi) {
+    win_t W[3]; unsigned nw = pick_windows(m, w, multi, W);
+    size_t rawn = 0, tl = 0, c0[3] = { 0, 0, 0 }, nc[3] = { 0, 0, 0 }, *rel[3] = { NULL, NULL, NULL };
+    int rc = -1;
+    icp_t ic = { .t0 = 0, .t1 = 0, .icm = 3 };
+    for (unsigned j = 0; j < nw; j++) tl += W[j].len;
+    if (ck) { for (unsigned j = 0; j < nw; j++) if (win_chunks(ck, W[j].s, W[j].len, &c0[j], &nc[j], &rel[j]) < 0) goto done; }
+    else if (nw == 1) thirds(B->x + W[0].s, W[0].len, &ic.t0, &ic.t1);
+    else thirds(B->x, m, &ic.t0, &ic.t1);
     *bbits = 1e300; *bt0 = ic.t0; *bt1 = ic.t1;
     for (unsigned mode = 0; mode < 5; mode++) {
-        if (tm == m) { imgbuf_reset(B, m); img_run(0, mode, w, maxv, B, m, sym, cx, rawp, &rawn, NULL, NULL, 0, &ic); }
-        else {
-            imgbuf T; if (imgbuf_new(&T, tm, w) < 0) return -1;
-            memcpy(T.x, B->x + to, tm * sizeof(uint16_t));
-            img_run(0, mode, w, maxv, &T, tm, sym, cx, rawp, &rawn, NULL, NULL, 0, &ic);
-            imgbuf_free(&T);
+        memset(h, 0, sizeof(uint32_t) * 3 * IMG_NCTX * IMG_NSYM);
+        double rawbits = 0;
+        for (unsigned j = 0; j < nw; j++) {
+            icp_t wi = ic;
+            if (ck) { wi.cbd = rel[j]; wi.cmx = ck->cmx + c0[j]; wi.ct0 = ck->ct0 + c0[j]; wi.ct1 = ck->ct1 + c0[j]; wi.cdv = ck->cdv; wi.cdo = ck->cdo + c0[j]; }
+            if (W[j].len == m) {
+                if (imgbuf_prep(B, m, ck != NULL) < 0) goto done;
+                img_run(0, mode, w, maxv, B, m, sym, cx, rawp, &rawn, NULL, NULL, 0, &wi);
+                imgbuf_unprep(B);
+            } else {
+                imgbuf T; if (imgbuf_new(&T, W[j].len, w) < 0) goto done;
+                memcpy(T.x, B->x + W[j].s, W[j].len * sizeof(uint16_t));
+                if (imgbuf_prep(&T, W[j].len, ck != NULL) < 0) { imgbuf_free(&T); goto done; }
+                img_run(0, mode, w, maxv, &T, W[j].len, sym, cx, rawp, &rawn, NULL, NULL, 0, &wi);
+                imgbuf_free(&T);
+            }
+            double rb; hist_acc(sym, cx, W[j].len, h, &rb); rawbits += rb;
         }
-        double rawbits; hist_of(sym, cx, tm, h, &rawbits);
         for (unsigned cs = 0; cs < 3; cs++)
             for (unsigned u = 0; u < 2; u++) {
                 double b = est_bits(h, rawbits, cs, u) * (mode == 4 ? 1.015 : mode == 3 ? 1.004 : 1.0);
                 if (b < *bbits) { *bbits = b; *bmode = mode; *bcs = cs; *bic = u; }
             }
     }
-    if (tm != m) *bbits *= (double)m / (double)tm;
-    return 0;
+    if (tl != m) *bbits *= (double)m / (double)tl;
+    rc = 0;
+done:
+    for (unsigned j = 0; j < 3; j++) free(rel[j]);
+    return rc;
 }
 
-/* Codes samples s[0..m); chooses the value dictionary, mode, cs and intensity contexts (P->mode, cs, ic, t0, t1 are outputs).
- * *out: [varint dictionary size D (0: none)][D values: the first, then the gaps minus one, varints][varint rANS length][rANS][raw bits]. */
+/* Codes samples s[0..m); chooses the value dictionary (none, one for the image, or one per chunk), mode, cs and intensity contexts
+ * (P->mode, cs, ic, t0, t1 are outputs).
+ * *out: [varint dictionary kind dk: 0 none, 1 one dictionary, 2 chunks]
+ *       dk 1: [varint D][D values: the first, then the gaps minus one, varints]
+ *       dk 2: [varint rows per block R0][varint chunks][per chunk: varint length in blocks, the dictionary (see dict_put), with
+ *             intensity contexts varint t0, varint t1]
+ *       then [varint rANS length][rANS][raw bits]. */
 static int img_encode(const uint8_t *s, size_t m, ip_t *P, uint8_t **out, size_t *outn) {
-    imgbuf B, Bd; int hasbd = 0;
+    imgbuf B, Bd, Bc; int hasbd = 0, hasbc = 0;
+    chk_t C; memset(&C, 0, sizeof C);
     if (imgbuf_new(&B, m, P->w) < 0) return -1;
     if (img_read(s, m, P, B.x) < 0) { imgbuf_free(&B); return -1; }
     uint16_t *sym = (uint16_t *)malloc(m * sizeof *sym);
     uint8_t *cx = (uint8_t *)malloc(m), *rawp = (uint8_t *)malloc(2 * m + 16);
     uint32_t *h = (uint32_t *)malloc(sizeof(uint32_t) * 3 * IMG_NCTX * IMG_NSYM), *vc = (uint32_t *)calloc(65536, sizeof *vc);
     uint16_t *rank = (uint16_t *)malloc(65536 * sizeof *rank);
+    size_t *cbd = NULL; int *ninf = NULL;
     int rc = -1;
     if (!sym || !cx || !rawp || !h || !vc || !rank) goto done;
-    imgbuf *cur = &B; unsigned maxv = 0xFFFFu >> P->shift, bmode = 0, bcs = 0, bic = 0; int bt0 = 0, bt1 = 0; double bbits;
-    if (eval_modes(&B, m, P->w, maxv, sym, cx, rawp, h, &bmode, &bcs, &bic, &bt0, &bt1, &bbits) < 0) goto done;
+    imgbuf *cur = &B; unsigned maxv = 0xFFFFu >> P->shift, bmode = 0, bcs = 0, bic = 0; int bt0 = 0, bt1 = 0; double bbits, hbytes = 0;
+    if (eval_modes(&B, m, P->w, maxv, sym, cx, rawp, h, &bmode, &bcs, &bic, &bt0, &bt1, &bbits, NULL, 0) < 0) goto done;
     /* a sparse value set (a scaled or companded image) is better coded as ranks in the sorted list of the values present */
     unsigned nd = 0, lo = 65535, hi = 0;
     for (size_t i = 0; i < m; i++) vc[B.x[i]]++;
     for (unsigned v = 0; v < 65536; v++) if (vc[v]) { nd++; if (v < lo) lo = v; hi = v; }
-    unsigned usedict = 0;
+    unsigned usedict = 0, usechunk = 0;
     if (nd >= 2 && nd <= IMG_DICTMAX && (hi - lo + 1) >= 2 * nd && nd <= m / 8) {
         unsigned k = 0; size_t hb = 0, prev = 0;
         for (unsigned v = 0; v < 65536; v++) if (vc[v]) { rank[v] = (uint16_t)k++; hb += 1 + ((v - prev) >> 7 ? 1 : 0); prev = v + 1; }
@@ -436,26 +749,74 @@ static int img_encode(const uint8_t *s, size_t m, ip_t *P, uint8_t **out, size_t
         hasbd = 1;
         for (size_t i = 0; i < m; i++) Bd.x[i] = rank[B.x[i]];
         unsigned dm, dcs, dic; int dt0, dt1; double dbits;
-        if (eval_modes(&Bd, m, P->w, nd - 1, sym, cx, rawp, h, &dm, &dcs, &dic, &dt0, &dt1, &dbits) < 0) goto done;
-        if (dbits + 8.0 * (double)hb < bbits) { usedict = 1; cur = &Bd; bmode = dm; bcs = dcs; bic = dic; bt0 = dt0; bt1 = dt1; bbits = dbits + 8.0 * (double)hb; maxv = nd - 1; }
+        if (eval_modes(&Bd, m, P->w, nd - 1, sym, cx, rawp, h, &dm, &dcs, &dic, &dt0, &dt1, &dbits, NULL, 0) < 0) goto done;
+        if (dbits + 8.0 * (double)hb < bbits) { usedict = 1; cur = &Bd; bmode = dm; bcs = dcs; bic = dic; bt0 = dt0; bt1 = dt1; bbits = dbits + 8.0 * (double)hb; maxv = nd - 1; hbytes = (double)hb; }
+        else { imgbuf_free(&Bd); hasbd = 0; }
+    }
+    /* per-chunk dictionaries: the partition is searched on a proxy; the coding of the partition is then judged, on stretches
+     * spread over the image, against the best of the others */
+    if (!getenv("HZ_NOCHUNK")) {
+        size_t nch = 0, rows0 = 0;
+        int sr = chunk_search(B.x, m, P->w, nd <= IMG_DICTMAX ? nd : 0, &rows0, &cbd, &nch);
+        if (sr < 0) goto done;
+        if (nch >= 2) {
+            if (imgbuf_new(&Bc, m, P->w) < 0) goto done;
+            hasbc = 1;
+            int br = chunk_build(B.x, cbd, nch, rows0, Bc.x, &C);
+            cbd = NULL;
+            if (br < 0) goto done;
+            if (br == 1) {
+                unsigned dm, dcs, dic, om, ocs, oic; int dt0, dt1, ot0, ot1; double dbits, obits;
+                if (eval_modes(&Bc, m, P->w, 0, sym, cx, rawp, h, &dm, &dcs, &dic, &dt0, &dt1, &dbits, &C, 1) < 0) goto done;
+                dbits += 8.0 * (double)C.dbytes;
+                if (eval_modes(cur, m, P->w, maxv, sym, cx, rawp, h, &om, &ocs, &oic, &ot0, &ot1, &obits, NULL, 1) < 0) goto done;
+                obits += 8.0 * hbytes;
+                if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: chunks %zu (dict %zu bytes) est %.0f bytes vs %.0f without\n", nch, C.dbytes, dbits / 8, obits / 8);
+                if (dbits < obits) {
+                    usechunk = 1; usedict = 0; cur = &Bc; bmode = dm; bcs = dcs; bic = dic; bbits = dbits;
+                    if (hasbd) { imgbuf_free(&Bd); hasbd = 0; }
+                }
+            }
+        }
+        if (!usechunk) { if (hasbc) imgbuf_free(&Bc); hasbc = 0; chk_free(&C); }
     }
     size_t rawn = 0;
-    icp_t icp = { bic ? bt0 : INT32_MAX, bic ? bt1 : INT32_MAX, bic ? 3u : 1u };
-    imgbuf_reset(cur, m);
+    icp_t icp = { .t0 = bic ? bt0 : INT32_MAX, .t1 = bic ? bt1 : INT32_MAX, .icm = bic ? 3u : 1u };
+    if (usechunk) {
+        icp.cbd = C.cbd; icp.cmx = C.cmx; icp.cdv = C.cdv; icp.cdo = C.cdo; icp.ct0 = C.ct0; icp.ct1 = C.ct1;
+        if (!bic) {
+            ninf = (int *)malloc(C.nch * sizeof *ninf);
+            if (!ninf) goto done;
+            for (size_t c = 0; c < C.nch; c++) ninf[c] = INT32_MAX;
+            icp.ct0 = icp.ct1 = ninf;
+        }
+        bt0 = bt1 = 0;
+    }
+    if (imgbuf_prep(cur, m, usechunk) < 0) goto done;
     img_run(0, bmode, P->w, maxv, cur, m, sym, cx, rawp, &rawn, NULL, NULL, 0, &icp);
+    imgbuf_unprep(cur);
     P->mode = bmode; P->cs = bcs; P->ic = bic; P->t0 = (unsigned)bt0; P->t1 = (unsigned)bt1;
-    if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: image m=%zu w=%u be=%u sg=%u shift=%u dict=%u mode=%u cs=%u ic=%u est=%.0f bytes\n", m, P->w, P->be, P->sg, P->shift, usedict ? nd : 0, bmode, bcs, bic, bbits / 8);
+    if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: image m=%zu w=%u be=%u sg=%u shift=%u dict=%u chunks=%zu mode=%u cs=%u ic=%u est=%.0f bytes\n", m, P->w, P->be, P->sg, P->shift, usedict ? nd : 0, usechunk ? C.nch : 0, bmode, bcs, bic, bbits / 8);
     for (size_t i = 0; i < m; i++) cx[i] = (uint8_t)(((cx[i] & 63) >> bcs) * icp.icm + (cx[i] >> 6));
     unsigned nctx = (((IMG_NCTX - 1) >> bcs) + 1) * icp.icm;
     size_t cap = sbe_mc_bound(m, IMG_NSYM, nctx), rn = 0;
     uint8_t *rs = (uint8_t *)malloc(cap);
     if (!rs) goto done;
     if (sbe_mc_encode(sym, cx, m, IMG_NSYM, nctx, rs, cap, &rn) < 0) { free(rs); goto done; }
-    uint8_t *o = (uint8_t *)malloc(rn + rawn + 3 * (usedict ? nd : 0) + 32);
+    size_t dcap = usechunk ? C.cdo[C.nch] * 3 + C.nch * 24 + (C.cdo[C.nch] + 7) / 8 * 2 : usedict ? 3 * (size_t)nd : 0;
+    uint8_t *o = (uint8_t *)malloc(rn + rawn + dcap + 32);
     if (!o) { free(rs); goto done; }
     uint8_t *q = o;
-    if (usedict) {
-        put_vi(&q, nd);
+    if (usechunk) {
+        size_t U = C.rows0 * P->w;
+        put_vi(&q, 2); put_vi(&q, C.rows0); put_vi(&q, C.nch);
+        for (size_t c = 0; c < C.nch; c++) {
+            put_vi(&q, (C.cbd[c + 1] - C.cbd[c] + U - 1) / U);
+            dict_put(&q, c ? C.cdv + C.cdo[c - 1] : NULL, c ? C.cdo[c] - C.cdo[c - 1] : 0, C.cdv + C.cdo[c], C.cdo[c + 1] - C.cdo[c]);
+            if (bic) { put_vi(&q, (uint64_t)C.ct0[c]); put_vi(&q, (uint64_t)C.ct1[c]); }
+        }
+    } else if (usedict) {
+        put_vi(&q, 1); put_vi(&q, nd);
         size_t prev = 0;
         for (unsigned v = 0; v < 65536; v++) if (vc[v]) { put_vi(&q, v - prev); prev = (size_t)v + 1; }
     } else put_vi(&q, 0);
@@ -465,16 +826,20 @@ static int img_encode(const uint8_t *s, size_t m, ip_t *P, uint8_t **out, size_t
     *out = o; *outn = (size_t)(q - o);
     rc = 0;
 done:
-    free(sym); free(cx); free(rawp); free(h); free(vc); free(rank); imgbuf_free(&B);
+    free(sym); free(cx); free(rawp); free(h); free(vc); free(rank); free(ninf); free(cbd); imgbuf_free(&B);
     if (hasbd) imgbuf_free(&Bd);
+    if (hasbc) imgbuf_free(&Bc);
+    chk_free(&C);
     return rc;
 }
 
 static int img_decode(const uint8_t *body, size_t bn, size_t m, const ip_t *P, uint8_t *dst) {
-    const uint8_t *q = body, *end = body + bn; uint64_t rl, nd;
-    if (get_vi(&q, end, &nd) < 0 || nd > IMG_DICTMAX) return -1;
+    const uint8_t *q = body, *end = body + bn; uint64_t rl, dk, nd = 0;
+    chk_t C; memset(&C, 0, sizeof C);
+    if (get_vi(&q, end, &dk) < 0 || dk > 2) return -1;
     uint16_t *dv = NULL; /* rank to value; zero beyond the dictionary, so that no decoded rank can index out of it */
-    if (nd) {
+    if (dk == 1) {
+        if (get_vi(&q, end, &nd) < 0 || nd < 1 || nd > IMG_DICTMAX) return -1;
         dv = (uint16_t *)calloc(65536, sizeof *dv);
         if (!dv) return -1;
         uint64_t prev = 0;
@@ -483,26 +848,90 @@ static int img_decode(const uint8_t *body, size_t bn, size_t m, const ip_t *P, u
             if (get_vi(&q, end, &g) < 0 || g > 65535 || prev + g > 65535) { free(dv); return -1; }
             dv[k] = (uint16_t)(prev + g); prev += g + 1;
         }
+    } else if (dk == 2) {
+        uint64_t R0, nch, U;
+        if (get_vi(&q, end, &R0) < 0 || R0 < CK_MINROWS || R0 > m / P->w + 1 || get_vi(&q, end, &nch) < 0) return -1;
+        U = R0 * P->w;
+        if (nch < 1 || nch > (uint64_t)(end - q) / 3 || nch > m) return -1;
+        C.nch = (size_t)nch; C.rows0 = (size_t)R0;
+        C.cbd = (size_t *)malloc((nch + 1) * sizeof *C.cbd);
+        C.cmx = (unsigned *)malloc(nch * sizeof *C.cmx); C.ct0 = (int *)malloc(nch * sizeof *C.ct0); C.ct1 = (int *)malloc(nch * sizeof *C.ct1);
+        C.cdo = (size_t *)malloc((nch + 1) * sizeof *C.cdo);
+        size_t cap = 4096; C.cdv = (uint16_t *)malloc(cap * sizeof *C.cdv);
+        if (!C.cbd || !C.cmx || !C.ct0 || !C.ct1 || !C.cdo || !C.cdv) { chk_free(&C); return -1; }
+        uint16_t *nw = (uint16_t *)malloc(IMG_DICTMAX * sizeof *nw);
+        if (!nw) { chk_free(&C); return -1; }
+        size_t tot = 0; C.cbd[0] = 0;
+        for (size_t c = 0; c < nch; c++) {
+            uint64_t head, d, g, len, prev = 0;
+            if (get_vi(&q, end, &len) < 0 || len < 1 || len > m / U + 1 || C.cbd[c] >= m) { chk_free(&C); free(nw); return -1; }
+            C.cbd[c + 1] = (size_t)(C.cbd[c] + len * U < m ? C.cbd[c] + len * U : m);
+            if (get_vi(&q, end, &head) < 0) { chk_free(&C); free(nw); return -1; }
+            if (tot + IMG_DICTMAX > cap) { cap = cap * 2 + IMG_DICTMAX; uint16_t *t = (uint16_t *)realloc(C.cdv, cap * sizeof *t); if (!t) { chk_free(&C); free(nw); return -1; } C.cdv = t; }
+            C.cdo[c] = tot;
+            if (!(head & 1)) {
+                d = head >> 1;
+                if (d < 1 || d > IMG_DICTMAX || d > (uint64_t)(end - q)) { chk_free(&C); free(nw); return -1; }
+                for (uint64_t k = 0; k < d; k++) {
+                    if (get_vi(&q, end, &g) < 0 || g > 65535 || prev + g > 65535) { chk_free(&C); free(nw); return -1; }
+                    C.cdv[tot++] = (uint16_t)(prev + g); prev += g + 1;
+                }
+            } else { /* the previous chunk's values that are kept, merged with the new ones */
+                uint64_t nn = head >> 1; size_t np = c ? C.cdo[c] - C.cdo[c - 1] : 0;
+                if (!c || nn > IMG_DICTMAX || (np + 7) / 8 > (size_t)(end - q)) { chk_free(&C); free(nw); return -1; }
+                const uint8_t *bm = q; q += (np + 7) / 8;
+                for (uint64_t k = 0; k < nn; k++) {
+                    if (get_vi(&q, end, &g) < 0 || g > 65535 || prev + g > 65535) { chk_free(&C); free(nw); return -1; }
+                    nw[k] = (uint16_t)(prev + g); prev += g + 1;
+                }
+                const uint16_t *pv = C.cdv + C.cdo[c - 1]; size_t j = 0;
+                for (size_t i = 0; i < np; i++) {
+                    if (!(bm[i >> 3] >> (i & 7) & 1)) continue;
+                    while (j < nn && nw[j] < pv[i]) C.cdv[tot++] = nw[j++];
+                    C.cdv[tot++] = pv[i];
+                    if (tot - C.cdo[c] > IMG_DICTMAX) { chk_free(&C); free(nw); return -1; }
+                }
+                while (j < nn) C.cdv[tot++] = nw[j++];
+                d = tot - C.cdo[c];
+                if (d < 1 || d > IMG_DICTMAX) { chk_free(&C); free(nw); return -1; }
+            }
+            C.cmx[c] = (unsigned)d - 1;
+            if (P->ic) {
+                uint64_t a, b;
+                if (get_vi(&q, end, &a) < 0 || get_vi(&q, end, &b) < 0 || a > 65535 || b > 65535) { chk_free(&C); free(nw); return -1; }
+                C.ct0[c] = (int)a; C.ct1[c] = (int)b;
+            } else C.ct0[c] = C.ct1[c] = INT32_MAX;
+        }
+        free(nw);
+        C.cdo[nch] = tot;
+        if (C.cbd[nch] != m) { chk_free(&C); return -1; }
     }
-    if (get_vi(&q, end, &rl) < 0 || rl > (uint64_t)(end - q)) { free(dv); return -1; }
+    if (get_vi(&q, end, &rl) < 0 || rl > (uint64_t)(end - q)) { free(dv); chk_free(&C); return -1; }
     imgbuf B;
-    if (imgbuf_new(&B, m, P->w) < 0) { free(dv); return -1; }
-    icp_t icp = { P->ic ? (int)P->t0 : INT32_MAX, P->ic ? (int)P->t1 : INT32_MAX, P->ic ? 3u : 1u };
+    if (imgbuf_new(&B, m, P->w) < 0 || imgbuf_prep(&B, m, dk == 2) < 0) { imgbuf_free(&B); free(dv); chk_free(&C); return -1; }
+    icp_t icp = { .t0 = P->ic ? (int)P->t0 : INT32_MAX, .t1 = P->ic ? (int)P->t1 : INT32_MAX, .icm = P->ic ? 3u : 1u };
+    if (dk == 2) { icp.cbd = C.cbd; icp.cmx = C.cmx; icp.ct0 = C.ct0; icp.ct1 = C.ct1; icp.cdv = C.cdv; icp.cdo = C.cdo; }
     sbe_mc mc; unsigned nctx = (((IMG_NCTX - 1) >> P->cs) + 1) * icp.icm;
-    if (sbe_mc_open(&mc, q, (size_t)rl, IMG_NSYM, nctx) < 0) { imgbuf_free(&B); free(dv); return -1; }
+    if (sbe_mc_open(&mc, q, (size_t)rl, IMG_NSYM, nctx) < 0) { imgbuf_free(&B); free(dv); chk_free(&C); return -1; }
     rbits rb = { q + rl, (size_t)(end - q) - (size_t)rl, 0, 0, 0, 0 };
-    img_run(1, P->mode, P->w, nd ? (unsigned)nd - 1 : 0xFFFFu >> P->shift, &B, m, NULL, NULL, NULL, NULL, &mc, &rb, P->cs, &icp);
+    img_run(1, P->mode, P->w, dk == 1 ? (unsigned)nd - 1 : 0xFFFFu >> P->shift, &B, m, NULL, NULL, NULL, NULL, &mc, &rb, P->cs, &icp);
     size_t used; int ok = sbe_mc_finish(&mc, q, &used) == 0 && !rb.err && used == rl;
     sbe_mc_close(&mc);
     if (ok) {
         unsigned flip = P->sg ? 0x8000u : 0;
-        for (size_t i = 0; i < m; i++) {
-            unsigned x = dv ? dv[B.x[i]] : B.x[i];
-            unsigned v = (((x << P->shift) | P->low) ^ flip) & 0xFFFFu;
-            if (P->be) { dst[2 * i] = (uint8_t)(v >> 8); dst[2 * i + 1] = (uint8_t)v; } else { dst[2 * i] = (uint8_t)v; dst[2 * i + 1] = (uint8_t)(v >> 8); }
+        size_t nchunk = dk == 2 ? C.nch : 1;
+        for (size_t c = 0; c < nchunk; c++) {
+            size_t lo = dk == 2 ? C.cbd[c] : 0, hi = dk == 2 ? C.cbd[c + 1] : m;
+            const uint16_t *d = dk == 2 ? C.cdv + C.cdo[c] : dv; size_t dn = dk == 2 ? C.cdo[c + 1] - C.cdo[c] : 65536;
+            for (size_t i = lo; i < hi; i++) {
+                unsigned x = B.x[i];
+                if (dk) x = x < dn ? d[x] : 0;
+                unsigned v = (((x << P->shift) | P->low) ^ flip) & 0xFFFFu;
+                if (P->be) { dst[2 * i] = (uint8_t)(v >> 8); dst[2 * i + 1] = (uint8_t)v; } else { dst[2 * i] = (uint8_t)v; dst[2 * i + 1] = (uint8_t)(v >> 8); }
+            }
         }
     }
-    imgbuf_free(&B); free(dv);
+    imgbuf_free(&B); free(dv); chk_free(&C);
     return ok ? 0 : -1;
 }
 

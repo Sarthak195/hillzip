@@ -35,8 +35,7 @@
  * raw size, the coded size and, for LZ, the token counts of the trial (seconds per byte or token, fitted on Silesia,
  * the c6 sample and the t6 set on the bench core). The LZ side of a single-block input is the word-transformed data
  * when the transform applies (it is global, so it only competes for the one block), else the block itself.
- * A BWT block is coded by both BWT coders (bwt.h: the base one, and the strong one that decodes slower) and keeps the
- * one of lower cost, by the same price. Sizes: a trial of both coders on a sample, then the whole block through BWT (cheap) when it can pay, and the
+ * Sizes: a trial of both coders on a sample, then the whole block through BWT (cheap) when it can pay, and the
  * whole block through LZ only when the estimate is close. A file of several blocks must also keep its modelled
  * decode speed above BWT_FLOOR: the BWT blocks that save the fewest bytes per second of extra decode time go
  * back to LZ until it does. */
@@ -57,21 +56,6 @@
 #define T_BWT_N 6.12e-9  /* BWT: per raw byte */
 #define T_BWT_BIG 3.04e-9 /* BWT: more per raw byte in blocks of BWT_BIG bytes and more (64-bit tables) */
 #define T_BWT_OUT 53.6e-9 /* BWT: per coded byte */
-/* The strong BWT coder (bwt.h) decodes slower: its extra time per coded byte of its output and per block (the SSE table),
- * fitted on Silesia, the c6 sample and other files on the bench core. A BWT block takes the coder of lower cost. */
-#ifndef T_BS_OUT
-#define T_BS_OUT 25.4e-9
-#endif
-#define T_BS_FIX 1e-4
-/* The strong coder's extra decode seconds are priced BWT_STRONG_K times the block's lambda: they come out of the decode
- * speed floors, which leave less room than the price between LZ and BWT assumes, so only the blocks it shrinks most per
- * second take it. */
-#ifndef BWT_STRONG_K
-#define BWT_STRONG_K 1.5
-#endif
-/* Slice trials (typed records, typed columns, numeric arrays against the generic coder) price the generic coder with the
- * base BWT coder only: they estimate, and the strong coder's few % would only tip their shortcuts toward full trials. */
-static int bwt_trial;
 #define BWT_BIG ((size_t)1 << 24)
 #define BWT_SAMPLE ((size_t)1 << 20)
 #define BWT_GROW_B 0.055 /* sample to block: BWT output grows as size^(1 - g), g = BWT_GROW_B for text, BWT_GROW_N for other data (more data, better models) */
@@ -125,25 +109,6 @@ typedef struct { double out, lit, mat; } lz_est;
 static double t_lz(size_t n, const lz_est *e, int wrt) { return (double)n * (T_LZ_N + (wrt ? T_LZ_WRT : 0.0)) + T_LZ_OUT * e->out + T_LZ_LIT * e->lit + T_LZ_MAT * e->mat; }
 static double t_bwt(size_t n, double out) { return (double)n * (T_BWT_N + (n >= BWT_BIG ? T_BWT_BIG : 0.0)) + T_BWT_OUT * out; }
 static double cost(double bytes, double secs, double lam) { return bytes + lam * secs; }
-/* BWT coding of n bytes as a bytes by the base coder or b bytes by the strong one: the cheaper of the two, its bytes and
- * modelled decode seconds; returns 1 for the strong coder */
-static int bwt_pick(size_t n, double a, double b, double lam, double *bytes, double *secs) {
-    double ta = t_bwt(n, a), tb = ta + T_BS_OUT * b + T_BS_FIX;
-    int s = b < a && b + lam * (ta + BWT_STRONG_K * (tb - ta)) < cost(a, ta, lam);
-    *bytes = s ? b : a; *secs = s ? tb : ta;
-    return s;
-}
-/* Is the strong coder worth running on a sample whose base coding took base bytes? Not when its best case, BWT_STRONG_MAX
- * smaller at its priced decode time, stays above lim (LZ's cost plus the screen). */
-#define BWT_STRONG_MAX 0.04 /* about twice its usual saving on text-like data */
-typedef struct { size_t n; double gr, lam, lim; } strong_gate;
-static int strong_worth(size_t base, void *ctx) {
-    const strong_gate *g = (const strong_gate *)ctx;
-    double b = (double)base * g->gr * (1.0 - BWT_STRONG_MAX);
-    double lb = b + g->lam * (t_bwt(g->n, b) + BWT_STRONG_K * (T_BS_OUT * b + T_BS_FIX));
-    TRACE("GATE n=%zu base=%zu lb=%.0f lim=%.0f lam=%.0f\n", g->n, base, lb, g->lim, g->lam);
-    return lb <= g->lim;
-}
 
 /* Mixed content. A sample of one window cannot stand for a block made of unlike parts (a tar of different files: sources,
  * documents, data), and sees no repeat of one part in another; the LZ estimate extrapolated from it can be tens of percent
@@ -209,61 +174,49 @@ static int choose_block(const uint8_t *in, size_t n, const uint8_t *lin, size_t 
     if (lz_compress(lin + lso, lsn, &q, &lb, &ls) < 0) return -1;
     lz_last_counts(&lits, &mats);
     if (lsn < ln) ls = (size_t)((double)ls * LZ_QUICK_SCALE);
+    if (bwt_encode_block(in + so, sn, &bb, &bs) < 0) { free(lb); return -1; }
     int lexact = lsn == ln;
     double f = pow((double)ln / (double)lsn, 1.0 - BWT_GROW_L);
     lz_est le = { (double)ls * f, (double)lits * f, (double)mats * f };
-    double gr = pow((double)n / (double)sn, 1.0 - (text ? BWT_GROW_B : BWT_GROW_N)); /* sample to block, BWT */
-    /* the strong coder is tried on the sample only when it could bring BWT within the screen of LZ */
-    strong_gate sg = { n, gr, lam, cost(le.out, t_lz(n, &le, wrt), lam) + BWT_SCREEN * le.out };
-    uint8_t *bb2 = NULL; size_t bs2 = 0;
-    if (bwt_encode_block2(in + so, sn, &bb, &bs, bwt_trial ? NULL : &bb2, &bs2, strong_worth, &sg) < 0) { free(lb); return -1; }
-    if (!bb2) bs2 = bs; /* base coder only: the strong one never wins a tie */
-    size_t bn = bs, bn2 = bs2; int act = 0; /* trace: 1 whole block through BWT, 2 through LZ */
-    /* BWT sizes, both coders: estimated until the whole block is coded */
-    double best = (double)bs * gr, bfin = best, bfin2 = (double)bs2 * gr;
-    double bc, bt; /* the chosen BWT coding: bytes and seconds */
-    int strong = bwt_pick(n, bfin, bfin2, lam, &bc, &bt);
+    size_t bn = bs; int act = 0; /* trace: 1 whole block through BWT, 2 through LZ */
+    double best = (double)bs * pow((double)n / (double)sn, 1.0 - (text ? BWT_GROW_B : BWT_GROW_N)), bfin = best; /* BWT size: estimated until the whole block is coded */
     if (sn < n) {
-        if (cost(bc, bt, lam) > cost(le.out, t_lz(n, &le, wrt), lam) + BWT_SCREEN * le.out) goto lz; /* clearly LZ on the sample */
-        free(bb); free(bb2); bb = bb2 = NULL; act |= 1;
-        if (bwt_encode_block2(in, n, &bb, &bn, bwt_trial ? NULL : &bb2, &bn2, NULL, NULL) < 0) { free(lb); return -1; }
-        if (!bb2) bn2 = bn;
-        bfin = (double)bn; bfin2 = (double)bn2;
-        strong = bwt_pick(n, bfin, bfin2, lam, &bc, &bt);
+        if (cost(best, t_bwt(n, best), lam) > cost(le.out, t_lz(n, &le, wrt), lam) + BWT_SCREEN * le.out) goto lz; /* clearly LZ on the sample */
+        free(bb); bb = NULL; act |= 1;
+        if (bwt_encode_block(in, n, &bb, &bn) < 0) { free(lb); return -1; }
+        bfin = (double)bn;
         if (!lexact) { /* the sample's bias, as BWT saw it, applies to LZ too */
             double g = bfin / best;
             le.out *= g; le.lit *= g; le.mat *= g;
         }
     }
-    if (text && !lexact && ln <= BWT_BAND_MAX && cost(bc, bt, lam) < cost(le.out, t_lz(n, &le, wrt), lam) && mixed_block(in, n)) {
+    if (text && !lexact && ln <= BWT_BAND_MAX && cost(bfin, t_bwt(n, bfin), lam) < cost(le.out, t_lz(n, &le, wrt), lam) && mixed_block(in, n)) {
         /* BWT is ahead on estimates but the block is mixed: price LZ over the whole block with the quick pass instead */
         free(lb); lb = NULL;
-        if (lz_compress(lin, ln, &q, &lb, &ls) < 0) { free(bb); free(bb2); return -1; }
+        if (lz_compress(lin, ln, &q, &lb, &ls) < 0) { free(bb); return -1; }
         lz_last_counts(&lits, &mats); act |= 4;
         le.out = (double)ls * LZ_QUICK_SCALE; le.lit = (double)lits; le.mat = (double)mats;
     }
     if (!lexact) { /* close: code LZ in full and compare exactly (it is the output when it wins, so the band is wider on its side) */
-        double d = cost(bc, bt, lam) - cost(le.out, t_lz(n, &le, wrt), lam); /* > 0: LZ ahead */
+        double d = cost(bfin, t_bwt(n, bfin), lam) - cost(le.out, t_lz(n, &le, wrt), lam); /* > 0: LZ ahead */
         if (d > 0 ? d < (ln > BWT_BAND_MAX ? BWT_BAND_BIG : BWT_BAND) * le.out : -d < BWT_BAND_BWT * le.out) {
             free(lb); lb = NULL;
-            if (lz_compress(lin, ln, p, &lb, &ls) < 0) { free(bb); free(bb2); return -1; }
+            if (lz_compress(lin, ln, p, &lb, &ls) < 0) { free(bb); return -1; }
             lz_last_counts(&lits, &mats); act |= 2;
             le.out = (double)ls; le.lit = (double)lits; le.mat = (double)mats; lexact = 1;
         }
     }
-    o->tl = t_lz(n, &le, wrt); o->tb = bt; o->save = le.out - bc;
-    if (cost(bc, bt, lam) < cost(le.out, o->tl, lam)) {
-        TRACE("BLK n=%zu ln=%zu BWT%s lest=%.0f%s bn=%zu bn2=%zu dt=%.3f act=%d\n", n, ln, strong ? "+" : "", le.out, lexact ? "" : "~", bn, bn2, o->tb - o->tl, act);
+    o->tl = t_lz(n, &le, wrt); o->tb = t_bwt(n, bfin); o->save = le.out - bfin;
+    if (cost(bfin, o->tb, lam) < cost(le.out, o->tl, lam)) {
+        TRACE("BLK n=%zu ln=%zu BWT lest=%.0f%s bn=%zu dt=%.3f act=%d\n", n, ln, le.out, lexact ? "" : "~", bn, o->tb - o->tl, act);
         free(lb);
-        o->type = 1;
-        if (strong) { o->buf = bb2; o->len = bn2; free(bb); }
-        else { o->buf = bb; o->len = bn; free(bb2); }
+        o->type = 1; o->buf = bb; o->len = bn;
         return 0;
     }
 lz:
-    o->tl = t_lz(n, &le, wrt); o->tb = bt; o->save = le.out - bc;
-    TRACE("BLK n=%zu ln=%zu LZ lest=%.0f%s bn=%.0f bn2=%.0f dt=%.3f act=%d\n", n, ln, le.out, lexact ? "" : "~", bfin, bfin2, o->tb - o->tl, act);
-    free(bb); free(bb2);
+    o->tl = t_lz(n, &le, wrt); o->tb = t_bwt(n, bfin); o->save = le.out - bfin;
+    TRACE("BLK n=%zu ln=%zu LZ lest=%.0f%s bn=%.0f dt=%.3f act=%d\n", n, ln, le.out, lexact ? "" : "~", bfin, o->tb - o->tl, act);
+    free(bb);
     if (lexact) { o->buf = lb; o->len = ls; } else free(lb);
     return 0;
 }
@@ -396,7 +349,7 @@ static int try_num(uint8_t *in, size_t n, uint8_t **nc, size_t *ncn, int *sure) 
         nbytes = num_plan_slice_bytes(np, in);
         num_plan_trial(np, &so, &sl);
         uint8_t *sc = (uint8_t *)malloc(sl), *sb = NULL;
-        if (sc) { memcpy(sc, in + so, sl); bwt_trial++; if (compress_container(sc, sl, 0, &sb, &ls) < 0) ls = 0; bwt_trial--; free(sb); free(sc); }
+        if (sc) { memcpy(sc, in + so, sl); if (compress_container(sc, sl, 0, &sb, &ls) < 0) ls = 0; free(sb); free(sc); }
         if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: numeric slice %zu bytes, generic on the slice %zu\n", nbytes, ls);
         if (!nbytes || !ls || (double)nbytes > NUM_TRIAL_RATIO * (double)ls) { num_plan_free(np); return 0; }
         *sure = (double)nbytes < NUM_SURE_RATIO * (double)ls;
@@ -537,10 +490,7 @@ static int compress_container(uint8_t *in, size_t n, int allow_rec, uint8_t **co
                         unsigned nsl = so_co.nst;
                         if (csv_compress(&so_co, &tc, &tn) < 0) return -1;
                         memcpy(cp, in + so, sl);
-                        bwt_trial++;
-                        int cr = compress_container(cp, sl, 0, &pc, &pn);
-                        bwt_trial--;
-                        if (cr < 0) return -1;
+                        if (compress_container(cp, sl, 0, &pc, &pn) < 0) return -1;
                         if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: csv slice typed %zu, plain %zu\n", tn, pn);
                         double te = (double)tn - 24.0 * nsl; /* the per-stream overhead does not grow with the data */
                         want = te < 0.97 * (double)pn ? 1 : te > 1.03 * (double)pn ? 0 : 2;
@@ -563,7 +513,7 @@ static int compress_container(uint8_t *in, size_t n, int allow_rec, uint8_t **co
             size_t so, sl, ls = 0;
             rec_plan_trial(rp, &so, &sl);
             uint8_t *sc = (uint8_t *)malloc(sl), *sb = NULL; /* the generic coder, filters included, on a copy of the slice */
-            if (sc) { memcpy(sc, in + so, sl); bwt_trial++; if (compress_container(sc, sl, 0, &sb, &ls) < 0) ls = 0; bwt_trial--; free(sb); free(sc); }
+            if (sc) { memcpy(sc, in + so, sl); if (compress_container(sc, sl, 0, &sb, &ls) < 0) ls = 0; free(sb); free(sc); }
             double lbpb = ls == 0 ? 0 : 8.0 * (double)ls / (double)sl;
             if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: records plan %.3f bpb, generic on a slice %.3f bpb\n", rec_plan_bpb(rp), lbpb);
             if (lbpb == 0 || rec_plan_bpb(rp) > REC_TRIAL_RATIO * lbpb) { rec_plan_free(rp); rp = NULL; r = 0; }
