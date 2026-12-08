@@ -1,6 +1,6 @@
 {
- "made": "2026-12-07; 2026-12-08 c6 inc ratcheted to fb453e7 (ultra/ unchanged to 78f030a) from score-all scoreall-fb453e7-ultra.json (t6 inc unchanged); 2026-12-08 c6 inc ratcheted to 652640c from score-all scoreall-652640c-ultra.json (t6 inc unchanged); 2026-12-08 c6 inc ratcheted to b2aa59b from score-all scoreall-b2aa59b-ultra.json (t6 inc unchanged)",
- "inc_commit": "b2aa59b",
+ "made": "2026-12-07; 2026-12-08 c6 inc ratcheted to fb453e7 (ultra/ unchanged to 78f030a) from score-all scoreall-fb453e7-ultra.json (t6 inc unchanged); 2026-12-08 c6 inc ratcheted to 652640c from score-all scoreall-652640c-ultra.json (t6 inc unchanged); 2026-12-08 c6 inc ratcheted to b2aa59b from score-all scoreall-b2aa59b-ultra.json (t6 inc unchanged); 2026-12-08 c6 inc ratcheted to 63c5f3d from score-all scoreall-64c4e34-ultra.json (t6 inc unchanged)",
+ "inc_commit": "63c5f3d",
  "files": {
   "c6/exe/gh-2.63.0-macos-arm64.macho": {
    "ref": 262504,
@@ -65,7 +65,7 @@
   "c6/genomic/dmel-bdgp646-dna.fa": {
    "ref": 545330,
    "ref_who": "pv4-10",
-   "inc": 486267
+   "inc": 486266
   },
   "c6/genomic/human-grch38-pep.fa": {
    "ref": 268084,
@@ -80,7 +80,7 @@
   "c6/genomic/yeast-r64-dna.fa": {
    "ref": 547214,
    "ref_who": "pv4-10",
-   "inc": 496617
+   "inc": 496619
   },
   "c6/images/ds000001-sub01-t1w.nii": {
    "ref": 763787,
@@ -90,7 +90,7 @@
   "c6/images/ds000228-pixar001-t1w.nii": {
    "ref": 963196,
    "ref_who": "pv4-10",
-   "inc": 674617
+   "inc": 674618
   },
   "c6/images/stereo-a-secchi-euvi-20120101-000530.fts": {
    "ref": 584739,
@@ -800,8 +800,8 @@
    "ref_bytes": 108000000,
    "ref_rows": 99,
    "ref_vms": 3,
-   "inc_c": 1.387,
-   "inc_d": 76.936
+   "inc_c": 1.383,
+   "inc_d": 76.904
   },
   "c6/genomic": {
    "ref_c": 1.16,
@@ -809,8 +809,8 @@
    "ref_bytes": 90000000,
    "ref_rows": 45,
    "ref_vms": 3,
-   "inc_c": 2.916,
-   "inc_d": 279.487
+   "inc_c": 2.911,
+   "inc_d": 278.828
   },
   "c6/images": {
    "ref_c": 5.896,
@@ -818,8 +818,8 @@
    "ref_bytes": 72000000,
    "ref_rows": 63,
    "ref_vms": 3,
-   "inc_c": 2.805,
-   "inc_d": 55.509
+   "inc_c": 2.773,
+   "inc_d": 55.244
   },
   "c6/records": {
    "ref_c": 0.483,
@@ -827,8 +827,8 @@
    "ref_bytes": 72000000,
    "ref_rows": 27,
    "ref_vms": 3,
-   "inc_c": 1.644,
-   "inc_d": 577.811
+   "inc_c": 1.64,
+   "inc_d": 576.684
   },
   "c6/small": {
    "ref_c": 1.913,
@@ -836,8 +836,8 @@
    "ref_bytes": 71444052,
    "ref_rows": 45,
    "ref_vms": 3,
-   "inc_c": 1.345,
-   "inc_d": 71.96
+   "inc_c": 1.363,
+   "inc_d": 71.846
   },
   "c6/source": {
    "ref_c": 1.016,
@@ -845,8 +845,8 @@
    "ref_bytes": 108000000,
    "ref_rows": 72,
    "ref_vms": 3,
-   "inc_c": 1.379,
-   "inc_d": 128.852
+   "inc_c": 1.383,
+   "inc_d": 128.863
   },
   "c6/structured": {
    "ref_c": 1.466,
@@ -854,8 +854,8 @@
    "ref_bytes": 90000000,
    "ref_rows": 63,
    "ref_vms": 3,
-   "inc_c": 1.137,
-   "inc_d": 65.579
+   "inc_c": 1.151,
+   "inc_d": 65.005
   },
   "c6/tabular": {
    "ref_c": 2.528,
@@ -863,8 +863,8 @@
    "ref_bytes": 90000000,
    "ref_rows": 27,
    "ref_vms": 3,
-   "inc_c": 3.876,
-   "inc_d": 163.979
+   "inc_c": 3.849,
+   "inc_d": 162.494
   },
   "c6/tensors": {
    "ref_c": 2.861,
@@ -872,8 +872,8 @@
    "ref_bytes": 63000000,
    "ref_rows": 36,
    "ref_vms": 3,
-   "inc_c": 1.192,
-   "inc_d": 148.17
+   "inc_c": 1.188,
+   "inc_d": 147.502
   },
   "c6/tensors-q": {
    "ref_c": 2.462,
@@ -881,8 +881,8 @@
    "ref_bytes": 18874368,
    "ref_rows": 18,
    "ref_vms": 3,
-   "inc_c": 0.752,
-   "inc_d": 34.556
+   "inc_c": 0.749,
+   "inc_d": 34.543
   },
   "c6/text": {
    "ref_c": 1.524,
@@ -890,8 +890,8 @@
    "ref_bytes": 126000000,
    "ref_rows": 72,
    "ref_vms": 3,
-   "inc_c": 1.084,
-   "inc_d": 58.098
+   "inc_c": 1.104,
+   "inc_d": 57.873
   }
  }
 }
