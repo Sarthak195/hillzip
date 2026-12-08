@@ -176,12 +176,6 @@ static double data_bits(const uint32_t *f, int alpha, const uint16_t *norm, int 
 enum { TK_NEW, TK_REUSE, TK_RLE, TK_NONE };
 #define SYMBITS 7
 
-static inline uint32_t enc_state(const fct_t *ct, uint32_t x, uint32_t s, uint32_t *nbo) {
-    const fsy_t y = ct->sy[s];
-    uint32_t nb = (uint32_t)((int32_t)x + y.dnb) >> 16;
-    *nbo = nb;
-    return ct->st[(int32_t)(x >> nb) + y.dfs];
-}
 
 #ifndef SQ_MAXLOG
 #define SQ_MAXLOG FSE_MAXLOG

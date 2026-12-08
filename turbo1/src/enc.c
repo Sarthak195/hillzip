@@ -49,8 +49,8 @@ static inline uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); re
 /* hash of the low bytes of v; sh = 64 - 8 * (bytes hashed) */
 static inline uint32_t hashF(uint64_t v, unsigned sh) { return (uint32_t)(((v << sh) * 0xCF1BBCDCB7A56463ull) >> (64 - F_HLOG)); }
 /* entry: position (F_PB bits) | tag of the first 4 bytes at that position, so most false candidates cost no data access */
-#define TAG6(v) (((uint32_t)(v) * 0x9E3779B1u) >> F_PB)
-#define TPUT(pos, v) (T[hashF(v, hsh)] = ((uint32_t)(pos) & PMASK) | TAG6(v) << F_PB)
+#define TAG(v) (((uint32_t)(v) * 0x9E3779B1u) >> F_PB)
+#define TPUT(pos, v) (T[hashF(v, hsh)] = ((uint32_t)(pos) & PMASK) | TAG(v) << F_PB)
 
 /* number of equal bytes at a and b, a stopping at alimit (a + 8 <= alimit on entry) */
 static inline uint32_t count(const uint8_t *a, const uint8_t *b, const uint8_t *alimit) {
@@ -66,7 +66,7 @@ static inline uint32_t count(const uint8_t *a, const uint8_t *b, const uint8_t *
 
 typedef struct {
     const uint8_t *base;
-    uint32_t *t8, *t4;
+    uint32_t *t8; /* the hash table */
     uint32_t rep[TH_NREP];
     uint32_t lb16; /* literal cost in 1/16 bit per byte, from the previous block */
 } enc_t;
@@ -82,9 +82,6 @@ static inline void wild_copy(uint8_t *d, const uint8_t *s, size_t n) {
 }
 
 
-/* Parses [bs, be) into sequences and literals (tail literals included in lits). One small hash table of F_MLS-byte keys
- * (L1-resident), each entry tagged with 6 bits of the first 4 bytes, so most false candidates cost no data access. Greedy:
- * the first verified candidate is taken; the step grows on stretches without matches. */
 /* A sequence and its value codes; fq counts the codes. */
 #define PUTSEQ(LL, ML, OFV) do { \
         th_seq *const q_ = &seqs[nseq++]; \
@@ -93,6 +90,9 @@ static inline void wild_copy(uint8_t *d, const uint8_t *s, size_t n) {
         fq[0][lc_]++; fq[1][mc_]++; fq[2][oc_]++; \
     } while (0)
 
+/* Parses [bs, be) into sequences and literals (tail literals included in lits). One hash table of F_MLS-byte keys (2^F_HLOG
+ * entries), each entry tagged with 10 bits of the first 4 bytes, so most false candidates cost no data access. Greedy: the first
+ * candidate worth coding is taken; the step grows on stretches without matches. */
 static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint32_t fq[NS][FSE_MAXALPHA], uint8_t *lits, uint32_t *nlits_out) {
     const uint8_t *const base = e->base;
     const uint8_t *ip = base + bs, *anchor = ip, *const iend = base + be;
@@ -113,7 +113,7 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint32_t fq[
             PCNT(cn_it);
             const uint32_t pos = (uint32_t)(ip - base);
             const uint64_t v0 = rd64(ip), v1 = rd64(ip + 1);
-            const uint32_t h0 = hashF(v0, hsh), h1 = hashF(v1, hsh), g0 = TAG6(v0), g1 = TAG6(v1);
+            const uint32_t h0 = hashF(v0, hsh), h1 = hashF(v1, hsh), g0 = TAG(v0), g1 = TAG(v1);
             const uint32_t e0 = T[h0];
             T[h0] = (pos & PMASK) | g0 << F_PB;
             const uint32_t e1 = T[h1];
@@ -243,12 +243,12 @@ int th_compress(const uint8_t *in, size_t n, int (*put)(const void *, size_t)) {
     if (n > 0xFFFFFFF0u) return -1;
     enc_t e;
     e.base = in; e.rep[0] = 1; e.rep[1] = 4; e.rep[2] = 8; e.lb16 = 96;
-    uint32_t *t8 = (uint32_t *)calloc((size_t)1 << F_HLOG, 4), *t4 = t8;
-    e.t8 = t8; e.t4 = t4;
+    uint32_t *t8 = (uint32_t *)calloc((size_t)1 << F_HLOG, 4);
+    e.t8 = t8;
     th_seq *seqs = (th_seq *)malloc(sizeof(th_seq) * (TH_BLOCK / 3 + 16));
     uint8_t *lits = (uint8_t *)malloc(TH_BLOCK + 64);
     uint8_t *lst = (uint8_t *)malloc(lits_state_size()), *sst = (uint8_t *)malloc(seqs_state_size());
-    if (!t8 || !t4 || !seqs || !lits || !lst || !sst) goto fail;
+    if (!t8 || !seqs || !lits || !lst || !sst) goto fail;
     if (buf_reserve(&ob, OB_FLUSH + (TH_BLOCK << 1) + (1u << 16))) goto fail;
     seqs_reset(); lits_reset();
     size_t raw_at = 0, raw_n = 0;
