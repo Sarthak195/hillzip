@@ -334,3 +334,155 @@ int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, unsigned *mode) {
     for (int k = 0; k < NS; k++) if (kind[k] != TK_NONE) g_prev[k] = cur[k];
     return 0;
 }
+
+/* ---- level 1 encoder (enc1.c): the parser hands over the value codes and their counts; a reused table close to the entropy skips the
+ * look at a new one, and encoder tables are kept with the counts they were built from ---- */
+#ifndef S_REUSE
+#define S_REUSE 5 /* the previous table is kept without a look at a new one while it codes within 1/2^S_REUSE of the entropy */
+#endif
+
+int seqs_encode1(buf_t *out, const th_seq1 *s, uint32_t n, const uint32_t freq[NS][FSE_MAXALPHA], unsigned *mode) {
+    log2_init();
+    if (n > TH_BLOCK / 3 + 16) return -1;
+    tab_t cur[NS];
+    int kind[NS], slog[NS];
+    uint8_t hdr[1024];
+    fw_t hw = { 0, 0, hdr };
+    for (int k = 0; k < NS; k++) {
+        const int alpha = fse_alpha(k);
+        int nu = 0, only = 0;
+        for (int a = 0; a < alpha; a++) if (freq[k][a]) { nu++; only = a; }
+        int tl = 31 - __builtin_clz(n | 1);
+        if (tl < FSE_MINLOG) tl = FSE_MINLOG;
+        if (tl > SQ_MAXLOG) tl = SQ_MAXLOG;
+        while ((1 << tl) < nu) tl++;
+        const tab_t *prev = &g_prev[k];
+        kind[k] = TK_NEW; slog[k] = tl;
+        double best = 1e30;
+        if (prev->valid) {
+            int ok = 1;
+            for (int a = 0; a < alpha; a++) if (freq[k][a] && !prev->norm[a]) ok = 0;
+            if (ok) { best = data_bits(freq[k], alpha, prev->norm, prev->tlog); kind[k] = TK_REUSE; slog[k] = prev->tlog; cur[k] = *prev; }
+        }
+        if (kind[k] == TK_REUSE && best <= th_ent_bits(freq[k], alpha, n) * (1.0 + 1.0 / (1 << S_REUSE)) + 8) continue; /* close to the entropy: no new table */
+        if (nu == 1) {
+            if (SYMBITS + 4 < best) {
+                kind[k] = TK_RLE; slog[k] = tl;
+                memset(&cur[k], 0, sizeof cur[k]); cur[k].valid = 1; cur[k].tlog = tl; cur[k].norm[only] = (uint16_t)(1u << tl);
+            }
+            continue;
+        }
+        tab_t t;
+        memset(&t, 0, sizeof t);
+        normalize(freq[k], alpha, n, tl, t.norm);
+        t.valid = 1; t.tlog = tl;
+        uint8_t scratch[512];
+        fw_t sw = { 0, 0, scratch };
+        write_norm(&sw, t.norm, alpha, tl);
+        double c = (double)((size_t)(sw.op - scratch) * 8 + (size_t)sw.nb) + data_bits(freq[k], alpha, t.norm, tl);
+        if (c < best) { kind[k] = TK_NEW; slog[k] = tl; cur[k] = t; }
+    }
+    for (int k = 0; k < NS; k++) fw_put(&hw, (uint32_t)kind[k], 2);
+    for (int k = 0; k < NS; k++) fw_put(&hw, (uint32_t)slog[k], 4);
+    /* encoder tables, kept with the counts they were built from: a table used again is not rebuilt */
+    static fct_t ct[NS];
+    static uint16_t ctn[NS][FSE_MAXALPHA];
+    static int ctl[NS];
+    for (int k = 0; k < NS; k++) {
+        if (kind[k] == TK_NEW) write_norm(&hw, cur[k].norm, fse_alpha(k), slog[k]);
+        else if (kind[k] == TK_RLE) { int sym = 0; while (!cur[k].norm[sym]) sym++; fw_put(&hw, (uint32_t)sym, SYMBITS); }
+        if (ctl[k] != slog[k] || memcmp(ctn[k], cur[k].norm, sizeof ctn[k])) {
+            fse_build_ct(cur[k].norm, fse_alpha(k), slog[k], &ct[k]);
+            memcpy(ctn[k], cur[k].norm, sizeof ctn[k]); ctl[k] = slog[k];
+        }
+    }
+    fw_flush(&hw);
+    size_t hn = (size_t)(hw.op - hdr);
+    /* stream */
+    size_t cap = (size_t)n * 12 + 64;
+    if (buf_reserve(out, hn + 5 + cap + 8)) return -1;
+    uint8_t *sbuf = out->p + out->n + hn + 5; /* room for the varint size (<= 5 bytes), then the stream; moved down below */
+    uint8_t *op = sbuf;
+    uint64_t bits = 0; unsigned nb = 0;
+    uint32_t x[NS] = { 0, 0, 0 };
+    static uint64_t vtb[TH_ML_ALPHA], otb[OF_ALPHA]; /* per value code: base | extra bit count << 32 (built once) */
+    if (!vtb[29]) {
+        for (uint32_t c = 0; c < TH_ML_ALPHA; c++) vtb[c] = vcode_base(c) | (uint64_t)vcode_xbits(c) << 32;
+        for (uint32_t c = 0; c < OF_ALPHA; c++) otb[c] = of_base(c) | (uint64_t)of_xbits(c) << 32;
+    }
+#define VB(t) ((uint32_t)(t))
+#define XB(t) ((unsigned)((t) >> 32))
+#define PUT(v, nbits) do { bits |= (uint64_t)(v) << nb; nb += (nbits); } while (0)
+#define FLUSH() do { memcpy(op, &bits, 8); op += nb >> 3; bits >>= (nb & ~7u); nb &= 7; } while (0)
+    const fct_t *const t0 = &ct[0], *const t1 = &ct[1], *const t2 = &ct[2];
+    {   /* the last sequence: only its extra bits and the initial states are written */
+        const uint32_t i = n - 1, cl = s[i].cl, cm = s[i].cm, co = s[i].co;
+        PUT(s[i].ofv - VB(otb[co]), XB(otb[co])); PUT(s[i].ml - VB(vtb[cm]), XB(vtb[cm])); FLUSH();
+        PUT(s[i].ll - VB(vtb[cl]), XB(vtb[cl])); FLUSH();
+        { uint32_t nb2 = (uint32_t)(t0->d[cl].nb + (1 << 15)) >> 16, value = (nb2 << 16) - (uint32_t)t0->d[cl].nb; x[0] = t0->st[(int32_t)(value >> nb2) + t0->d[cl].fs]; }
+        { uint32_t nb2 = (uint32_t)(t1->d[cm].nb + (1 << 15)) >> 16, value = (nb2 << 16) - (uint32_t)t1->d[cm].nb; x[1] = t1->st[(int32_t)(value >> nb2) + t1->d[cm].fs]; }
+        { uint32_t nb2 = (uint32_t)(t2->d[co].nb + (1 << 15)) >> 16, value = (nb2 << 16) - (uint32_t)t2->d[co].nb; x[2] = t2->st[(int32_t)(value >> nb2) + t2->d[co].fs]; }
+    }
+    uint32_t x0 = x[0], x1 = x[1], x2 = x[2];
+    /* each stream's two tables through its own pointer: one-instruction indexed loads in the loop */
+    const fcd_t *y0 = t0->d, *y1 = t1->d, *y2 = t2->d;
+    const uint16_t *s0 = t0->st, *s1 = t1->st, *s2 = t2->st;
+    const uint64_t *vt = vtb, *ot = otb;
+    __asm__("" : "+r"(y0), "+r"(y1), "+r"(y2), "+r"(s0), "+r"(s1), "+r"(s2), "+r"(vt), "+r"(ot));
+#define ENCS(y, st, x, c, nbv) ({ const fcd_t y_ = (y)[c]; (nbv) = (uint32_t)((int32_t)(x) + y_.nb) >> 16; (uint32_t)(st)[(int32_t)((x) >> (nbv)) + y_.fs]; })
+    for (uint32_t i = n - 1; i-- > 0;) {
+        const uint32_t cl = s[i].cl, cm = s[i].cm, co = s[i].co;
+        /* extra bits of the offset and match length, then the literal length's and the three state transitions: two puts of one value each */
+        const uint64_t to = ot[co], tm = vt[cm], tl = vt[cl];
+        const uint64_t a1 = (uint64_t)(s[i].ofv - VB(to)) | (uint64_t)(s[i].ml - VB(tm)) << XB(to);
+        const unsigned na1 = XB(to) + XB(tm);
+        uint32_t nbo, nbm, nbl;
+        const uint32_t so = ENCS(y2, s2, x2, co, nbo), sm = ENCS(y1, s1, x1, cm, nbm), sl = ENCS(y0, s0, x0, cl, nbl);
+        const uint64_t b0 = (uint64_t)(x2 & ((1u << nbo) - 1)) | (uint64_t)(x1 & ((1u << nbm) - 1)) << nbo;
+        const uint64_t b1 = (uint64_t)(s[i].ll - VB(tl)) | b0 << XB(tl);
+        const unsigned nbb = XB(tl) + nbo + nbm;
+        const uint64_t b2 = b1 | (uint64_t)(x0 & ((1u << nbl) - 1)) << nbb;
+        if (LIKELY(na1 + nbb + nbl <= 56)) { PUT(a1 | b2 << na1, na1 + nbb + nbl); FLUSH(); } /* one flush when it all fits */
+        else { PUT(a1, na1); FLUSH(); PUT(b2, nbb + nbl); FLUSH(); }
+        x0 = sl; x1 = sm; x2 = so;
+    }
+    x[0] = x0; x[1] = x1; x[2] = x2;
+    for (int k = NS - 1; k >= 0; k--) { PUT(x[k] - (1u << slog[k]), (unsigned)slog[k]); }
+    PUT(1, 1);
+    FLUSH();
+    if (nb) *op++ = (uint8_t)bits;
+#undef PUT
+#undef FLUSH
+#undef VB
+#undef XB
+#undef ENCS
+    size_t sn = (size_t)(op - sbuf);
+    size_t hsize = hn + 5 + sn;
+    uint8_t *dst = out->p + out->n;
+    if (n <= 512) { /* raw varints when they are not larger */
+        size_t rawn = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t v3[3] = { s[i].ll, s[i].ml, s[i].ofv };
+            for (int j = 0; j < 3; j++) { uint32_t v = v3[j]; rawn++; while (v >= 128) { rawn++; v >>= 7; } }
+        }
+        if (rawn <= hsize) {
+            uint8_t *w = dst; /* the stream area is no longer needed: write the varints over it */
+            for (uint32_t i = 0; i < n; i++) {
+                uint32_t v3[3] = { s[i].ll, s[i].ml, s[i].ofv };
+                for (int j = 0; j < 3; j++) { uint32_t v = v3[j]; while (v >= 128) { *w++ = (uint8_t)(v | 128); v >>= 7; } *w++ = (uint8_t)v; }
+            }
+            out->n += rawn;
+            *mode = 0;
+            return 0;
+        }
+    }
+    *mode = 1;
+    memcpy(dst, hdr, hn);
+    uint8_t vb[5]; int vn = 0;
+    { uint32_t v = (uint32_t)sn; while (v >= 128) { vb[vn++] = (uint8_t)(v | 128); v >>= 7; } vb[vn++] = (uint8_t)v; }
+    memcpy(dst + hn, vb, (size_t)vn);
+    memmove(dst + hn + vn, sbuf, sn);
+    out->n += hn + (size_t)vn + sn;
+    for (int k = 0; k < NS; k++) if (kind[k] != TK_NONE) g_prev[k] = cur[k];
+    return 0;
+}

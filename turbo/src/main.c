@@ -1,4 +1,4 @@
-/* main.c: CLI ("hz c" / "hz d", stdin to stdout), stream header (magic "HT", version, u64 size, u32 CRC32C) and raw fd I/O. */
+/* main.c: CLI ("hz c", "hz c -1" for the quicker level 1 encoder, "hz d"; stdin to stdout), stream header (magic "HT", version, u64 size, u32 CRC32C) and raw fd I/O. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -99,16 +99,25 @@ static int write_all(const void *p, size_t n) {
     return 0;
 }
 
-static int do_compress(void) {
+static int put_out(const void *p, size_t n) { return write_all(p, n); }
+
+/* level 1: enc1.c's quicker encoder, which hands its output to put_out behind the header; any other level: enc.c's */
+static int do_compress(int level) {
     uint8_t *in; size_t n;
     if (read_all(&in, &n) < 0) { fprintf(stderr, "hz: failed to read input\n"); return 1; }
     uint8_t *body; size_t bn;
     if (n >= 0xFFFFFFF0u) { fprintf(stderr, "hz: input too large (limit is just under 4 GiB)\n"); return 1; } /* positions are 32-bit */
     uint32_t crc = hz_crc32c(in, n);
-    if (th_compress(in, n, &body, &bn) < 0) { fprintf(stderr, "hz: compression failed (input too large or out of memory)\n"); return 1; }
     uint8_t hdr[TH_HEADER_SIZE] = { TH_MAGIC0, TH_MAGIC1, TH_VERSION };
     for (int i = 0; i < 8; i++) hdr[3 + i] = (uint8_t)((uint64_t)n >> (8 * i));
     for (int i = 0; i < 4; i++) hdr[11 + i] = (uint8_t)(crc >> (8 * i));
+    if (level == 1) {
+        if (write_all(hdr, sizeof hdr) < 0) { fprintf(stderr, "hz: write error\n"); return 1; }
+        if (th_compress1(in, n, put_out) < 0) { fprintf(stderr, "hz: compression failed (write error or out of memory)\n"); return 1; }
+        big_free(in);
+        return 0;
+    }
+    if (th_compress(in, n, &body, &bn) < 0) { fprintf(stderr, "hz: compression failed (input too large or out of memory)\n"); return 1; }
     if (write_all(hdr, sizeof hdr) < 0 || write_all(body, bn) < 0) { fprintf(stderr, "hz: write error\n"); return 1; }
     big_free(in); /* body is never freed (see th_compress) */
     return 0;
@@ -144,8 +153,11 @@ static int do_decompress(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc == 2 && strcmp(argv[1], "c") == 0) return do_compress();
+    if (argc == 2 && strcmp(argv[1], "c") == 0) return do_compress(3);
+    /* hz c -N, N one digit: level 1 is the quicker encoder, 2 to 9 the default one */
+    if (argc == 3 && strcmp(argv[1], "c") == 0 && argv[2][0] == '-' && argv[2][1] >= '1' && argv[2][1] <= '9' && !argv[2][2])
+        return do_compress(argv[2][1] - '0');
     if (argc == 2 && strcmp(argv[1], "d") == 0) return do_decompress();
-    fprintf(stderr, "usage: hz c|d  (stdin -> stdout)\n");
+    fprintf(stderr, "usage: hz c [-1] | hz d  (stdin -> stdout; -1: quicker, larger output)\n");
     return 2;
 }

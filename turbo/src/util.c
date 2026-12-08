@@ -91,23 +91,49 @@ int huff_build(const uint32_t *freq, int nsym, int maxlen, uint8_t *lens) {
     return n;
 }
 
+#if defined(__aarch64__)
+static inline unsigned bitrev16(unsigned v) { uint32_t r; __asm__("rbit %w0, %w1" : "=r"(r) : "r"(v)); return r >> 16; }
+#else
 static inline unsigned bitrev16(unsigned v) {
     v = ((v & 0xAAAAu) >> 1) | ((v & 0x5555u) << 1);
     v = ((v & 0xCCCCu) >> 2) | ((v & 0x3333u) << 2);
     v = ((v & 0xF0F0u) >> 4) | ((v & 0x0F0Fu) << 4);
     return ((v & 0xFF00u) >> 8) | ((v & 0x00FFu) << 8);
 }
+#endif
 
+/* Canonical codes. The per-length running counters form a store-to-load chain when neighbouring symbols share a length, so the
+ * alphabet is cut into four quarters whose counters advance in parallel (each quarter starts after the earlier ones' counts). */
 void huff_codes(const uint8_t *lens, int nsym, uint16_t *codes) {
-    unsigned cnt[16] = { 0 }, next[16];
-    for (int s = 0; s < nsym; s++) cnt[lens[s]]++;
-    cnt[0] = 0;
-    unsigned code = 0;
-    for (int l = 1; l < 16; l++) { code = (code + cnt[l - 1]) << 1; next[l] = code; }
-    for (int s = 0; s < nsym; s++) {
-        unsigned l = lens[s];
-        if (!l) { codes[s] = 0; continue; }
-        codes[s] = (uint16_t)(bitrev16(next[l]++) >> (16 - l)); /* canonical code, bit-reversed for an LSB-first reader */
+    if (nsym != 256) { /* only the literal alphabet is large enough to matter */
+        unsigned cnt[16] = { 0 }, next[16];
+        for (int s = 0; s < nsym; s++) cnt[lens[s]]++;
+        cnt[0] = 0;
+        unsigned code = 0;
+        for (int l = 1; l < 16; l++) { code = (code + cnt[l - 1]) << 1; next[l] = code; }
+        for (int s = 0; s < nsym; s++) {
+            unsigned l = lens[s];
+            if (!l) { codes[s] = 0; continue; }
+            codes[s] = (uint16_t)(bitrev16(next[l]++) >> (16 - l)); /* canonical code, bit-reversed for an LSB-first reader */
+        }
+        return;
+    }
+    unsigned cq[4][16] = { { 0 } }, next[4][16];
+    for (int i = 0; i < 64; i++) { cq[0][lens[i]]++; cq[1][lens[64 + i]]++; cq[2][lens[128 + i]]++; cq[3][lens[192 + i]]++; }
+    unsigned code = 0, prev = 0;
+    for (int l = 1; l < 16; l++) {
+        code = (code + prev) << 1;
+        next[0][l] = code;
+        next[1][l] = code + cq[0][l];
+        next[2][l] = next[1][l] + cq[1][l];
+        next[3][l] = next[2][l] + cq[2][l];
+        prev = cq[0][l] + cq[1][l] + cq[2][l] + cq[3][l];
+    }
+    for (int i = 0; i < 64; i++) {
+        for (int q = 0; q < 4; q++) {
+            unsigned l = lens[q * 64 + i];
+            codes[q * 64 + i] = l ? (uint16_t)(bitrev16(next[q][l]++) >> (16 - l)) : 0;
+        }
     }
 }
 
@@ -165,7 +191,12 @@ int huff_read_lens(const uint8_t **pp, const uint8_t *end, uint8_t *lens, int ns
         }
         unsigned cnt[16] = { 0 };
         int maxl = 0, used = 0;
-        for (int s = 0; s < nsym; s++) { cnt[lens[s]]++; if (lens[s]) { used++; if (lens[s] > maxl) maxl = lens[s]; } }
+        if (nsym == 256) { /* four independent histograms (the counters would otherwise chain through memory) */
+            unsigned c4[4][16] = { { 0 } };
+            for (int i = 0; i < 64; i++) { c4[0][lens[i]]++; c4[1][lens[64 + i]]++; c4[2][lens[128 + i]]++; c4[3][lens[192 + i]]++; }
+            for (int l = 0; l < 16; l++) cnt[l] = c4[0][l] + c4[1][l] + c4[2][l] + c4[3][l];
+        } else for (int s = 0; s < nsym; s++) cnt[lens[s]]++;
+        for (int l = 1; l < 16; l++) if (cnt[l]) { used += (int)cnt[l]; maxl = l; }
         if (used < 2) return -1;
         uint64_t sum = 0;
         for (int l = 1; l <= maxl; l++) sum += (uint64_t)cnt[l] << (maxl - l);
