@@ -32,7 +32,7 @@ hz_params hz_params_default(void) {
     hz_params p = {
         .lc = 5, .lp = 2, .pb = 2, .lit_mode = LC_MODE_PLAIN,
         .chain_depth = 512, .nice_len = 273,
-        .hash_bits = 22, .window_log = 26,
+        .hash_bits = 22, .window_log = 26, .no_litctx = 0,
         .sh = { 0, 0, 0, 0 }, .tune = 0,
     };
     return p;
@@ -797,7 +797,7 @@ int lz_compress(const uint8_t *in, size_t n, const hz_params *p, uint8_t **out, 
     if (n > 0 && n < 0xFFFFFFF0u) {
         price_init();
         if (q.tune) tune_params(in, n, &q);
-        choose_litctx(&q, in, n); /* literal context menu, against the tuned lc/lp as baseline */
+        if (!q.no_litctx) choose_litctx(&q, in, n); /* literal context menu, against the tuned lc/lp as baseline */
     }
     return lz_encode(in, n, &q, out, out_n, NULL);
 }
