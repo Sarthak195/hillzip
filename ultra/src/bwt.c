@@ -144,9 +144,6 @@ done:
 #ifndef BS_SR
 #define BS_SR 6
 #endif
-#ifndef BS_LV
-#define BS_LV 8 /* tree levels with SSE */
-#endif
 
 typedef struct {
     uint16_t runa[256 * 16];
@@ -287,17 +284,23 @@ HZ_AI int bw_bitp(rc_enc *e, rc_dec *d, const int dec, uint32_t p, int bit) {
 /* The strong coder: as bw_code (same run flag, same tree counters), but each tree bit's average of the two counters
  * picks a bucket of the SSE of (previous symbol, node), and p = (average + 3 x bucket) / 4. The tree looks one level
  * ahead: both children's probabilities are formed while a node's bit is coded (they are other entries than the node's),
- * so a mispredicted bit waits for a select instead of two dependent loads. An overfull bucket sets *bad and stops (the
- * symbol is one the counts do not have, and the SSE has no row for it). */
+ * so a mispredicted bit waits for a select instead of two dependent loads. A decoded symbol the counts do not have sets
+ * *bad and stops (the SSE has no row for it), as does an overfull bucket. */
+/* the SSE entry of node t in the row ss for the average *p, and *p refined by it */
+HZ_AI uint16_t *bs_sse(uint16_t (*ss)[BS_NB], unsigned t, uint32_t *p) {
+    uint16_t *s = &ss[t][(*p + (1u << (BS_QB - 1))) >> BS_QB];
+    *p = (*p + 3u * *s) >> 2;
+    return s;
+}
+
 HZ_AI void bs_code(rc_enc *e, rc_dec *d, const int dec, bw_model *m, const uint8_t *L, size_t n,
                    void *tab, const int wide, uint32_t *next, const uint32_t *end, uint32_t primary, int *bad) {
     unsigned prev = 0, q = 0, hist = 0;
-    uint32_t rl = 0, pr;
-    uint16_t junk = 0, *scr;
-    /* the root's probability for the context (prev, q), formed as soon as the context is known: only run flags are coded
-     * until the tree is next used, and they touch none of its entries */
-#define BS_ROOT()                                                                                                       do {                                                                                                                    pr = ((uint32_t)m->syma[prev][1] + m->symb[q][1]) >> 1;                                                             scr = &junk;                                                                                                        if (BS_LV > 0) { scr = &m->sse[prev][1][(pr + (1u << (BS_QB - 1))) >> BS_QB]; pr = (pr + 3u * *scr) >> 2; }     } while (0)
-    BS_ROOT();
+    uint32_t rl = 0;
+    /* the root's probability (pr) and SSE entry (sr) for the context (prev, q), formed as soon as the context is known:
+     * only run flags are coded until the tree is next used, and they touch none of these entries */
+    uint32_t pr = ((uint32_t)m->syma[0][1] + m->symb[0][1]) >> 1;
+    uint16_t *sr = bs_sse(m->sse[0], 1, &pr);
     for (size_t i = 0; i < n; i++) {
         unsigned c;
         if (i > 0) {
@@ -308,10 +311,8 @@ HZ_AI void bs_code(rc_enc *e, rc_dec *d, const int dec, bw_model *m, const uint8
         }
         {
             unsigned cc = dec ? 0 : L[i], t = 1;
-            uint16_t *ta = m->syma[prev], *tbb = m->symb[q];
-            uint16_t (*ss)[BS_NB] = m->sse[prev];
+            uint16_t *ta = m->syma[prev], *tbb = m->symb[q], *sc = sr, (*ss)[BS_NB] = m->sse[prev];
             uint32_t p = pr;
-            uint16_t *sc = scr;
             for (int k = 7; k > 0; k--) {
                 uint32_t xa, xb; /* the children's counters side by side, each pair in one load */
                 memcpy(&xa, &ta[2 * t], 4); memcpy(&xb, &tbb[2 * t], 4);
@@ -321,26 +322,21 @@ HZ_AI void bs_code(rc_enc *e, rc_dec *d, const int dec, bw_model *m, const uint8
 #else
                 uint32_t p0 = pp & 65535, p1 = pp >> 16;
 #endif
-                uint16_t *s0 = &junk, *s1 = &junk;
-                if (8 - k < BS_LV) {
-                    s0 = &ss[2 * t][(p0 + (1u << (BS_QB - 1))) >> BS_QB]; s1 = &ss[2 * t + 1][(p1 + (1u << (BS_QB - 1))) >> BS_QB];
-                    p0 = (p0 + 3u * *s0) >> 2; p1 = (p1 + 3u * *s1) >> 2;
-                }
+                uint16_t *s0 = bs_sse(ss, 2 * t, &p0), *s1 = bs_sse(ss, 2 * t + 1, &p1);
                 int b = bw_bitp(e, d, dec, p, (int)(cc >> k) & 1);
-                upd(&ta[t], b, BW_SA); upd(&tbb[t], b, BW_SB);
-                upd(sc, b, BS_SR);
+                upd(&ta[t], b, BW_SA); upd(&tbb[t], b, BW_SB); upd(sc, b, BS_SR);
                 sc = b ? s1 : s0;
                 p = b ? p1 : p0;
                 t = 2 * t + (unsigned)b;
             }
             int b = bw_bitp(e, d, dec, p, (int)cc & 1);
-            upd(&ta[t], b, BW_SA); upd(&tbb[t], b, BW_SB);
-            upd(sc, b, BS_SR);
+            upd(&ta[t], b, BW_SA); upd(&tbb[t], b, BW_SB); upd(sc, b, BS_SR);
             c = (2 * t + (unsigned)b) & 255;
         }
         q = prev; prev = c; rl = 1;
-        if (dec && next[c] >= end[c]) { *bad = 1; return; } /* a symbol the counts do not have: the SSE has no row for it */
-        BS_ROOT();
+        if (dec && next[c] >= end[c]) { *bad = 1; return; }
+        pr = ((uint32_t)m->syma[prev][1] + m->symb[q][1]) >> 1;
+        sr = bs_sse(m->sse[prev], 1, &pr);
     put:
         if (dec) {
             uint32_t w = next[c];
@@ -353,7 +349,6 @@ HZ_AI void bs_code(rc_enc *e, rc_dec *d, const int dec, bw_model *m, const uint8
             else { *bad = 1; return; }
         }
     }
-#undef BS_ROOT
 }
 
 static void bw_code_enc(rc_enc *e, bw_model *m, const uint8_t *L, size_t n) { bw_code(e, NULL, 0, m, L, n, NULL, 0, NULL, NULL, 0, NULL); }
