@@ -169,13 +169,14 @@ typedef struct { uint16_t e[1 << TH_LIT_MAXLEN]; int valid, tlog; } htab_t; /* d
 int lits_decode(const uint8_t **pp, const uint8_t *end, unsigned mode, uint32_t n, uint8_t *dst, const uint8_t **litp, htab_t *ht);
 
 /* ---- seq.c ---- */
-typedef struct { uint32_t ll, ml, ofv; } th_seq; /* ml is length - TH_MINMATCH */
+typedef struct { uint32_t ll, ml, ofv; uint8_t cl, cm, co, pad; } th_seq; /* ml is length - TH_MINMATCH; cl, cm, co: their value codes */
 /* decoder: reads the FSE tables of a block (header at *pp, advances it) */
 typedef struct { int valid[NS], tlog[NS]; fd_t dt[NS][1 << FSE_MAXLOG]; } dtab_t;
 int seqs_read_tables(const uint8_t **pp, const uint8_t *end, dtab_t *tabs, int slog[NS]);
 /* encoder */
 typedef struct enc_state enc_state_t;
-int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, unsigned *mode);
+/* freq: the code counts of s (the parser makes them) */
+int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, const uint32_t freq[NS][FSE_MAXALPHA], unsigned *mode);
 void seqs_reset(void);
 int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode);
 void lits_reset(void);

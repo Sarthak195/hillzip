@@ -88,7 +88,15 @@ static inline void wild_copy(uint8_t *d, const uint8_t *s, size_t n) {
 /* Parses [bs, be) into sequences and literals (tail literals included in lits). One small hash table of F_MLS-byte keys
  * (L1-resident), each entry tagged with 6 bits of the first 4 bytes, so most false candidates cost no data access. Greedy:
  * the first verified candidate is taken; the step grows on stretches without matches. */
-static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint8_t *lits, uint32_t *nlits_out) {
+/* A sequence and its value codes; fq counts the codes. */
+#define PUTSEQ(LL, ML, OFV) do { \
+        th_seq *const q_ = &seqs[nseq++]; \
+        const uint32_t l_ = (LL), m_ = (ML), o_ = (OFV), lc_ = vcode(l_), mc_ = vcode(m_), oc_ = of_code(o_); \
+        q_->ll = l_; q_->ml = m_; q_->ofv = o_; q_->cl = (uint8_t)lc_; q_->cm = (uint8_t)mc_; q_->co = (uint8_t)oc_; \
+        fq[0][lc_]++; fq[1][mc_]++; fq[2][oc_]++; \
+    } while (0)
+
+static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint32_t fq[NS][FSE_MAXALPHA], uint8_t *lits, uint32_t *nlits_out) {
     const uint8_t *const base = e->base;
     const uint8_t *ip = base + bs, *anchor = ip, *const iend = base + be;
     const uint8_t *const ilimit = be - bs >= 16 ? iend - 8 : ip;
@@ -172,7 +180,7 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint8_t *lit
         {
             const uint32_t ll = (uint32_t)(ip - anchor);
             if (ll) { wild_copy(lp, anchor, ll); lp += ll; }
-            seqs[nseq].ll = ll; seqs[nseq].ml = mlen - TH_MINMATCH; seqs[nseq].ofv = ofv; nseq++;
+            PUTSEQ(ll, mlen - TH_MINMATCH, ofv);
             { /* repeat offsets (the decoder's rep_sel) */
                 const uint32_t r0 = rep0, r1 = rep1, r2 = rep2;
                 rep0 = ofv == 0 ? r0 : ofv == 1 ? r1 : ofv == 2 ? r2 : ofv - 2;
@@ -188,7 +196,7 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint8_t *lit
             /* immediate matches at the second repeat offset */
             while (ip < ilimit && (uint32_t)(ip - base) >= rep1 && rd32(ip) == rd32(ip - rep1)) {
                 const uint32_t ml2 = 4 + count(ip + 4, ip + 4 - rep1, iend);
-                seqs[nseq].ll = 0; seqs[nseq].ml = ml2 - TH_MINMATCH; seqs[nseq].ofv = 1; nseq++;
+                PUTSEQ(0, ml2 - TH_MINMATCH, 1);
                 { uint32_t t = rep0; rep0 = rep1; rep1 = t; }
                 const uint32_t pp = (uint32_t)(ip - base);
                 TPUT(pp, rd64(ip));
@@ -207,7 +215,7 @@ done:
     return nseq;
 }
 
-static int emit_block(buf_t *ob, const uint8_t *lits, uint32_t nlits, const th_seq *seqs, uint32_t nseq, size_t *litbytes) {
+static int emit_block(buf_t *ob, const uint8_t *lits, uint32_t nlits, const th_seq *seqs, uint32_t nseq, const uint32_t fq[NS][FSE_MAXALPHA], size_t *litbytes) {
     size_t h = ob->n;
     unsigned lm, sm = 0;
     int le; if (buf_byte(ob, 0) || buf_varint(ob, nlits)) return -1;
@@ -215,7 +223,7 @@ static int emit_block(buf_t *ob, const uint8_t *lits, uint32_t nlits, const th_s
     TM(2, le = lits_encode(ob, lits, nlits, &lm)); if (le) return -1;
     *litbytes = ob->n - l0;
     if (buf_varint(ob, nseq)) return -1;
-    int se = 0; if (nseq) TM(3, se = seqs_encode(ob, seqs, nseq, &sm)); if (se) return -1;
+    int se = 0; if (nseq) TM(3, se = seqs_encode(ob, seqs, nseq, fq, &sm)); if (se) return -1;
     ob->p[h] = (uint8_t)(lm | sm << 2);
     return 0;
 }
@@ -250,7 +258,9 @@ int th_compress(const uint8_t *in, size_t n, int (*put)(const void *, size_t)) {
         size_t be = n - bs > TH_BLOCK ? bs + TH_BLOCK : n;
         uint32_t L = (uint32_t)(be - bs), nlits, rep_save[TH_NREP];
         memcpy(rep_save, e.rep, sizeof rep_save);
-        uint32_t nseq; TM(0, nseq = parse(&e, bs, be, seqs, lits, &nlits));
+        uint32_t fq[NS][FSE_MAXALPHA];
+        memset(fq, 0, sizeof fq);
+        uint32_t nseq; TM(0, nseq = parse(&e, bs, be, seqs, fq, lits, &nlits));
 #ifdef T_PROF
         cn_seq += nseq; cn_lit += nlits;
 #endif
@@ -272,7 +282,7 @@ int th_compress(const uint8_t *in, size_t n, int (*put)(const void *, size_t)) {
         lits_state_get(lst); seqs_state_get(sst);
         size_t h = ob.n;
         size_t litbytes = 0;
-        int eb; TM(1, eb = emit_block(&ob, lits, nlits, seqs, nseq, &litbytes)); if (eb) goto fail;
+        int eb; TM(1, eb = emit_block(&ob, lits, nlits, seqs, nseq, (const uint32_t (*)[FSE_MAXALPHA])fq, &litbytes)); if (eb) goto fail;
         if (nlits >= 512) { uint32_t v = (uint32_t)(litbytes * 128 / nlits); e.lb16 = v < 48 ? 48 : v > 128 ? 128 : v; }
 #ifdef T_LB
         fprintf(stderr, "%u ", e.lb16);

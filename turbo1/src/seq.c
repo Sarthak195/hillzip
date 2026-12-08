@@ -183,28 +183,10 @@ static inline uint32_t enc_state(const fct_t *ct, uint32_t x, uint32_t s, uint32
 #define SQ_MAXLOG FSE_MAXLOG
 #endif
 
-int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, unsigned *mode) {
+int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, const uint32_t freq[NS][FSE_MAXALPHA], unsigned *mode) {
     TPS();
     log2_init();
-    uint32_t freq[NS][FSE_MAXALPHA], fr2[NS][FSE_MAXALPHA]; /* two sets of counters: repeated codes do not wait on each other */
-    memset(freq, 0, sizeof freq); memset(fr2, 0, sizeof fr2);
-    static uint8_t qcl[TH_BLOCK / 3 + 16], qcm[TH_BLOCK / 3 + 16], qco[TH_BLOCK / 3 + 16];
     if (n > TH_BLOCK / 3 + 16) return -1;
-    uint32_t i = 0;
-    for (; i + 2 <= n; i += 2) {
-        const uint32_t lc = vcode(s[i].ll), mc = vcode(s[i].ml), oc = of_code(s[i].ofv);
-        const uint32_t lc2 = vcode(s[i + 1].ll), mc2 = vcode(s[i + 1].ml), oc2 = of_code(s[i + 1].ofv);
-        qcl[i] = (uint8_t)lc; qcm[i] = (uint8_t)mc; qco[i] = (uint8_t)oc;
-        qcl[i + 1] = (uint8_t)lc2; qcm[i + 1] = (uint8_t)mc2; qco[i + 1] = (uint8_t)oc2;
-        freq[0][lc]++; freq[1][mc]++; freq[2][oc]++;
-        fr2[0][lc2]++; fr2[1][mc2]++; fr2[2][oc2]++;
-    }
-    for (; i < n; i++) {
-        const uint32_t lc = vcode(s[i].ll), mc = vcode(s[i].ml), oc = of_code(s[i].ofv);
-        qcl[i] = (uint8_t)lc; qcm[i] = (uint8_t)mc; qco[i] = (uint8_t)oc;
-        freq[0][lc]++; freq[1][mc]++; freq[2][oc]++;
-    }
-    for (int k = 0; k < NS; k++) for (int a = 0; a < FSE_MAXALPHA; a++) freq[k][a] += fr2[k][a];
     TPE(0);
     tab_t cur[NS];
     int kind[NS], slog[NS];
@@ -271,7 +253,7 @@ int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, unsigned *mode) {
 #define FLUSH() do { memcpy(op, &bits, 8); op += nb >> 3; bits >>= (nb & ~7u); nb &= 7; } while (0)
     const fct_t *const t0 = &ct[0], *const t1 = &ct[1], *const t2 = &ct[2];
     {   /* the last sequence: only its extra bits and the initial states are written */
-        const uint32_t i = n - 1, cl = qcl[i], cm = qcm[i], co = qco[i];
+        const uint32_t i = n - 1, cl = s[i].cl, cm = s[i].cm, co = s[i].co;
         PUT(s[i].ofv - obs[co], oxb[co]); PUT(s[i].ml - vbs[cm], vxb[cm]); FLUSH();
         PUT(s[i].ll - vbs[cl], vxb[cl]); FLUSH();
         { uint32_t nb2 = (uint32_t)(t0->sy[cl].dnb + (1 << 15)) >> 16, value = (nb2 << 16) - (uint32_t)t0->sy[cl].dnb; x[0] = t0->st[(int32_t)(value >> nb2) + t0->sy[cl].dfs]; }
@@ -280,7 +262,7 @@ int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, unsigned *mode) {
     }
     uint32_t x0 = x[0], x1 = x[1], x2 = x[2];
     for (uint32_t i = n - 1; i-- > 0;) {
-        const uint32_t cl = qcl[i], cm = qcm[i], co = qco[i];
+        const uint32_t cl = s[i].cl, cm = s[i].cm, co = s[i].co;
         /* extra bits of the offset and match length, then the literal length's and the three state transitions: two puts of one value each */
         const uint64_t a1 = (uint64_t)(s[i].ofv - obs[co]) | (uint64_t)(s[i].ml - vbs[cm]) << oxb[co];
         const unsigned na1 = oxb[co] + vxb[cm];
