@@ -3,6 +3,9 @@
  * are coded. */
 #include <stdio.h>
 #include <stdlib.h>
+#ifdef __linux__
+#include <sys/mman.h>
+#endif
 #include "th.h"
 #ifdef T_PROF
 #include <time.h>
@@ -62,6 +65,22 @@ static inline uint32_t count(const uint8_t *a, const uint8_t *b, const uint8_t *
     }
     while (a < alimit && *a == *b) { a++; b++; }
     return (uint32_t)(a - s);
+}
+
+/* Zeroed memory for the hash table, the per-block scratch and the output buffer: on Linux one 2 MiB aligned mapping advised for transparent
+ * huge pages (a single first-touch fault, and the random table probes cost fewer TLB misses). Never freed: the process ends after one stream. */
+static void *tbl_alloc(size_t n) {
+#if defined(__linux__) && defined(MADV_HUGEPAGE) && !defined(T_NOTHP)
+    const size_t A = (size_t)2 << 20;
+    size_t len = (n + A - 1) & ~(A - 1);
+    uint8_t *m = (uint8_t *)mmap(NULL, len + A, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m != (uint8_t *)MAP_FAILED) {
+        uint8_t *a = (uint8_t *)(((uintptr_t)m + A - 1) & ~(uintptr_t)(A - 1));
+        madvise(a, len, MADV_HUGEPAGE);
+        return a;
+    }
+#endif
+    return calloc(1, n);
 }
 
 typedef struct {
@@ -240,18 +259,22 @@ static int put_raw(int (*put)(const void *, size_t), const uint8_t *p, size_t le
 #endif
 
 int th_compress(const uint8_t *in, size_t n, int (*put)(const void *, size_t)) {
-    buf_t ob = { 0, 0, 0 };
+    buf_t ob = { 0, 0, 0, 0 };
     if (n == 0) return 0;
     if (n > 0xFFFFFFF0u) return -1;
     enc_t e;
     e.base = in; e.rep[0] = 1; e.rep[1] = 4; e.rep[2] = 8; e.lb16 = 96;
-    uint32_t *t8 = (uint32_t *)calloc((size_t)1 << F_HLOG, 4);
+    /* one zeroed region: the hash table, the per-block scratch (sequences, literals, saved coder states), then the output buffer */
+#define AL64(x) (((size_t)(x) + 63) & ~(size_t)63)
+    const size_t tbytes = (size_t)4 << F_HLOG, ocap = OB_FLUSH + (TH_BLOCK << 1) + (1u << 16);
+    const size_t seqb = AL64(sizeof(th_seq) * (TH_BLOCK / 3 + 16)), litb = AL64(TH_BLOCK + 64), lstb = AL64(lits_state_size()), sstb = AL64(seqs_state_size());
+    uint8_t *region = (uint8_t *)tbl_alloc(tbytes + seqb + litb + lstb + sstb + ocap);
+    if (!region) return -1;
+    uint32_t *t8 = (uint32_t *)region;
     e.t8 = t8;
-    th_seq *seqs = (th_seq *)malloc(sizeof(th_seq) * (TH_BLOCK / 3 + 16));
-    uint8_t *lits = (uint8_t *)malloc(TH_BLOCK + 64);
-    uint8_t *lst = (uint8_t *)malloc(lits_state_size()), *sst = (uint8_t *)malloc(seqs_state_size());
-    if (!t8 || !seqs || !lits || !lst || !sst) goto fail;
-    if (buf_reserve(&ob, OB_FLUSH + (TH_BLOCK << 1) + (1u << 16))) goto fail;
+    th_seq *seqs = (th_seq *)(region + tbytes);
+    uint8_t *lits = (uint8_t *)seqs + seqb, *lst = lits + litb, *sst = lst + lstb;
+    ob.p = sst + sstb; ob.cap = ocap; ob.fixed = 1;
     seqs_reset(); lits_reset();
     size_t raw_at = 0, raw_n = 0;
     for (size_t bs = 0; bs < n;) {
@@ -316,6 +339,5 @@ int th_compress(const uint8_t *in, size_t n, int (*put)(const void *, size_t)) {
 #endif
     return 0; /* the buffers are left to the process exit (one stream per process): unmapping them costs more than it frees */
 fail:
-    free(seqs); free(lits); free(lst); free(sst); free(ob.p);
     return -1;
 }

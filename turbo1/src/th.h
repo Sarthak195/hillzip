@@ -170,7 +170,7 @@ static inline double th_ent_bits(const uint32_t *f, int alpha, uint32_t n) {
 }
 
 /* ---- util.c: growable buffer, Huffman code construction and table headers ---- */
-typedef struct { uint8_t *p; size_t n, cap; } buf_t;
+typedef struct { uint8_t *p; size_t n, cap; int fixed; } buf_t; /* fixed: p is not a malloc block and cannot grow */
 int buf_put(buf_t *b, const void *src, size_t n);
 int buf_byte(buf_t *b, unsigned v);
 int buf_varint(buf_t *b, uint32_t v);

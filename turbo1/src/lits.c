@@ -138,7 +138,7 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode) {
     }
     uint8_t lens[TH_LIT_ALPHA];
     uint8_t hbuf[TH_LIT_ALPHA + 8]; /* a table header is at most 256 nibbles (one per symbol), so this never grows */
-    buf_t hb = { hbuf, 0, sizeof hbuf };
+    buf_t hb = { hbuf, 0, sizeof hbuf, 0 };
     int reuse;
     uint64_t cost, bits = 0;
     if (pb != UINT64_MAX && (double)pb <= th_ent_bits(freq, TH_LIT_ALPHA, n) * (1.0 + 1.0 / (1 << L_REUSE))) { reuse = 1; cost = pb / 8 + 24; } /* within a hair of the entropy: no new table is built */
