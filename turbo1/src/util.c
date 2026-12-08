@@ -4,6 +4,7 @@
 
 int buf_put(buf_t *b, const void *src, size_t n) {
     if (b->cap - b->n < n) {
+        if (b->fixed) return -1;
         size_t cap = b->cap ? b->cap : 4096;
         while (cap - b->n < n) cap *= 2;
         uint8_t *p = (uint8_t *)realloc(b->p, cap);
@@ -168,6 +169,7 @@ int huff_read_lens(const uint8_t **pp, const uint8_t *end, uint8_t *lens, int ns
 
 int buf_reserve(buf_t *b, size_t extra) {
     if (b->cap - b->n < extra) {
+        if (b->fixed) return -1;
         size_t cap = b->cap ? b->cap : 4096;
         while (cap - b->n < extra) cap *= 2;
         uint8_t *p = (uint8_t *)realloc(b->p, cap);
