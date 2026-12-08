@@ -107,6 +107,8 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint32_t fq[
     while (ip < ilimit) {
         const uint8_t *mp;
         uint32_t mlen, ofv;
+        size_t step = 2; /* grows by one every 2^T_SS bytes without a match; kept apart so ip's update is a single add */
+        const uint8_t *nextinc = ip + ((size_t)1 << T_SS);
         for (;;) { /* two positions per round: ip and ip + 1 */
             PCNT(cn_it);
             const uint32_t pos = (uint32_t)(ip - base);
@@ -151,7 +153,8 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint32_t fq[
                     if (m8 >= 4 && m8 * lb16 + (m8 >> 3) * 4096 >= MTHR(d)) { ip++; mp = ip - d; mlen = m8; break; }
                 }
             }
-            ip += 2 + ((size_t)(ip - anchor) >> T_SS);
+            ip += step;
+            if (UNLIKELY(ip >= nextinc)) { step++; nextinc += (size_t)1 << T_SS; }
             if (ip >= ilimit) goto done;
         }
         if (mlen == 8) mlen += count(ip + 8, mp + 8, iend);
