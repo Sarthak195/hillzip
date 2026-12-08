@@ -133,6 +133,17 @@ static int bwt_pick(size_t n, double a, double b, double lam, double *bytes, dou
     *bytes = s ? b : a; *secs = s ? tb : ta;
     return s;
 }
+/* Is the strong coder worth running on a sample whose base coding took base bytes? Not when its best case, BWT_STRONG_MAX
+ * smaller at its priced decode time, stays above lim (LZ's cost plus the screen). */
+#define BWT_STRONG_MAX 0.04 /* about twice its usual saving on text-like data */
+typedef struct { size_t n; double gr, lam, lim; } strong_gate;
+static int strong_worth(size_t base, void *ctx) {
+    const strong_gate *g = (const strong_gate *)ctx;
+    double b = (double)base * g->gr * (1.0 - BWT_STRONG_MAX);
+    double lb = b + g->lam * (t_bwt(g->n, b) + BWT_STRONG_K * (T_BS_OUT * b + T_BS_FIX));
+    TRACE("GATE n=%zu base=%zu lb=%.0f lim=%.0f lam=%.0f\n", g->n, base, lb, g->lim, g->lam);
+    return lb <= g->lim;
+}
 
 /* Mixed content. A sample of one window cannot stand for a block made of unlike parts (a tar of different files: sources,
  * documents, data), and sees no repeat of one part in another; the LZ estimate extrapolated from it can be tens of percent
@@ -198,22 +209,25 @@ static int choose_block(const uint8_t *in, size_t n, const uint8_t *lin, size_t 
     if (lz_compress(lin + lso, lsn, &q, &lb, &ls) < 0) return -1;
     lz_last_counts(&lits, &mats);
     if (lsn < ln) ls = (size_t)((double)ls * LZ_QUICK_SCALE);
-    uint8_t *bb2 = NULL; size_t bs2 = 0;
-    if (bwt_encode_block2(in + so, sn, &bb, &bs, bwt_trial ? NULL : &bb2, &bs2) < 0) { free(lb); return -1; }
-    if (bwt_trial) bs2 = bs; /* base coder only: the strong one never wins a tie */
     int lexact = lsn == ln;
     double f = pow((double)ln / (double)lsn, 1.0 - BWT_GROW_L);
     lz_est le = { (double)ls * f, (double)lits * f, (double)mats * f };
+    double gr = pow((double)n / (double)sn, 1.0 - (text ? BWT_GROW_B : BWT_GROW_N)); /* sample to block, BWT */
+    /* the strong coder is tried on the sample only when it could bring BWT within the screen of LZ */
+    strong_gate sg = { n, gr, lam, cost(le.out, t_lz(n, &le, wrt), lam) + BWT_SCREEN * le.out };
+    uint8_t *bb2 = NULL; size_t bs2 = 0;
+    if (bwt_encode_block2(in + so, sn, &bb, &bs, bwt_trial ? NULL : &bb2, &bs2, strong_worth, &sg) < 0) { free(lb); return -1; }
+    if (!bb2) bs2 = bs; /* base coder only: the strong one never wins a tie */
     size_t bn = bs, bn2 = bs2; int act = 0; /* trace: 1 whole block through BWT, 2 through LZ */
     /* BWT sizes, both coders: estimated until the whole block is coded */
-    double gr = pow((double)n / (double)sn, 1.0 - (text ? BWT_GROW_B : BWT_GROW_N)), best = (double)bs * gr, bfin = best, bfin2 = (double)bs2 * gr;
+    double best = (double)bs * gr, bfin = best, bfin2 = (double)bs2 * gr;
     double bc, bt; /* the chosen BWT coding: bytes and seconds */
     int strong = bwt_pick(n, bfin, bfin2, lam, &bc, &bt);
     if (sn < n) {
         if (cost(bc, bt, lam) > cost(le.out, t_lz(n, &le, wrt), lam) + BWT_SCREEN * le.out) goto lz; /* clearly LZ on the sample */
         free(bb); free(bb2); bb = bb2 = NULL; act |= 1;
-        if (bwt_encode_block2(in, n, &bb, &bn, bwt_trial ? NULL : &bb2, &bn2) < 0) { free(lb); return -1; }
-        if (bwt_trial) bn2 = bn;
+        if (bwt_encode_block2(in, n, &bb, &bn, bwt_trial ? NULL : &bb2, &bn2, NULL, NULL) < 0) { free(lb); return -1; }
+        if (!bb2) bn2 = bn;
         bfin = (double)bn; bfin2 = (double)bn2;
         strong = bwt_pick(n, bfin, bfin2, lam, &bc, &bt);
         if (!lexact) { /* the sample's bias, as BWT saw it, applies to LZ too */

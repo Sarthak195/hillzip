@@ -401,7 +401,8 @@ static int put_block(const uint8_t *hb, size_t hn, rc_enc *e, uint8_t **out, siz
     return 0;
 }
 
-int bwt_encode_block2(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n, uint8_t **out2, size_t *out2_n) {
+int bwt_encode_block2(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n, uint8_t **out2, size_t *out2_n,
+                      int (*want2)(size_t base_n, void *ctx), void *ctx) {
     if (n == 0 || n > BWT_MAX_BLOCK) return -1;
     int32_t *SA = (int32_t *)big_alloc(n * sizeof(int32_t));
     uint8_t *L = (uint8_t *)malloc(n);
@@ -445,7 +446,7 @@ int bwt_encode_block2(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n,
         hb[4] = (uint8_t)k;
         if (put_block(hb, hn, &e, out, out_n) < 0) goto done;
     }
-    if (out2) {
+    if (out2 && (!out || !want2 || want2(*out_n, ctx))) {
         rc_enc e;
         rc_enc_init(&e);
         model_init(m);
@@ -467,7 +468,7 @@ done:
 }
 
 int bwt_encode_block(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) {
-    return bwt_encode_block2(in, n, out, out_n, NULL, NULL);
+    return bwt_encode_block2(in, n, out, out_n, NULL, NULL, NULL, NULL);
 }
 
 int bwt_decode_block(const uint8_t *in, size_t in_n, uint8_t *out, size_t n) {
