@@ -13,7 +13,7 @@
 /* Large buffers (input and output of a big file): on Linux a 2 MiB aligned mapping advised for transparent huge pages, which makes
  * the first-touch faults (the main system cost of handling a big file) 512 times fewer. Anything else, or any failure, falls
  * back to malloc. big_free accepts both kinds. */
-#define BIG_MIN ((size_t)2 << 20)
+#define BIG_MIN ((size_t)256 << 10)
 #define BIG_ALIGN ((size_t)2 << 20)
 static struct { void *base, *p; size_t len; } bigs[2];
 static uint8_t *big_alloc(size_t n) {
