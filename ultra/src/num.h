@@ -19,6 +19,10 @@ typedef struct num_plan num_plan;
 int num_plan_make(const uint8_t *in, size_t n, num_plan **out);
 void num_plan_free(num_plan *p);
 
+/* 1 when the caller should try its generic coder on a slice first (images: the numeric coder often wins by so much that the
+ * generic coder need not run on the whole input); 0 for float arrays, where the two are close and both run on the whole. */
+int num_plan_wants_trial(const num_plan *p);
+
 /* A slice of the region (offset and length in the input) for the caller's trial of its generic coder, and the size in
  * bytes of the numeric coding of that same slice (0 on failure). */
 void num_plan_trial(const num_plan *p, size_t *off, size_t *len);

@@ -81,6 +81,9 @@
 #ifndef NUM_TRIAL_RATIO
 #define NUM_TRIAL_RATIO 1.05
 #endif
+#ifndef NUM_REPR_RATIO
+#define NUM_REPR_RATIO 1.10 /* the numeric coding of the whole region may cost this much more per byte than of the slice */
+#endif
 #ifndef NUM_SURE_RATIO
 #define NUM_SURE_RATIO 0.95
 #endif
@@ -276,6 +279,42 @@ static int compress_plain(uint8_t *in, size_t n, uint8_t **cout, size_t *coutn) 
     return 0;
 }
 
+/* The numeric-array coding of in[0..n) (num.h) as a mode 4 container, or *nc NULL when there is none or it does not look better than
+ * the generic coder on a slice. *sure: so clearly better that the generic coder is not run on the whole input. */
+static int try_num(uint8_t *in, size_t n, uint8_t **nc, size_t *ncn, int *sure) {
+    num_plan *np = NULL;
+    int r = num_plan_make(in, n, &np);
+    if (r < 0) return -1;
+    if (r == 0) return 0;
+    size_t sl = 0, nbytes = 0;
+    if (num_plan_wants_trial(np)) {
+        size_t so, ls = 0;
+        nbytes = num_plan_slice_bytes(np, in);
+        num_plan_trial(np, &so, &sl);
+        uint8_t *sc = (uint8_t *)malloc(sl), *sb = NULL;
+        if (sc) { memcpy(sc, in + so, sl); if (compress_container(sc, sl, 0, &sb, &ls) < 0) ls = 0; free(sb); free(sc); }
+        if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: numeric slice %zu bytes, generic on the slice %zu\n", nbytes, ls);
+        if (!nbytes || !ls || (double)nbytes > NUM_TRIAL_RATIO * (double)ls) { num_plan_free(np); return 0; }
+        *sure = (double)nbytes < NUM_SURE_RATIO * (double)ls;
+    }
+    uint8_t *pay, *rest; size_t pn, rn;
+    int er = num_plan_encode(np, in, n, &pay, &pn, &rest, &rn);
+    num_plan_free(np);
+    if (er < 0) { *sure = 0; return 0; } /* out of memory for the numeric path: the generic path may still fit */
+    /* the slice must stand for the whole region: when the region codes much worse per byte than the slice did, the generic coder runs too */
+    if (*sure && (double)pn / (double)(n - rn) > NUM_REPR_RATIO * (double)nbytes / (double)sl) *sure = 0;
+    uint8_t *ic = NULL; size_t icn = 0;
+    if (rn && compress_container(rest, rn, 0, &ic, &icn) < 0) return -1;
+    size_t cn = 4 + 4 + 1 + 4 + pn + icn;
+    uint8_t *c = (uint8_t *)malloc(cn);
+    if (!c) return -1;
+    memset(c, 0, 8); c[8] = 4; put32(c + 9, pn);
+    memcpy(c + 13, pay, pn); if (icn) memcpy(c + 13 + pn, ic, icn);
+    free(ic); free(pay); free(rest);
+    *nc = c; *ncn = cn;
+    return 0;
+}
+
 static int compress_container(uint8_t *in, size_t n, int allow_rec, uint8_t **cout, size_t *coutn) {
     uint8_t *rc = NULL; size_t rcn = 0; int sure = 0;
     if (allow_rec && n) { /* typed-record trial on the untouched input; the generic path below rewrites it */
@@ -309,36 +348,11 @@ static int compress_container(uint8_t *in, size_t n, int allow_rec, uint8_t **co
             free(ic); free(pay); free(rest);
         }
     }
-    if (!rc && allow_rec && n >= 131072) { /* a numeric array (images): the same plan, trial and container as the typed records, mode 4 */
-        num_plan *np = NULL;
-        int r = num_plan_make(in, n, &np);
-        if (r < 0) return -1;
-        if (r == 1) {
-            size_t so, sl, ls = 0, nbytes = num_plan_slice_bytes(np, in);
-            num_plan_trial(np, &so, &sl);
-            uint8_t *sc = (uint8_t *)malloc(sl), *sb = NULL;
-            if (sc) { memcpy(sc, in + so, sl); if (compress_container(sc, sl, 0, &sb, &ls) < 0) ls = 0; free(sb); free(sc); }
-            if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: numeric slice %zu bytes, generic on the slice %zu\n", nbytes, ls);
-            if (!nbytes || !ls || (double)nbytes > NUM_TRIAL_RATIO * (double)ls) { num_plan_free(np); np = NULL; r = 0; }
-            else sure = (double)nbytes < NUM_SURE_RATIO * (double)ls;
-        }
-        if (r == 1) {
-            uint8_t *pay, *rest; size_t pn, rn;
-            int er = num_plan_encode(np, in, n, &pay, &pn, &rest, &rn);
-            num_plan_free(np);
-            if (er < 0) r = 0;
-            else {
-                uint8_t *ic = NULL; size_t icn = 0;
-                if (rn && compress_container(rest, rn, 0, &ic, &icn) < 0) return -1;
-                rcn = 4 + 4 + 1 + 4 + pn + icn;
-                rc = (uint8_t *)malloc(rcn);
-                if (!rc) return -1;
-                memset(rc, 0, 8); rc[8] = 4; put32(rc + 9, pn);
-                memcpy(rc + 13, pay, pn); if (icn) memcpy(rc + 13 + pn, ic, icn);
-                free(ic); free(pay); free(rest);
-            }
-        }
-        if (r != 1) sure = 0;
+    if (allow_rec && n >= 131072 && !(rc && sure)) { /* a numeric array (images, floats), mode 4: kept when smaller than the typed records */
+        uint8_t *nc = NULL; size_t ncn = 0; int nsure = 0;
+        if (try_num(in, n, &nc, &ncn, &nsure) < 0) { free(rc); return -1; }
+        if (nc && (!rc || ncn < rcn)) { free(rc); rc = nc; rcn = ncn; sure = nsure; }
+        else free(nc);
     }
     if (rc && sure) { *cout = rc; *coutn = rcn; return 0; }
     uint8_t *pc = NULL; size_t pcn = 0;

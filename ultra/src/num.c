@@ -603,6 +603,8 @@ int num_plan_make(const uint8_t *in, size_t n, num_plan **out) {
 }
 void num_plan_free(num_plan *p) { free(p); }
 
+int num_plan_wants_trial(const num_plan *p) { return p->kind == 1; }
+
 /* the trial slice: whole rows (images) or whole values */
 void num_plan_trial(const num_plan *p, size_t *off, size_t *len) {
     size_t unit = p->kind == 1 ? p->ip.w : 1, cap = p->kind == 1 ? IMG_TRIAL : FP_TRIAL;
