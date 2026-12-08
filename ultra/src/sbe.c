@@ -233,3 +233,120 @@ int sbe_decode(const uint8_t *in, size_t in_n, uint16_t *sym, size_t n, unsigned
     *used = (size_t)(p - in);
     return 0;
 }
+
+/* ---- context-coded stream ---- */
+#define MC_RMIN 10
+#define MC_RMAX 12
+
+size_t sbe_mc_bound(size_t n, unsigned nsym, unsigned nctx) { return 5 * n + 4 * (size_t)nsym * nctx + 64; }
+
+int sbe_mc_encode(const uint16_t *sym, const uint8_t *ctx, size_t n, unsigned nsym, unsigned nctx, uint8_t *out, size_t cap, size_t *outn) {
+    if (nsym < 1 || nsym > 8192 || nctx < 1 || nctx > SBE_MC_MAXCTX || cap < sbe_mc_bound(n, nsym, nctx)) return -1;
+    size_t ncnt = (size_t)nctx * nsym;
+    uint32_t *cnt = (uint32_t *)calloc(ncnt, sizeof *cnt);
+    uint16_t *f = (uint16_t *)calloc(ncnt, sizeof *f);
+    size_t *tot = (size_t *)calloc(nctx, sizeof *tot);
+    uint32_t *words = (uint32_t *)malloc((n + 8) * sizeof *words);
+    uint8_t *tb = (uint8_t *)malloc(4 * ncnt + 64);
+    if (!cnt || !f || !tot || !words || !tb) { free(cnt); free(f); free(tot); free(words); free(tb); return -1; }
+    int rc = -1;
+    for (size_t i = 0; i < n; i++) {
+        if (sym[i] >= nsym || ctx[i] >= nctx) goto done;
+        cnt[(size_t)ctx[i] * nsym + sym[i]]++; tot[ctx[i]]++;
+    }
+    int r = MC_RMAX; double bestbits = 1e300;
+    for (int rr = MC_RMIN; rr <= MC_RMAX; rr++) {
+        double bits = 0; int okr = 1;
+        for (unsigned c = 0; c < nctx && okr; c++) {
+            if (!tot[c]) continue;
+            unsigned nz = 0; for (unsigned s = 0; s < nsym; s++) nz += cnt[(size_t)c * nsym + s] != 0;
+            if (nz > (1u << rr) || norm_freq(cnt + (size_t)c * nsym, nsym, tot[c], f + (size_t)c * nsym, 1u << rr) != nz) { okr = 0; break; }
+            int kk; bits += table_k(f + (size_t)c * nsym, nsym, &kk) + 5;
+            for (unsigned s = 0; s < nsym; s++) { uint32_t q = cnt[(size_t)c * nsym + s]; if (q) bits += (double)q * ((double)rr - log2((double)f[(size_t)c * nsym + s])); }
+        }
+        if (okr && bits < bestbits) { bestbits = bits; r = rr; }
+    }
+    if (bestbits >= 1e300) goto done;
+    const uint32_t TOT = 1u << r;
+    bw_t bw = { tb, 4 * ncnt + 64, 0, 0, 0, 0 };
+    bw_put(&bw, (uint32_t)(r - MC_RMIN), 2);
+    for (unsigned c = 0; c < nctx; c++) {
+        uint16_t *fc = f + (size_t)c * nsym;
+        if (!tot[c]) { bw_put(&bw, 0, 1); continue; }
+        if (norm_freq(cnt + (size_t)c * nsym, nsym, tot[c], fc, TOT) == 0) goto done;
+        bw_put(&bw, 1, 1);
+        int k; table_k(fc, nsym, &k);
+        bw_put(&bw, (uint32_t)k, 4);
+        unsigned prev = 0;
+        for (unsigned s = 0; s < nsym; s++) if (fc[s]) { put_eg(&bw, s - prev, 0); put_eg(&bw, (uint32_t)fc[s] - 1, k); prev = s + 1; }
+    }
+    bw_flush(&bw);
+    if (bw.err) goto done;
+    /* cumulative tables, one per context */
+    uint32_t *cm = (uint32_t *)malloc(ncnt * sizeof *cm);
+    if (!cm) goto done;
+    for (unsigned c = 0; c < nctx; c++) { uint32_t a = 0; for (unsigned s = 0; s < nsym; s++) { cm[(size_t)c * nsym + s] = a; a += f[(size_t)c * nsym + s]; } }
+    uint64_t x = RL;
+    uint32_t *wp = words + n + 8;
+    for (size_t i = n; i-- > 0;) {
+        size_t ix = (size_t)ctx[i] * nsym + sym[i];
+        uint64_t fs = f[ix];
+        uint64_t xmax = ((RL >> r) << 32) * fs;
+        if (x >= xmax) { *--wp = (uint32_t)x; x >>= 32; }
+        x = ((x / fs) << r) + (x % fs) + cm[ix];
+    }
+    free(cm);
+    *--wp = (uint32_t)(x >> 32); *--wp = (uint32_t)x;
+    size_t nw = (size_t)(words + n + 8 - wp);
+    memcpy(out, tb, bw.pos);
+    uint8_t *o = out + bw.pos;
+    for (size_t i = 0; i < nw; i++) put_le32(o + 4 * i, wp[i]);
+    *outn = bw.pos + 4 * nw;
+    rc = 0;
+done:
+    free(cnt); free(f); free(tot); free(words); free(tb);
+    return rc;
+}
+
+int sbe_mc_open(sbe_mc *d, const uint8_t *in, size_t in_n, unsigned nsym, unsigned nctx) {
+    memset(d, 0, sizeof *d);
+    if (nsym < 1 || nsym > 8192 || nctx < 1 || nctx > SBE_MC_MAXCTX) return -1;
+    br_t br = { in, in_n, 0, 0, 0, 0 };
+    unsigned r = MC_RMIN + br_get(&br, 2);
+    if (br.err || r > MC_RMAX) return -1;
+    const unsigned TOT = 1u << r;
+    sbe_de *de = (sbe_de *)malloc((size_t)nctx * TOT * sizeof *de);
+    if (!de) return -1;
+    for (unsigned c = 0; c < nctx; c++) {
+        sbe_de *dc = de + ((size_t)c << r);
+        if (!br_get(&br, 1)) { /* an unused context: any symbol, never selected by a valid stream */
+            for (unsigned j = 0; j < TOT; j++) { dc[j].sym = 0; dc[j].f = (uint16_t)TOT; dc[j].bias = (uint16_t)j; dc[j].pad = 0; }
+            continue;
+        }
+        int k = (int)br_get(&br, 4);
+        unsigned s = 0, sum = 0;
+        while (sum < TOT && !br.err) {
+            s += get_eg(&br, 0);
+            if (br.err || s >= nsym) { br.err = 1; break; }
+            unsigned fs = get_eg(&br, k) + 1;
+            if (br.err || fs > TOT - sum) { br.err = 1; break; }
+            for (unsigned j = 0; j < fs; j++) { dc[sum + j].sym = (uint16_t)s; dc[sum + j].f = (uint16_t)fs; dc[sum + j].bias = (uint16_t)j; dc[sum + j].pad = 0; }
+            sum += fs; s++;
+        }
+        if (br.err || sum != TOT) { free(de); return -1; }
+    }
+    if (br.err) { free(de); return -1; }
+    const uint8_t *p = in + br.pos, *end = in + in_n;
+    if (end - p < 8) { free(de); return -1; }
+    d->x = (uint64_t)ld_le32(p) | (uint64_t)ld_le32(p + 4) << 32;
+    d->p = p + 8; d->end = end; d->de = de; d->r = r;
+    return 0;
+}
+
+void sbe_mc_close(sbe_mc *d) { free(d->de); d->de = NULL; }
+
+int sbe_mc_finish(const sbe_mc *d, const uint8_t *in, size_t *used) {
+    if (d->err || d->x != RL) return -1;
+    *used = (size_t)(d->p - in);
+    return 0;
+}

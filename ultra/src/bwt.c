@@ -124,7 +124,7 @@ done:
 #define BW_RA 4 /* run flag, symbol context */
 #endif
 #ifndef BW_RB
-#define BW_RB 5 /* run flag, history context */
+#define BW_RB 7 /* run flag, history context */
 #endif
 #ifndef BW_SA
 #define BW_SA 3 /* symbol tree, previous symbol */
@@ -145,6 +145,24 @@ static void model_init(bw_model *m) {
     for (size_t i = 0; i < sizeof m->runb / 2; i++) m->runb[i] = 32768;
     for (int c = 0; c < 256; c++)
         for (int j = 0; j < 256; j++) m->syma[c][j] = m->symb[c][j] = 32768;
+}
+
+/* The symbol tree's counters start halfway between 1/2 and the block's order-0 split of their node, from the symbol
+ * counts both sides have, so a context seen for the first time starts nearer order 0. Decode cost: none per symbol. */
+static void model_init_tree(bw_model *m, const uint32_t *cnt) {
+    uint64_t w[512];
+    uint16_t p0[256];
+    for (int c = 0; c < 256; c++) w[256 + c] = cnt[c];
+    for (int t = 255; t >= 1; t--) w[t] = w[2 * t] + w[2 * t + 1];
+    p0[0] = 32768;
+    for (int t = 1; t < 256; t++) {
+        uint64_t v = (((2 * w[2 * t] + 1) << 16) / (2 * w[t] + 2) + 32768) >> 1;
+        p0[t] = (uint16_t)(v < 64 ? 64 : v > 65472 ? 65472 : v);
+    }
+    for (int c = 0; c < 256; c++) {
+        memcpy(m->syma[c], p0, sizeof p0);
+        memcpy(m->symb[c], p0, sizeof p0);
+    }
 }
 
 static inline unsigned rl_bucket(uint32_t rl) {
@@ -282,6 +300,7 @@ int bwt_encode_block(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) 
     rc_enc e;
     rc_enc_init(&e);
     model_init(m);
+    model_init_tree(m, cnt);
     bw_code_enc(&e, m, L, n);
     rc_enc_flush(&e);
     if (e.err) { free(e.buf); goto done; }
@@ -348,6 +367,11 @@ int bwt_decode_block(const uint8_t *in, size_t in_n, uint8_t *out, size_t n) {
     rc_dec d;
     if (rc_dec_init(&d, ip, (size_t)(iend - ip)) < 0) goto done;
     model_init(m);
+    {
+        uint32_t cn[256];
+        for (int c = 0; c < 256; c++) cn[c] = S[c + 1] - S[c];
+        model_init_tree(m, cn);
+    }
     /* row 0 (the sentinel's) loops on itself; a forged chain start can only make garbage, never stray */
     if (wide) { ((uint64_t *)tab)[0] = 0; bw_code_dec64(&d, m, n, tab, next, S + 1, primary, &bad); }
     else { ((uint32_t *)tab)[0] = 0; bw_code_dec32(&d, m, n, tab, next, S + 1, primary, &bad); }
