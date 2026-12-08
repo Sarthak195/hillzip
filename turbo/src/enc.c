@@ -30,7 +30,10 @@ static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONI
 #define T_SS 7 /* step grows by one every 2^T_SS literals since the last match */
 #endif
 #ifndef T_SB
-#define T_SB 8 /* a match shorter than 8 must save more than T_SB + log2(distance) bits over coding its bytes as literals (a rejected candidate costs a full search for nothing, so the bar is low) */
+#define T_SB 14 /* a match shorter than 8 must save more than T_SB + log2(distance) bits over coding its bytes as literals (lower accepts more short matches: faster to find, slower to decode) */
+#endif
+#ifndef T_RJ
+#define T_RJ 1 /* extra bytes skipped after a short match was rejected (the next position mostly finds the same match again, shifted) */
 #endif
 #ifndef T_SBR
 #define T_SBR 8 /* the same for a repeat offset */
@@ -159,7 +162,7 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint8_t *lit
         }
         dist = (uint32_t)(ip - mp);
         ofv = dist == rep0 ? 0 : dist == rep1 ? 1 : dist == rep2 ? 2 : dist + 2;
-        if (mlen < 8 && mlen * lb16 < (ofv < 3 ? T_SBR * 16 : T_SB * 16 + 16 * (31u - (uint32_t)__builtin_clz(dist)))) { ip += 1 + ((size_t)(ip - anchor) >> T_SS); continue; }
+        if (mlen < 8 && mlen * lb16 < (ofv < 3 ? T_SBR * 16 : T_SB * 16 + 16 * (31u - (uint32_t)__builtin_clz(dist)))) { ip += 1 + T_RJ + ((size_t)(ip - anchor) >> T_SS); continue; }
 #ifdef T_DEBUG
         if (dist == 0 || memcmp(ip, mp, 4)) { fprintf(stderr, "MP BAD pos %zu dist %u mlen %u\n", (size_t)(ip - base), dist, mlen); abort(); }
 #endif
