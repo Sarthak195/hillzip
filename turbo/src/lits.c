@@ -183,7 +183,7 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode) {
 
 /* ---- level 1 encoder (enc1.c) ---- */
 #ifndef L_REUSE
-#define L_REUSE 6 /* the previous table is kept without a look at a new one while it codes within 1/2^L_REUSE of the entropy */
+#define L_REUSE 9 /* the previous table is kept without a look at a new one while it codes within 1/2^L_REUSE of the entropy */
 #endif
 /* the last table sent: lengths and encoder codes */
 static struct { int valid; uint8_t lens[TH_LIT_ALPHA]; uint32_t ct[TH_LIT_ALPHA]; } g_prev1;

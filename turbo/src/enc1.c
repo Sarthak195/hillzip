@@ -21,10 +21,25 @@ static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONI
 #endif
 
 #ifndef F_HLOG
-#define F_HLOG 15 /* hash table, log2 entries of 4 bytes */
+#define F_HLOG 16 /* hash table, log2 entries of 4 bytes */
 #endif
 #ifndef F_MLS
 #define F_MLS 7 /* bytes hashed (4..8) */
+#endif
+#ifndef F_M8B
+#define F_M8B 4096 /* bonus (1/16 bit) for a candidate of 8 or more bytes */
+#endif
+#ifndef F_LBMIN
+#define F_LBMIN 32 /* floor of the literal cost estimate (1/16 bit per byte) */
+#endif
+#ifndef F_LH
+#define F_LH 999 /* literal cost (1/16 bit) from which F_MLH bytes are hashed */
+#endif
+#ifndef F_MLH
+#define F_MLH 6
+#endif
+#ifndef F_ML0
+#define F_ML0 4 /* bytes hashed when literals are cheap (below F_L8) */
 #endif
 #ifndef F_L8
 #define F_L8 52 /* literal cost (1/16 bit per byte) below which 8 bytes are hashed */
@@ -45,6 +60,9 @@ static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONI
 #define F_PB 22 /* table entries: position modulo 2^F_PB (the window searched), and a tag in the other 32 - F_PB bits */
 #endif
 #define PMASK ((1u << F_PB) - 1)
+#ifndef F_BLK
+#define F_BLK TH_BLOCK /* input bytes per block (at most TH_BLOCK) */
+#endif
 
 static inline uint64_t rd64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
 static inline uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
@@ -120,7 +138,7 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq1 *seqs, uint32_t fq
     uint32_t nseq = 0;
     const uint32_t lb16 = e->lb16;
     /* cheap literals: a match shorter than 8 bytes never pays, so the table keys on 8 bytes */
-    const unsigned hsh = lb16 < F_L8 ? 0 : 64 - 8 * F_MLS;
+    const unsigned hsh = lb16 < F_L8 ? 64 - 8 * F_ML0 : lb16 >= F_LH ? 64 - 8 * F_MLH : 64 - 8 * F_MLS;
     uint8_t *lp = lits;
     while (ip < ilimit) {
         const uint8_t *mp;
@@ -154,7 +172,7 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq1 *seqs, uint32_t fq
                 if (d - 1u < pos) {
                     const uint64_t x = v0 ^ rd64(ip - d);
                     const uint32_t m8 = x ? (uint32_t)__builtin_ctzll(x) >> 3 : 8;
-                    if (m8 >= 4 && m8 * lb16 + (m8 >> 3) * 4096 >= MTHR(d)) { mp = ip - d; mlen = m8; break; }
+                    if (m8 >= 4 && m8 * lb16 + (m8 >> 3) * F_M8B >= MTHR(d)) { mp = ip - d; mlen = m8; break; }
                 }
             }
             if ((uint32_t)(v1 >> 8) == (uint32_t)(vr >> 8)) { /* repeat offset two bytes on, checked before the candidate of ip + 1 */
@@ -168,7 +186,7 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq1 *seqs, uint32_t fq
                 if (d - 1u < pos + 1) {
                     const uint64_t x = v1 ^ rd64(ip + 1 - d);
                     const uint32_t m8 = x ? (uint32_t)__builtin_ctzll(x) >> 3 : 8;
-                    if (m8 >= 4 && m8 * lb16 + (m8 >> 3) * 4096 >= MTHR(d)) { ip++; mp = ip - d; mlen = m8; break; }
+                    if (m8 >= 4 && m8 * lb16 + (m8 >> 3) * F_M8B >= MTHR(d)) { ip++; mp = ip - d; mlen = m8; break; }
                 }
             }
             ip += step;
@@ -278,7 +296,7 @@ int th_compress1(const uint8_t *in, size_t n, int (*put)(const void *, size_t)) 
     size_t raw_at = 0, raw_n = 0;
     for (size_t bs = 0; bs < n;) {
         if (ob.n >= OB_FLUSH) { if (put(ob.p, ob.n)) goto fail; ob.n = 0; } /* a pending stored run comes after these bytes */
-        size_t be = n - bs > TH_BLOCK ? bs + TH_BLOCK : n;
+        size_t be = n - bs > F_BLK ? bs + F_BLK : n;
         uint32_t L = (uint32_t)(be - bs), nlits, rep_save[TH_NREP];
         memcpy(rep_save, e.rep, sizeof rep_save);
         uint32_t fq[NS][FSE_MAXALPHA];
@@ -306,7 +324,7 @@ int th_compress1(const uint8_t *in, size_t n, int (*put)(const void *, size_t)) 
         size_t h = ob.n;
         size_t litbytes = 0;
         int eb; TM(1, eb = emit_block(&ob, lits, nlits, seqs, nseq, (const uint32_t (*)[FSE_MAXALPHA])fq, &litbytes)); if (eb) goto fail;
-        if (nlits >= 512) { uint32_t v = (uint32_t)(litbytes * 128 / nlits); e.lb16 = v < 48 ? 48 : v > 128 ? 128 : v; }
+        if (nlits >= 512) { uint32_t v = (uint32_t)(litbytes * 128 / nlits); e.lb16 = v < F_LBMIN ? F_LBMIN : v > 128 ? 128 : v; }
 #ifdef T_LB
         fprintf(stderr, "%u ", e.lb16);
 #endif
