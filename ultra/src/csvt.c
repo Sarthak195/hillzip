@@ -1,16 +1,28 @@
 /* csvt.c: typed delimited text (see csvt.h).
  *
- * Column forms (form byte, then parameters in the meta):
+ * Column forms (form byte, then parameters in the meta; bit 7 of the form byte: the column is predicted, see below):
  *   0 text: the fields, each followed by '\n', one stream.
  *   1 dict: varint card, byte w (1 or 2); streams: the distinct fields ('\n' terminated, first appearance order), then
  *           the index plane(s) (w bytes per row, plane 0 first).
- *   2 num:  byte flags (1 class stream, 2 scale stream, 4 strings stream), byte S (decimals of the stored mantissa),
- *           byte mode (0 absolute, 1 delta to the previous number of the column, 2 delta to the number of an earlier
- *           column, a key: then a varint key column), varint Rn (numbers), byte w; streams: w planes of Rn bytes of the
- *           zigzag values, then the class stream (one byte per row: 0 number, 1 empty, 2 string), the scale stream (per
- *           number the count of trailing zeros of the mantissa that the field does not show), the strings ('\n'
- *           terminated, one per class 2 row). A number is -?(0|[1-9][0-9]*)(\.[0-9]{1,9})? of at most 18 digits, not -0.
- * Arithmetic on the values wraps (uint64), so any 64-bit sequence round-trips. */
+ *   2 num:  byte flags (1 class stream, 2 scale stream, 4 strings stream), byte S | kind << 4 (S: decimals of the stored
+ *           mantissa; kind 0 decimals, 1 to 14 date and time formats, 15 prefix + digits + suffix), byte mode, kind 15:
+ *           byte prefix length, prefix, byte suffix length, suffix, byte zero-padding width; mode 0 absolute (then a varint
+ *           zigzag of the smallest value; the values are the distance from it), 1 delta to the previous number of the
+ *           column, 2 delta to the number of an earlier column (varint column), 3 to 5 the value predicted from two
+ *           earlier columns of the row: product, sum, difference (varint columns, byte scale of each); varint Rn
+ *           (numbers), byte w; streams: w planes of Rn bytes of the (zigzag) values, then the class stream (one byte per
+ *           row: 0 number, 1 empty, 2 string), the scale stream (per number the count of trailing zeros of the mantissa
+ *           that the field does not show), the strings ('\n' terminated, one per class 2 row). A decimal is
+ *           -?(0|[1-9][0-9]*)(\.[0-9]{1,9})? of at most 18 digits, not -0.
+ *   3 hex:  fields of one template (hex digits at some positions, a literal elsewhere), the digits packed 4 bits each:
+ *           byte flags (1 class, 4 strings), byte L, L template bytes (0: digit, else the literal), byte upper, varint Rn;
+ *           streams: the packed digits, the class bytes, the strings.
+ * A predicted column (bit 7): varint key column, varint Rr, varint reduced text length, byte (0, or 1 + the scale of the
+ * column's numbers, kept for the columns that predict from them), then the form's own parameters for the Rr rows whose
+ * field is not the field this column had the last time the key column showed the same field; a stream of one byte per
+ * row (1: the predicted field) comes first.
+ * Arithmetic on the values wraps (uint64), so any 64-bit sequence round-trips. The encoder checks its own output with
+ * the decoder before it hands it over. */
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>

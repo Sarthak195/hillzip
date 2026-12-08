@@ -1,17 +1,23 @@
 /* csvt.h: typed delimited text. A text of rows with one delimiter and (almost always) the same number of fields is split
- * into columns, and every column gets its own representation, each coded as separate streams by the generic coder:
+ * into columns, and every column gets its own representation, each coded as separate streams by the generic coder (main.c,
+ * container mode 3; the streams of byte planes go through mode 4, the static back end, when it is smaller):
  *   text   the fields, each followed by a newline;
- *   dict   the distinct fields (first appearance order) and a plane of indices (low-cardinality text);
- *   num    integer and decimal fields as zigzag values (absolute, or the delta to the previous number of the column,
- *          or the delta to an earlier column of the same row, a key), byte planes of a fixed width; fields that are not
- *          numbers (empty, other text) go to a class stream and a strings stream, and the number of decimals a field
- *          shows (when it differs from the column's) to a scale stream.
+ *   dict   the distinct fields (first appearance order) and a plane of indices (low-cardinality text, numbers too);
+ *   num    integers, decimals, dates and times, numbers with a fixed prefix and suffix, as byte planes of the values
+ *          (distance from the minimum, delta to the previous number, delta to an earlier column, or the difference from
+ *          a product, sum or difference of two earlier columns of the row); fields that are not numbers (empty, other
+ *          text) go to a class stream and a strings stream, and the number of decimals a field shows (when it differs
+ *          from the column's) to a scale stream;
+ *   hex    identifiers of one template of hex digits (UUIDs, hashes), packed to 4 bits a digit;
+ *   a column may also be predicted from an earlier one: a field that equals the field the column showed the last time the
+ *   earlier column showed the same field costs one flag, the other fields are coded in the forms above.
  * The first line (a header, or the partial first row of a slice), the bytes after the last newline, and the lines that
- * do not split into the column count (stored whole, with their position) go to stream 0 ("misc").
+ * do not split into the column count (stored whole, with their position) go to stream 0 ("misc"). Lines may end with
+ * CR LF (every line of the table then does).
  *
- * Meta layout: varint stream count, a varint raw length per stream; then byte delimiter, varints columns, rows, exceptions,
- * head length, tail length; then per column varint text length (the column's fields and terminators), a form byte and its
- * parameters (see csvt.c). Streams are numbered in this order: misc, then the streams of column 0, 1, ... */
+ * Meta layout: varint stream count, a varint raw length per stream; then byte delimiter (bit 7: CR LF), varints columns,
+ * rows, exceptions, head length, tail length; then per column varint text length (the column's fields and terminators),
+ * a form byte and its parameters (see csvt.c). Streams are numbered in this order: misc, then the streams of column 0, 1, ... */
 #ifndef HZ_CSVT_H
 #define HZ_CSVT_H
 #include <stddef.h>

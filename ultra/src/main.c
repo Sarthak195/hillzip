@@ -8,6 +8,9 @@
  *   2: typed records (rec.h), only with empty side descriptions: a u32 LE payload length, the payload (the region of
  *      fixed-length records, coded field by field with the static back end sbe.h), then the container of the rest buffer
  *      (the bytes around the region and the pass-through fields), coded by the generic path.
+ *   3: typed delimited text (csvt.h), only with empty side descriptions: a u32 LE meta length, the meta, then per stream
+ *      a varint container length and the container of that stream (nested containers never use mode 3);
+ *   4: byte planes (only as a stream of mode 3): a plane count (1 to 8), then one static back end stream (sbe.h) per plane.
  * Everything after the 15-byte header is one "container" (compress_container, decode_container). */
 #include <stdio.h>
 #include <stdlib.h>
