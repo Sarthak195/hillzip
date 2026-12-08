@@ -7,6 +7,7 @@
 # A clean decoder exits 0 or 1. Anything else is a finding: sanitizer report
 # (98/99), signal (>=128) or hang (124). Findings are kept in ~/fuzz-findings.
 # usage: bash fuzz-vm.sh <track_tree_with_Makefile> <cases_per_seed> [extra CFLAGS]
+# Env HZ_CARGS (round 9 on): extra arguments for the seed compressions, e.g. -1 for turbo's level 1 (turbo -1).
 set -uo pipefail
 T=$1; N=${2:-300}; XF=${3:-}
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
@@ -21,7 +22,7 @@ head -c 1000000 /data/climb/ooffice > "$W/s8"; head -c 1000000 /data/climb/mr > 
 head -c 2000000 /data/climb/dickens > "$W/sa"; head -c 1000000 /data/climb/samba > "$W/sb"   # English text (BWT blocks, word transform) and records
 # Env FUZZ_EXTRA (round 6 on): more seed files, space separated, the first 1 MB of each (up to 18 seeds: sc..st)
 k=0; for f in ${FUZZ_EXTRA:-}; do c=$(printf "\\$(printf '%03o' $((99 + k)))"); head -c 1000000 "$f" > "$W/s$c"; k=$((k + 1)); [ $k -lt 18 ] || break; done
-for s in "$W"/s?; do "$W/hz" c < "$s" > "$s.z" || { echo "compress failed on $s"; exit 1; }
+for s in "$W"/s?; do "$W/hz" c ${HZ_CARGS:-} < "$s" > "$s.z" || { echo "compress failed on $s"; exit 1; }
   "$W/hz-asan" d < "$s.z" | cmp -s - "$s" || echo "WARN: sanitized build does not round-trip $(basename $s)"; done
 python3 - "$W" "$N" <<'EOF'
 import os, random, sys, struct

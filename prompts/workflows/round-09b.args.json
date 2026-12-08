@@ -1,0 +1,53 @@
+{
+ "round": 9,
+ "roundTag": "9b",
+ "userRequest": {
+  "quote": "ok, start on agent ideas",
+  "approved": "round 9 from the agents' ideas, including L9-1 (turbo -1 size: 'turbo -1 has spare speed (compress 8% and decompress 30% above zstd -1's gates). Spend some on size, mainly on model weights, where it is level with zstd -1.'), run in wave 9b after turbo -1 was folded into turbo (the owner chose 'Fold into one program')",
+  "when": "answers to the main agent's plan questions in this session, 2026-12-08 evening"
+ },
+ "baseCommit": "b2aa59b",
+ "vmCores": 2,
+ "scoreMinutes": "1-20 (bench/score turbo1 about 3; bench/ab about 10 to 20; score-all about 5)",
+ "scoreAll": true,
+ "vmNote": "the VMs are not equally fast and timings jitter by a few %; for a speed decision between two variants use one VM (HZ_HOST=...) or bench/ab",
+ "tracksText": "Tracks, each in its own directory with src/ and a Makefile that builds build/hz (CLI `hz c` / `hz d`, stdin to stdout). Speeds are single-thread CPU time; gates are the competitor's own speed averaged over the three 2-core VMs, plus 3%.\n- turbo/: level 0 (`hz c`, track turbo) beats zstd -3 (smaller than 66,481,121 bytes, compress >= 248.54, decompress >= 744.3); level 1 (`hz c -1`, track turbo1, scored from turbo/) beats zstd -1 (smaller than 73,239,638 bytes, compress >= 458.95, decompress >= 840.7). Today, level 1: 72,144,171 bytes, c 498.96, d 1118.43.\n- ultra/, max/, fast/: not part of this wave.",
+ "scoringText": "It builds there and round-trips every file byte-exactly through the CLI, one fresh process per file and direction: Silesia (12 files, 211,938,580 bytes, /data/climb) and the c6 sample (about 101 MB in 11 domains, /data/c6/<domain>/<file>). For track turbo1 it compresses with `hz c -1`. It prints one JSON object: ok (round trip on every file AND Silesia's size line and two speed gates AND a baseline present), total_out, c_mbps, d_mbps (Silesia), sets, objective (raw: per c6 file its size over zstd -1's, geometric mean per domain, then over the domains; lower is better), per_domain (bytes, reference bytes, c_mbps, d_mbps; keys 'c6/<domain>'), regress (files more than 0.5% and domains more than 1% bigger than zstd -1, the incumbent for turbo1), slow (domains below 95% of zstd -1's speed), missing, base, err, files[].",
+ "best": {
+  "turbo1": {
+   "commit": "b2aa59b",
+   "total_out": 72144171,
+   "c_mbps": 498.96,
+   "d_mbps": 1118.43,
+   "ok": true,
+   "objective": 0.98859
+  }
+ },
+ "jobs": [
+  {
+   "id": "L9-1",
+   "track": "turbo1",
+   "kind": "propose",
+   "maxRuns": 12,
+   "idea": "turbo -1 size: spend level 1's spare speed on size, mainly on model weights",
+   "detail": "Round 9, wave 9b, turbo -1 (track turbo1). The owner chose this job as: 'turbo -1 has spare speed (compress 8% and decompress 30% above zstd -1's gates). Spend some on size, mainly on model weights, where it is level with zstd -1.' Since wave 9a (job F9), turbo -1 is turbo's level 1: turbo/ builds one `hz`; `hz c` is level 0 (track turbo, beats zstd -3), `hz c -1` is level 1 (track turbo1, beats zstd -1), `hz d` decodes both. The level-1 encoder is turbo/src/enc1.c with lits_encode1 (end of lits.c) and seqs_encode1 (end of seq.c). `bench/score turbo1 <tree>` ships turbo/ and compresses with `hz c -1` (there is no turbo1/ directory any more); `HZ_HOST=<VM> bench/ab turbo1 <treeA> <treeB> 3` compares two trees' level 1 on one VM (A = the repository root C:/Users/Sarthak/Documents/hillzip, which holds main; B = your worktree). Level 1 today (main b2aa59b, score-all): Silesia 72,144,171 bytes, compress 498.96 MB/s, decompress 1118.43 MB/s, c6 objective.raw 0.98859 (per file against zstd -1). zstd -1's gates: Silesia smaller than 73,239,638, compress >= 458.95, decompress >= 840.7. Where level 1 stands against zstd -1 on c6 (bytes, ratio):\nc6/exe: turbo -1 5,328,343 vs zstd -1 5,395,699 (0.9875), turbo -1 c 396 / d 694 MB/s\nc6/genomic: turbo -1 2,779,057 vs zstd -1 2,829,386 (0.9822), turbo -1 c 330 / d 882 MB/s\nc6/images: turbo -1 5,311,403 vs zstd -1 5,347,315 (0.9933), turbo -1 c 410 / d 699 MB/s\nc6/records: turbo -1 2,007,790 vs zstd -1 2,012,336 (0.9977), turbo -1 c 685 / d 1165 MB/s\nc6/small: turbo -1 2,302,572 vs zstd -1 2,322,161 (0.9916), turbo -1 c 375 / d 821 MB/s\nc6/source: turbo -1 2,644,433 vs zstd -1 2,681,596 (0.9861), turbo -1 c 456 / d 903 MB/s\nc6/structured: turbo -1 3,199,659 vs zstd -1 3,283,835 (0.9744), turbo -1 c 356 / d 799 MB/s\nc6/tabular: turbo -1 1,991,391 vs zstd -1 2,013,000 (0.9893), turbo -1 c 478 / d 1022 MB/s\nc6/tensors: turbo -1 5,826,670 vs zstd -1 5,822,031 (1.0008), turbo -1 c 747 / d 847 MB/s\nc6/tensors-q: turbo -1 2,003,634 vs zstd -1 2,003,593 (1.0000), turbo -1 c 641 / d 716 MB/s\nc6/text: turbo -1 4,937,741 vs zstd -1 5,123,817 (0.9637), turbo -1 c 310 / d 802 MB/s\nModel weights (c6 tensors and tensors-q) are where level 1 is only level with zstd -1: bloom-560m-fp16.bin 1,612,015, gpt2-fp32.bin 1,627,636, qwen25-05b-bf16.bin 962,618, resnet50-fp32.bin 1,624,401, qwen25-05b-instruct-q4km.bin 1,008,553, tinyllama-11b-chat-q4-0.bin 995,081. Scope: encoder only, so the stream format and turbo's decoder stay as they are and level 0 is untouched: change only the level-1 path (enc1.c, lits_encode1, seqs_encode1 and helpers only they call; a shared helper may be copied into a level-1 variant). Directions, measure before relying on any: literal block boundaries and Huffman table choices on data with little match structure (the format allows a new table per block and table reuse; level 1 inherited turbo -1's reuse thresholds and caches), a cheap check that skips match search on blocks that do not pay, the hash and match-length choices of the level-1 parser, and what level 0 does better on the same data at what cost (`hz c` on the same files). Spend the speed where the size gain per % of speed is highest; the rule below prices it. Use HZ_HOST=hzb3 for bench/ab. Commit after each item that pays, with its measured numbers in the message. Generic methods only: no rules keyed to file names, sizes or contents of particular Silesia, c6 or t6 files. The c6 sample (/data/c6/<domain>/) and the training set (/data/t6/<domain>/, spec bench/r6/train-spec.json) are readable on every VM for experiments. Sets you cannot see (validation sets and a frozen test set) judge whether a gain carries over. Never read anything under C:/Users/Sarthak/Documents/hillzip/local/ except your own worktree, and on the VMs never use sudo or read /srv or /root. Everything runs single-threaded on aarch64 Neoverse-V2 (gcc 13, -march=native): keep a portable #else path. Acceptance, exact: Gates, for every candidate (bench/score-all turbo1): ok, total_out < 73,239,638 (zstd -1), regress.domains and slow empty, c_mbps >= 477.3 (4% above zstd -1's gate 458.95) and d_mbps >= 950.0 (13% above its gate 840.7); and no c6 domain more than 0.5% bigger than X's. Level 0 must not change: `hz c` output stays byte-identical to main's (bench/ab turbo <main> <candidate> 3: same_bytes true, Silesia c and d >= 0.99). A verified V improves on X when the gates hold and ONE of: (a) Silesia: V.total_out <= 0.998 * X.total_out, and with g = 1 - V.total_out / X.total_out, `bench/ab turbo1 <X tree> <V tree> 3` on one VM shows silesia.c >= 1 - 10 * g and silesia.d >= 1 - 20 * g (each 1% of Silesia size may cost up to 10% of compress and 20% of decompress speed); (b) c6: V.objective.raw <= X.objective.raw - 0.002 and V.total_out <= X.total_out, and the same bench/ab shows silesia.c and sets.c6.c >= 0.97 and silesia.d and sets.c6.d >= 0.95; (c) speed at the same bytes: same_bytes true and silesia.c >= 1.01 (or sets.c6.c >= 1.02) with no Silesia ratio below 0.99 and no c6 domain ratio below 0.98. "
+  }
+ ],
+ "perfile": {
+  "turbo1": "Silesia, turbo -1 (level 1): dickens 4,065,973, mozilla 19,817,146, mr 3,767,160, nci 2,915,001, ooffice 3,558,790, osdb 3,652,527, reymont 2,084,941, samba 5,412,132, sao 6,164,565, webster 13,238,494, x-ray 6,790,075, xml 677,367\nzstd -1 on Silesia: dickens 4,261,735, mozilla 19,968,243, mr 3,816,583, nci 2,848,726, ooffice 3,598,026, osdb 3,729,832, reymont 2,146,826, samba 5,492,401, sao 6,249,195, webster 13,662,207, x-ray 6,771,623, xml 694,241"
+ },
+ "tracks": [
+  "turbo1"
+ ],
+ "integratorRuns": 10,
+ "integratorTier": {
+  "turbo1": "standard"
+ },
+ "extraReturn": " Also return objective (objective.raw of that score, if any) and regress (JSON of its regress and slow fields).",
+ "acceptRule": {
+  "turbo1": "Use score-all for the gates, sizes and objective, and bench/ab on one VM (HZ_HOST=hzb3) for speed ratios. X is main at the wave's start. Gates, for every candidate (bench/score-all turbo1): ok, total_out < 73,239,638 (zstd -1), regress.domains and slow empty, c_mbps >= 477.3 (4% above zstd -1's gate 458.95) and d_mbps >= 950.0 (13% above its gate 840.7); and no c6 domain more than 0.5% bigger than X's. Level 0 must not change: `hz c` output stays byte-identical to main's (bench/ab turbo <main> <candidate> 3: same_bytes true, Silesia c and d >= 0.99). A verified V improves on X when the gates hold and ONE of: (a) Silesia: V.total_out <= 0.998 * X.total_out, and with g = 1 - V.total_out / X.total_out, `bench/ab turbo1 <X tree> <V tree> 3` on one VM shows silesia.c >= 1 - 10 * g and silesia.d >= 1 - 20 * g (each 1% of Silesia size may cost up to 10% of compress and 20% of decompress speed); (b) c6: V.objective.raw <= X.objective.raw - 0.002 and V.total_out <= X.total_out, and the same bench/ab shows silesia.c and sets.c6.c >= 0.97 and silesia.d and sets.c6.d >= 0.95; (c) speed at the same bytes: same_bytes true and silesia.c >= 1.01 (or sets.c6.c >= 1.02) with no Silesia ratio below 0.99 and no c6 domain ratio below 0.98. Also run `hz d` on a few truncated and bit-flipped level-1 streams (exit non-zero, never crash). At the end run `HZ_HOST=hzb3 bench/ab turbo1 <main at the wave start> <final> 3` and `HZ_HOST=hzb3 bench/ab turbo <main at the wave start> <final> 3` and report both in notes. Improved means the candidate was kept."
+ },
+ "integratorNotes": {
+  "turbo1": "Track turbo1 is turbo/'s level 1: the merge touches turbo/src only (level-1 encoder). Journal: append to climb/turbo1.jsonl (turbo -1's journal; it continues after the fold). Check that `hz c` (level 0) output is byte-identical to main's before merging."
+ }
+}
