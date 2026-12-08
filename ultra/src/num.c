@@ -31,12 +31,14 @@
 #define IMG_NCAND 8
 #define IMG_TRIAL ((size_t)1 << 16)  /* samples of the caller's trial slice */
 #define IMG_MODESAMP ((size_t)1 << 19) /* the predictor mode is judged on at most this many samples */
+#define IMG_GAP 4            /* windows that may separate good ones in a region */
 #define IMG_DICTMAX 8192 /* largest value dictionary */
 #define NTAP 14
 
 typedef struct { unsigned w, be, sg, shift, low, mode, cs; } ip_t;
 
-struct num_plan { int kind; size_t off, m, n; ip_t ip; };
+typedef struct { unsigned hyp, tz; size_t blk; } fp_t;
+struct num_plan { int kind; size_t off, m, n; unsigned esz; ip_t ip; fp_t fp; };
 
 static const int8_t TDY[NTAP] = { 0, 1, 1, 1, 0, 2, 1, 1, 2, 2, 0, 1, 2, 0 };
 static const int8_t TDX[NTAP] = { -1, 0, -1, 1, -2, 0, 2, -2, -1, 1, -3, 3, -2, -4 };
@@ -119,27 +121,27 @@ static int img_detect(const uint8_t *in, size_t n, struct num_plan *P) {
         if (k == bi || l1[k] > 1.1 * l1[bi]) continue;
         if (!best_d) best_d = distinct_count(in + mid - cnt + (bi >> 1), cnt, bi & 1);
         unsigned d = distinct_count(in + mid - cnt + (k >> 1), cnt, k & 1);
-        if (d * 2 < best_d) { bi = k; best_d = d; }
+        if (d * 8 < best_d) { bi = k; best_d = d; }
     }
     double best = l1[bi]; unsigned bph = bi >> 1, bbe = bi & 1;
     if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: detect ph=%u be=%u l1=%.1f\n", bph, bbe, best);
     /* image-like: neighbours are much closer than distant samples */
     const uint8_t *bp = in + mid - cnt + bph;
-    size_t K = cnt > 3 * 4099 ? 4099 : cnt / 3; uint64_t fs = 0;
+    size_t K = cnt / 2; uint64_t fs = 0;
     for (size_t i = 0; i + K < cnt; i++) fs += abs16(rdx(bp + 2 * i, bbe), rdx(bp + 2 * (i + K), bbe));
     double far = (double)fs / (double)(cnt - K);
     if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: detect far=%.1f\n", far);
     if (!(best < 0.35 * far)) return 0;
     /* the region: the longest run of windows (gaps of up to two windows allowed) whose samples are close to each other */
     size_t total = (n - bph) / 2, nwin = total / IMG_WIN;
-    double T = 8.0 * best + 64.0; if (T > 0.6 * far) T = 0.6 * far;
+    double T = 8.0 * best + 64.0; if (T < 0.6 * far) T = 0.6 * far;
     size_t bs = 0, be_ = 0, bl = 0; /* best run: first window, last window (inclusive), length */
     size_t rs = 0, last = 0; int inrun = 0; unsigned gap = 0;
     for (size_t k = 0; k <= nwin; k++) {
         int good = 0;
         if (k < nwin) good = l1_mean(in + bph + 2 * k * IMG_WIN, IMG_WIN, bbe) <= T;
         if (good) { if (!inrun) { rs = k; inrun = 1; } last = k; gap = 0; }
-        else if (inrun && (++gap > 2 || k == nwin)) {
+        else if (inrun && (++gap > IMG_GAP || k == nwin)) {
             if (last - rs + 1 > bl) { bl = last - rs + 1; bs = rs; be_ = last; }
             inrun = 0; gap = 0;
         }
@@ -428,10 +430,171 @@ static int img_decode(const uint8_t *body, size_t bn, size_t m, const ip_t *P, u
     return ok ? 0 : -1;
 }
 
+/* ---- float arrays (kind 2) ----
+ * Values of 2, 4 or 8 bytes (little-endian) read as sign, exponent and mantissa fields. The symbol of a value is its
+ * (exponent, sign) pair, or a special symbol for an exact zero; the mantissa follows raw (without the low bits that are zero
+ * in every value). The symbols are coded with sbe_mc, a table per block of values (and per "the previous value was zero").
+ * Payload (kind 2): byte 2, varint region offset, varint values m, byte hypothesis, byte tz, varint values per block,
+ * varint rANS length, the rANS stream, then the raw mantissa bits. */
+#define FP_WIN 2048u
+#define FP_MIN ((size_t)16384) /* fewest values in a region */
+#define FP_BLK 32768u          /* values per table block, at least */
+#define FP_TRIAL ((size_t)1 << 15)
+static const struct { unsigned w, eb, mb; } FH[4] = { { 4, 8, 23 }, { 2, 5, 10 }, { 2, 8, 7 }, { 8, 11, 52 } };
+
+static inline uint64_t ld_le(const uint8_t *p, unsigned w) {
+    uint64_t v = 0;
+    for (unsigned k = w; k-- > 0;) v = v << 8 | p[k];
+    return v;
+}
+static inline void st_le(uint8_t *p, uint64_t v, unsigned w) { for (unsigned k = 0; k < w; k++) { p[k] = (uint8_t)v; v >>= 8; } }
+
+/* symbol of a value under hypothesis h */
+static inline unsigned fp_sym(uint64_t v, unsigned h) {
+    unsigned eb = FH[h].eb, mb = FH[h].mb;
+    if (!v) return 1u << (eb + 1);
+    return (unsigned)(((v >> mb) & ((1u << eb) - 1)) << 1 | (v >> (eb + mb)));
+}
+
+/* estimated bits per value of cnt values at p under hypothesis h: entropy of the symbols (order 0) plus the raw mantissa */
+static double fp_cost(const uint8_t *p, size_t cnt, unsigned h, unsigned tz, unsigned *orm, uint32_t *hist) {
+    unsigned w = FH[h].w, eb = FH[h].eb, mb = FH[h].mb, ns = (1u << (eb + 1)) + 1;
+    memset(hist, 0, ns * sizeof *hist);
+    uint64_t om = 0, mm = ((uint64_t)1 << mb) - 1; size_t nz = 0;
+    for (size_t i = 0; i < cnt; i++) {
+        uint64_t v = ld_le(p + w * i, w);
+        hist[fp_sym(v, h)]++;
+        if (v) { nz++; om |= v & mm; }
+    }
+    if (orm) *orm = om ? (unsigned)__builtin_ctzll(om) : mb;
+    unsigned t = orm ? *orm : tz;
+    double bits = 0;
+    for (unsigned s = 0; s < ns; s++) if (hist[s]) bits -= hist[s] * log2((double)hist[s] / (double)cnt);
+    bits += (double)nz * (double)(mb > t ? mb - t : 0);
+    return bits / (double)cnt;
+}
+
+static int fp_detect(const uint8_t *in, size_t n, struct num_plan *P) {
+    if (n < 4 * FP_MIN) return 0;
+    uint32_t *hist = (uint32_t *)malloc(4098 * sizeof *hist);
+    if (!hist) return -1;
+    double best = 1e30; unsigned bh = 0, bph = 0, btz = 0;
+    size_t mid = n / 2;
+    for (unsigned h = 0; h < 4; h++) {
+        unsigned w = FH[h].w; size_t cnt = 65536 / (w / 2); if (cnt * w > n / 2) cnt = n / 2 / w;
+        for (unsigned ph = 0; ph < w; ph++) {
+            unsigned tz;
+            double bits = fp_cost(in + ((mid - cnt * w / 2) & ~(size_t)7) + ph, cnt, h, 0, &tz, hist);
+            double ratio = bits / (8.0 * w);
+            if (ratio < best) { best = ratio; bh = h; bph = ph; btz = tz; }
+        }
+    }
+    if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: float hypothesis %u phase %u ratio %.3f tz %u\n", bh, bph, best, btz);
+    if (best > 0.92) { free(hist); return 0; }
+    unsigned w = FH[bh].w;
+    /* the region: the longest run of windows (gaps of up to two windows allowed) that look like the same kind of floats */
+    size_t total = (n - bph) / w, nwin = total / FP_WIN;
+    size_t bs = 0, be_ = 0, bl = 0, rs = 0, last = 0; int inrun = 0; unsigned gap = 0;
+    for (size_t k = 0; k <= nwin; k++) {
+        int good = 0;
+        if (k < nwin) good = fp_cost(in + bph + w * k * FP_WIN, FP_WIN, bh, btz, NULL, hist) / (8.0 * w) <= 0.95;
+        if (good) { if (!inrun) { rs = k; inrun = 1; } last = k; gap = 0; }
+        else if (inrun && (++gap > 2 || k == nwin)) {
+            if (last - rs + 1 > bl) { bl = last - rs + 1; bs = rs; be_ = last; }
+            inrun = 0; gap = 0;
+        }
+    }
+    free(hist);
+    if (!bl) return 0;
+    size_t m = (be_ + 1 - bs) * FP_WIN;
+    if (be_ + 1 == nwin) m = total - bs * FP_WIN;
+    if (m < FP_MIN) return 0;
+    P->kind = 2; P->off = bph + (size_t)w * bs * FP_WIN; P->m = m; P->n = n; P->esz = w;
+    P->fp.hyp = bh; P->fp.tz = btz;
+    return 1;
+}
+
+typedef struct { uint64_t acc; unsigned nb; size_t pos; uint8_t *p; } bitw;
+static inline void bw_put32(bitw *b, uint64_t v, unsigned n) { /* n <= 32 */
+    b->acc |= v << b->nb; b->nb += n;
+    while (b->nb >= 8) { b->p[b->pos++] = (uint8_t)b->acc; b->acc >>= 8; b->nb -= 8; }
+}
+static inline uint64_t rb_getn(rbits *b, unsigned n) { /* n <= 52 */
+    uint64_t v = 0; unsigned sh = 0;
+    while (n) { unsigned k = n > 16 ? 16 : n; v |= (uint64_t)rb_get(b, k) << sh; sh += k; n -= k; }
+    return v;
+}
+
+static int fp_encode(const uint8_t *s, size_t m, fp_t *F, uint8_t **out, size_t *outn) {
+    unsigned h = F->hyp, w = FH[h].w, eb = FH[h].eb, mb = FH[h].mb, ns = (1u << (eb + 1)) + 1, Z = ns - 1;
+    uint64_t mm = ((uint64_t)1 << mb) - 1, om = 0;
+    for (size_t i = 0; i < m; i++) { uint64_t v = ld_le(s + w * i, w); if (v) om |= v & mm; }
+    unsigned tz = om ? (unsigned)__builtin_ctzll(om) : mb;
+    F->tz = tz;
+    size_t blk = FP_BLK; if ((m + 126) / 127 > blk) blk = (m + 126) / 127;
+    F->blk = blk;
+    size_t nblk = (m + blk - 1) / blk; unsigned nctx = (unsigned)(2 * nblk);
+    uint16_t *sym = (uint16_t *)malloc(m * sizeof *sym);
+    uint8_t *cx = (uint8_t *)malloc(m), *raw = (uint8_t *)malloc(m * (size_t)(mb - tz) / 8 + 16);
+    int rc = -1;
+    if (!sym || !cx || !raw) goto done;
+    bitw bw = { 0, 0, 0, raw };
+    unsigned pz = 0;
+    for (size_t i = 0; i < m; i++) {
+        uint64_t v = ld_le(s + w * i, w);
+        unsigned sy = fp_sym(v, h);
+        sym[i] = (uint16_t)sy; cx[i] = (uint8_t)(2 * (i / blk) + pz); pz = sy == Z;
+        if (sy != Z && mb > tz) { uint64_t mant = (v & mm) >> tz; unsigned nb = mb - tz; if (nb > 32) { bw_put32(&bw, mant & 0xFFFFFFFFu, 32); bw_put32(&bw, mant >> 32, nb - 32); } else bw_put32(&bw, mant, nb); }
+    }
+    if (bw.nb) raw[bw.pos++] = (uint8_t)bw.acc;
+    size_t cap = sbe_mc_bound(m, ns, nctx), rn = 0;
+    uint8_t *rs = (uint8_t *)malloc(cap);
+    if (!rs) goto done;
+    if (sbe_mc_encode(sym, cx, m, ns, nctx, rs, cap, &rn) < 0) { free(rs); goto done; }
+    uint8_t *o = (uint8_t *)malloc(rn + bw.pos + 16);
+    if (!o) { free(rs); goto done; }
+    uint8_t *q = o; put_vi(&q, rn);
+    memcpy(q, rs, rn); q += rn; memcpy(q, raw, bw.pos); q += bw.pos;
+    free(rs);
+    *out = o; *outn = (size_t)(q - o);
+    rc = 0;
+done:
+    free(sym); free(cx); free(raw);
+    return rc;
+}
+
+static int fp_decode(const uint8_t *body, size_t bn, size_t m, const fp_t *F, uint8_t *dst) {
+    unsigned h = F->hyp, w = FH[h].w, eb = FH[h].eb, mb = FH[h].mb, tz = F->tz, ns = (1u << (eb + 1)) + 1, Z = ns - 1;
+    size_t blk = F->blk, nblk = (m + blk - 1) / blk;
+    if (tz > mb || blk < 1 || nblk > 127) return -1;
+    const uint8_t *q = body, *end = body + bn; uint64_t rl;
+    if (get_vi(&q, end, &rl) < 0 || rl > (uint64_t)(end - q)) return -1;
+    sbe_mc mc;
+    if (sbe_mc_open(&mc, q, (size_t)rl, ns, (unsigned)(2 * nblk)) < 0) return -1;
+    rbits rb = { q + rl, (size_t)(end - q) - (size_t)rl, 0, 0, 0, 0 };
+    unsigned pz = 0; size_t bi = 0, left = blk;
+    for (size_t i = 0; i < m; i++) {
+        unsigned sy = sbe_mc_get(&mc, (unsigned)(2 * bi) + pz);
+        uint64_t v = 0;
+        if (sy != Z) {
+            v = (uint64_t)(sy >> 1) << mb | (uint64_t)(sy & 1) << (eb + mb);
+            if (mb > tz) v |= rb_getn(&rb, mb - tz) << tz;
+        }
+        pz = sy == Z;
+        st_le(dst + w * i, v, w);
+        if (--left == 0) { bi++; left = blk; }
+    }
+    size_t used; int ok = sbe_mc_finish(&mc, q, &used) == 0 && !rb.err && used == rl;
+    sbe_mc_close(&mc);
+    return ok ? 0 : -1;
+}
+
 /* ---- plan and container ---- */
 int num_plan_make(const uint8_t *in, size_t n, num_plan **out) {
     struct num_plan P; memset(&P, 0, sizeof P);
     int r = img_detect(in, n, &P);
+    if (r == 1) { P.kind = 1; P.esz = 2; }
+    if (r == 0) r = fp_detect(in, n, &P);
     if (r <= 0) return r;
     num_plan *p = (num_plan *)malloc(sizeof *p);
     if (!p) return -1;
@@ -440,66 +603,87 @@ int num_plan_make(const uint8_t *in, size_t n, num_plan **out) {
 }
 void num_plan_free(num_plan *p) { free(p); }
 
+/* the trial slice: whole rows (images) or whole values */
 void num_plan_trial(const num_plan *p, size_t *off, size_t *len) {
-    size_t w = p->ip.w, s = p->m < IMG_TRIAL ? p->m : IMG_TRIAL / w * w, so = (p->m - s) / 2 / w * w;
-    *off = p->off + 2 * so; *len = 2 * s;
+    size_t unit = p->kind == 1 ? p->ip.w : 1, cap = p->kind == 1 ? IMG_TRIAL : FP_TRIAL;
+    size_t s = p->m < cap ? p->m : cap / unit * unit, so = (p->m - s) / 2 / unit * unit;
+    *off = p->off + p->esz * so; *len = p->esz * s;
 }
 
 size_t num_plan_slice_bytes(const num_plan *p, const uint8_t *in) {
     size_t off, len; num_plan_trial(p, &off, &len);
-    ip_t ip = p->ip; uint8_t *o = NULL; size_t on = 0;
-    if (img_encode(in + off, len / 2, &ip, &o, &on) < 0) return 0;
+    uint8_t *o = NULL; size_t on = 0;
+    if (p->kind == 1) { ip_t ip = p->ip; if (img_encode(in + off, len / 2, &ip, &o, &on) < 0) return 0; }
+    else { fp_t fp = p->fp; if (fp_encode(in + off, len / p->esz, &fp, &o, &on) < 0) return 0; }
     free(o);
     return on + 16;
 }
 
 int num_plan_encode(const num_plan *p, const uint8_t *in, size_t n, uint8_t **pay, size_t *payn, uint8_t **rest, size_t *restn) {
-    ip_t ip = p->ip; uint8_t *body = NULL; size_t bn = 0;
-    if (img_encode(in + p->off, p->m, &ip, &body, &bn) < 0) return -1;
+    uint8_t *body = NULL; size_t bn = 0;
+    ip_t ip = p->ip; fp_t fp = p->fp;
+    if (p->kind == 1) { if (img_encode(in + p->off, p->m, &ip, &body, &bn) < 0) return -1; }
+    else if (fp_encode(in + p->off, p->m, &fp, &body, &bn) < 0) return -1;
     uint8_t *o = (uint8_t *)malloc(bn + 64), *q = o;
     if (!o) { free(body); return -1; }
-    *q++ = 1; put_vi(&q, p->off); put_vi(&q, p->m); put_vi(&q, ip.w);
-    *q++ = (uint8_t)(ip.be | ip.sg << 1 | ip.cs << 2 | ip.mode << 4);
-    *q++ = (uint8_t)ip.shift; put_vi(&q, ip.low);
+    *q++ = (uint8_t)p->kind; put_vi(&q, p->off); put_vi(&q, p->m);
+    if (p->kind == 1) {
+        put_vi(&q, ip.w);
+        *q++ = (uint8_t)(ip.be | ip.sg << 1 | ip.cs << 2 | ip.mode << 4);
+        *q++ = (uint8_t)ip.shift; put_vi(&q, ip.low);
+    } else {
+        *q++ = (uint8_t)fp.hyp; *q++ = (uint8_t)fp.tz; put_vi(&q, fp.blk);
+    }
     memcpy(q, body, bn); q += bn; free(body);
-    size_t rn = n - 2 * p->m;
+    size_t rb = p->esz * p->m, rn = n - rb;
     uint8_t *r = (uint8_t *)malloc(rn ? rn : 1);
     if (!r) { free(o); return -1; }
-    memcpy(r, in, p->off); memcpy(r + p->off, in + p->off + 2 * p->m, n - p->off - 2 * p->m);
+    memcpy(r, in, p->off); memcpy(r + p->off, in + p->off + rb, n - p->off - rb);
     *pay = o; *payn = (size_t)(q - o); *rest = r; *restn = rn;
     return 0;
 }
 
-/* header of an image payload */
-static int hdr_parse(const uint8_t *pay, size_t payn, size_t n, size_t *off, size_t *m, ip_t *ip, const uint8_t **body) {
+/* header of a payload: kind, region (offset, values, bytes per value), parameters, the body after them */
+typedef struct { int kind; size_t off, m, esz; ip_t ip; fp_t fp; const uint8_t *body; } hdr_t;
+static int hdr_parse(const uint8_t *pay, size_t payn, size_t n, hdr_t *H) {
     const uint8_t *q = pay, *end = pay + payn; uint64_t v;
-    if (payn < 2 || *q++ != 1) return -1;
+    if (payn < 2 || (*q != 1 && *q != 2)) return -1;
+    H->kind = *q++;
     if (get_vi(&q, end, &v) < 0) return -1;
-    *off = (size_t)v;
+    H->off = (size_t)v;
     if (get_vi(&q, end, &v) < 0) return -1;
-    *m = (size_t)v;
-    if (get_vi(&q, end, &v) < 0 || v < 8 || v > 65535) return -1;
-    ip->w = (unsigned)v;
-    if (end - q < 2) return -1;
-    unsigned fl = *q++; ip->be = fl & 1; ip->sg = fl >> 1 & 1; ip->cs = fl >> 2 & 3; ip->mode = fl >> 4 & 3; ip->shift = *q++;
-    if (ip->cs > 2 || ip->mode > 2 || ip->shift > 12) return -1;
-    if (get_vi(&q, end, &v) < 0 || v >= (1ull << ip->shift)) return -1;
-    ip->low = (unsigned)v;
-    if (*m < 1 || *m > n / 2 || *off > n - 2 * *m) return -1;
-    *body = q;
+    H->m = (size_t)v;
+    if (H->kind == 1) {
+        ip_t *ip = &H->ip; H->esz = 2;
+        if (get_vi(&q, end, &v) < 0 || v < 8 || v > 65535) return -1;
+        ip->w = (unsigned)v;
+        if (end - q < 2) return -1;
+        unsigned fl = *q++; ip->be = fl & 1; ip->sg = fl >> 1 & 1; ip->cs = fl >> 2 & 3; ip->mode = fl >> 4 & 3; ip->shift = *q++;
+        if (ip->cs > 2 || ip->mode > 2 || ip->shift > 12) return -1;
+        if (get_vi(&q, end, &v) < 0 || v >= (1ull << ip->shift)) return -1;
+        ip->low = (unsigned)v;
+    } else {
+        if (end - q < 2 || *q > 3) return -1;
+        H->fp.hyp = *q++; H->fp.tz = *q++; H->esz = FH[H->fp.hyp].w;
+        if (get_vi(&q, end, &v) < 0 || v < 1 || v > ((uint64_t)1 << 40)) return -1;
+        H->fp.blk = (size_t)v;
+    }
+    if (H->m < 1 || H->m > n / H->esz || H->off > n - H->esz * H->m) return -1;
+    H->body = q;
     return 0;
 }
 
 size_t num_rest_size(const uint8_t *pay, size_t payn, size_t n) {
-    size_t off, m; ip_t ip; const uint8_t *body;
-    if (hdr_parse(pay, payn, n, &off, &m, &ip, &body) < 0) return (size_t)-1;
-    return n - 2 * m;
+    hdr_t H;
+    if (hdr_parse(pay, payn, n, &H) < 0) return (size_t)-1;
+    return n - H.esz * H.m;
 }
 
 int num_decode(const uint8_t *pay, size_t payn, const uint8_t *rest, size_t restn, uint8_t *out, size_t n) {
-    size_t off, m; ip_t ip; const uint8_t *body;
-    if (hdr_parse(pay, payn, n, &off, &m, &ip, &body) < 0 || restn != n - 2 * m) return -1;
-    if (img_decode(body, (size_t)(pay + payn - body), m, &ip, out + off) < 0) return -1;
-    memcpy(out, rest, off); memcpy(out + off + 2 * m, rest + off, n - off - 2 * m);
+    hdr_t H;
+    if (hdr_parse(pay, payn, n, &H) < 0 || restn != n - H.esz * H.m) return -1;
+    size_t bn = (size_t)(pay + payn - H.body), rb = H.esz * H.m;
+    if (H.kind == 1 ? img_decode(H.body, bn, H.m, &H.ip, out + H.off) < 0 : fp_decode(H.body, bn, H.m, &H.fp, out + H.off) < 0) return -1;
+    memcpy(out, rest, H.off); memcpy(out + H.off + rb, rest + H.off, n - H.off - rb);
     return 0;
 }

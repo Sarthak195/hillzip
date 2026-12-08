@@ -36,7 +36,7 @@ double sbe_cost_bits(const uint32_t *h, unsigned nsym, size_t n, double scale);
  * by a context (< nctx, at most SBE_MC_MAXCTX) that the decoder derives from what it has already decoded. One 64-bit
  * rANS state, probabilities of r bits (r the same for every context, chosen by the encoder). Layout: the bit-packed
  * tables (byte aligned), a u64 LE state, then u32 LE words read forward. */
-#define SBE_MC_MAXCTX 64
+#define SBE_MC_MAXCTX 256
 typedef struct { uint16_t sym, f, bias, pad; } sbe_de;
 size_t sbe_mc_bound(size_t n, unsigned nsym, unsigned nctx);
 int sbe_mc_encode(const uint16_t *sym, const uint8_t *ctx, size_t n, unsigned nsym, unsigned nctx, uint8_t *out, size_t cap, size_t *outn);

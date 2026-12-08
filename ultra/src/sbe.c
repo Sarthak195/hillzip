@@ -241,7 +241,7 @@ int sbe_decode(const uint8_t *in, size_t in_n, uint16_t *sym, size_t n, unsigned
 size_t sbe_mc_bound(size_t n, unsigned nsym, unsigned nctx) { return 5 * n + 4 * (size_t)nsym * nctx + 64; }
 
 int sbe_mc_encode(const uint16_t *sym, const uint8_t *ctx, size_t n, unsigned nsym, unsigned nctx, uint8_t *out, size_t cap, size_t *outn) {
-    if (nsym < 1 || nsym > 1024 || nctx < 1 || nctx > SBE_MC_MAXCTX || cap < sbe_mc_bound(n, nsym, nctx)) return -1;
+    if (nsym < 1 || nsym > 8192 || nctx < 1 || nctx > SBE_MC_MAXCTX || cap < sbe_mc_bound(n, nsym, nctx)) return -1;
     size_t ncnt = (size_t)nctx * nsym;
     uint32_t *cnt = (uint32_t *)calloc(ncnt, sizeof *cnt);
     uint16_t *f = (uint16_t *)calloc(ncnt, sizeof *f);
@@ -310,7 +310,7 @@ done:
 
 int sbe_mc_open(sbe_mc *d, const uint8_t *in, size_t in_n, unsigned nsym, unsigned nctx) {
     memset(d, 0, sizeof *d);
-    if (nsym < 1 || nsym > 1024 || nctx < 1 || nctx > SBE_MC_MAXCTX) return -1;
+    if (nsym < 1 || nsym > 8192 || nctx < 1 || nctx > SBE_MC_MAXCTX) return -1;
     br_t br = { in, in_n, 0, 0, 0, 0 };
     unsigned r = MC_RMIN + br_get(&br, 2);
     if (br.err || r > MC_RMAX) return -1;
