@@ -109,19 +109,21 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode) {
     *mode = LM_RAW;
     if (n == 0) return 0;
     TPS();
-    uint32_t f8[8][TH_LIT_ALPHA];
-    memset(f8, 0, sizeof f8);
+    uint32_t f4[4][TH_LIT_ALPHA]; /* four sets of counters, 16 bytes a step */
+    memset(f4, 0, sizeof f4);
     uint32_t i = 0;
-    for (; i + 8 <= n; i += 8) {
-        uint64_t w;
-        memcpy(&w, lit + i, 8);
-        f8[0][w & 255]++; f8[1][(w >> 8) & 255]++; f8[2][(w >> 16) & 255]++; f8[3][(w >> 24) & 255]++;
-        f8[4][(w >> 32) & 255]++; f8[5][(w >> 40) & 255]++; f8[6][(w >> 48) & 255]++; f8[7][w >> 56]++;
+    for (; i + 16 <= n; i += 16) {
+        uint64_t w, x;
+        memcpy(&w, lit + i, 8); memcpy(&x, lit + i + 8, 8);
+        f4[0][w & 255]++; f4[1][(w >> 8) & 255]++; f4[2][(w >> 16) & 255]++; f4[3][(w >> 24) & 255]++;
+        f4[0][(w >> 32) & 255]++; f4[1][(w >> 40) & 255]++; f4[2][(w >> 48) & 255]++; f4[3][w >> 56]++;
+        f4[0][x & 255]++; f4[1][(x >> 8) & 255]++; f4[2][(x >> 16) & 255]++; f4[3][(x >> 24) & 255]++;
+        f4[0][(x >> 32) & 255]++; f4[1][(x >> 40) & 255]++; f4[2][(x >> 48) & 255]++; f4[3][x >> 56]++;
     }
-    for (; i < n; i++) f8[0][lit[i]]++;
+    for (; i < n; i++) f4[0][lit[i]]++;
     uint32_t freq[TH_LIT_ALPHA], mx = 0;
     for (int s = 0; s < TH_LIT_ALPHA; s++) {
-        freq[s] = f8[0][s] + f8[1][s] + f8[2][s] + f8[3][s] + f8[4][s] + f8[5][s] + f8[6][s] + f8[7][s];
+        freq[s] = f4[0][s] + f4[1][s] + f4[2][s] + f4[3][s];
         if (freq[s] > mx) mx = freq[s];
     }
     if (mx == n) { *mode = LM_RLE; return buf_byte(out, lit[0]); }
@@ -135,20 +137,21 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode) {
         }
     }
     uint8_t lens[TH_LIT_ALPHA];
-    buf_t hb = { 0, 0, 0 };
+    uint8_t hbuf[TH_LIT_ALPHA + 8]; /* a table header is at most 256 nibbles (one per symbol), so this never grows */
+    buf_t hb = { hbuf, 0, sizeof hbuf };
     int reuse;
     uint64_t cost, bits = 0;
     if (pb != UINT64_MAX && (double)pb <= th_ent_bits(freq, TH_LIT_ALPHA, n) * (1.0 + 1.0 / (1 << L_REUSE))) { reuse = 1; cost = pb / 8 + 24; } /* within a hair of the entropy: no new table is built */
     else {
         huff_build(freq, TH_LIT_ALPHA, TH_HLOG, lens);
         for (int s = 0; s < TH_LIT_ALPHA; s++) bits += (uint64_t)freq[s] * lens[s];
-        if (huff_write_lens(&hb, lens, TH_LIT_ALPHA)) { free(hb.p); return -1; }
+        if (huff_write_lens(&hb, lens, TH_LIT_ALPHA)) return -1;
         uint64_t cost_new = bits / 8 + hb.n + 24, cost_prev = pb == UINT64_MAX ? UINT64_MAX : pb / 8 + 24;
         reuse = cost_prev <= cost_new;
         if (reuse) hb.n = 0; /* no table header */
         cost = reuse ? cost_prev : cost_new;
     }
-    if (cost + 16 >= n) { free(hb.p); return buf_put(out, lit, n); }
+    if (cost + 16 >= n) return buf_put(out, lit, n);
     TPE(5);
     uint32_t ctn[TH_LIT_ALPHA];
     const uint32_t *ct = g_prev.ct;
@@ -160,7 +163,7 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode) {
     }
     uint32_t seg = (n + 3) / 4, cnt3 = n - 3 * seg;
     size_t stride = (size_t)seg * TH_HLOG / 8 + 32;
-    if (buf_reserve(out, hb.n + 4 * 5 + 4 * stride + 16)) { free(hb.p); return -1; }
+    if (buf_reserve(out, hb.n + 4 * 5 + 4 * stride + 16)) return -1;
     /* streams are written at fixed strides past the header and sizes, then packed down */
     uint8_t *base = out->p + out->n, *sp[4];
     uint8_t *scratch = base + hb.n + 20; /* streams start here, then move */
@@ -200,7 +203,6 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode) {
     for (int k = 0; k < 4; k++) { uint32_t v = sz[k]; while (v >= 128) { *w++ = (uint8_t)(v | 128); v >>= 7; } *w++ = (uint8_t)v; }
     for (int k = 0; k < 4; k++) { memmove(w, sp[k], sz[k]); w += sz[k]; }
     out->n = (size_t)(w - out->p);
-    free(hb.p);
     *mode = reuse ? LM_REUSE : LM_HUFF;
     if (!reuse) {
         g_prev.valid = 1; memcpy(g_prev.lens, lens, sizeof lens); memcpy(g_prev.ct, ctn, sizeof ctn);
