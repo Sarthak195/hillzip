@@ -83,7 +83,8 @@ static inline uint32_t of_base(uint32_t c) {
 static inline int fse_alpha(int k) { return k == 0 ? TH_LL_ALPHA : k == 1 ? TH_ML_ALPHA : OF_ALPHA; }
 /* Decode entry: the symbol's value base and extra bit count are folded in, so a lookup yields the field directly. */
 typedef struct { uint32_t vbase; uint8_t xbits, nb; uint16_t nstate; } fd_t;
-typedef struct { uint16_t st[1 << FSE_MAXLOG]; int32_t dnb[FSE_MAXALPHA], dfs[FSE_MAXALPHA]; } fct_t;
+typedef struct { int32_t nb, fs; } fcd_t; /* encode: per symbol, nb-delta and find-state offset, adjacent so one load pair serves both */
+typedef struct { fcd_t d[FSE_MAXALPHA]; uint16_t st[1 << FSE_MAXLOG]; } fct_t;
 void fse_build_dt(const uint16_t *norm, int alpha, int tlog, int k, fd_t *dt);
 void fse_build_ct(const uint16_t *norm, int alpha, int tlog, fct_t *ct);
 
@@ -138,7 +139,7 @@ static inline int get_varint(const uint8_t **pp, const uint8_t *end, uint32_t *o
 }
 
 /* ---- util.c: growable buffer, Huffman code construction and table headers ---- */
-typedef struct { uint8_t *p; size_t n, cap; } buf_t;
+typedef struct { uint8_t *p; size_t n, cap; int fixed; } buf_t; /* fixed: p is not a malloc block and cannot grow */
 int buf_put(buf_t *b, const void *src, size_t n);
 int buf_byte(buf_t *b, unsigned v);
 int buf_varint(buf_t *b, uint32_t v);
@@ -175,6 +176,7 @@ size_t seqs_state_size(void);
 void seqs_state_get(void *d);
 void seqs_state_set(const void *s);
 
+/* *out is never freed by the caller (see enc.c). */
 int th_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n);
 /* in must have TH_SLACK readable bytes after in_n, out TH_SLACK writable bytes after out_n. */
 int th_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n);

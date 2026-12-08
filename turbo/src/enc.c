@@ -30,16 +30,19 @@ static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONI
 #define T_SS 7 /* step grows by one every 2^T_SS literals since the last match */
 #endif
 #ifndef T_SB
-#define T_SB 16 /* a match shorter than 8 must save more than T_SB + log2(distance) bits over coding its bytes as literals */
+#define T_SB 15 /* a match shorter than 8 must save more than T_SB + log2(distance) bits over coding its bytes as literals (lower accepts more short matches: faster to find, slower to decode) */
+#endif
+#ifndef T_RJ
+#define T_RJ 1 /* extra bytes skipped after a short match was rejected (the next position mostly finds the same match again, shifted) */
 #endif
 #ifndef T_SBR
 #define T_SBR 8 /* the same for a repeat offset */
 #endif
 #ifndef T_KS
-#define T_KS 3 /* positions indexed at the start of a match (start + 1 ...) */
+#define T_KS 6 /* positions indexed at the start of a match (start + 1 ...) */
 #endif
 #ifndef T_KE
-#define T_KE 5 /* and at its end (end - 1 ...) */
+#define T_KE 1 /* and at its end (end - 1 ...) */
 #endif
 #define PMASK ((1u << TH_WINDOW_LOG) - 1) /* table entries hold the position modulo the window */
 
@@ -63,7 +66,8 @@ static inline uint32_t count(const uint8_t *a, const uint8_t *b, const uint8_t *
     return (uint32_t)(a - s);
 }
 
-/* Zeroed table memory; on Linux a 2 MiB aligned mapping advised for transparent huge pages (random probes then cost far fewer TLB misses). */
+/* Zeroed memory for the hash tables and the output; on Linux a 2 MiB aligned mapping advised for transparent huge pages (random probes
+ * then cost far fewer TLB misses, and the output needs 512 times fewer first-touch faults). */
 static void *tbl_alloc(size_t n) {
 #if defined(__linux__) && defined(MADV_HUGEPAGE) && !defined(T_NOTHP)
     const size_t A = (size_t)2 << 20;
@@ -159,7 +163,7 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint8_t *lit
         }
         dist = (uint32_t)(ip - mp);
         ofv = dist == rep0 ? 0 : dist == rep1 ? 1 : dist == rep2 ? 2 : dist + 2;
-        if (mlen < 8 && mlen * lb16 < (ofv < 3 ? T_SBR * 16 : T_SB * 16 + 16 * (31u - (uint32_t)__builtin_clz(dist)))) { ip += 1 + ((size_t)(ip - anchor) >> T_SS); continue; }
+        if (mlen < 8 && mlen * lb16 < (ofv < 3 ? T_SBR * 16 : T_SB * 16 + 16 * (31u - (uint32_t)__builtin_clz(dist)))) { ip += 1 + T_RJ + ((size_t)(ip - anchor) >> T_SS); continue; }
 #ifdef T_DEBUG
         if (dist == 0 || memcmp(ip, mp, 4)) { fprintf(stderr, "MP BAD pos %zu dist %u mlen %u\n", (size_t)(ip - base), dist, mlen); abort(); }
 #endif
@@ -228,19 +232,24 @@ static int flush_raw(buf_t *ob, const uint8_t *in, size_t at, size_t len) {
 }
 
 int th_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) {
-    buf_t ob = { 0, 0, 0 };
+    buf_t ob = { 0 };
     *out = NULL; *out_n = 0;
     if (n == 0) { *out = (uint8_t *)malloc(1); return *out ? 0 : -1; }
     if (n > 0xFFFFFFF0u) return -1;
     enc_t e;
     e.base = in; e.rep[0] = 1; e.rep[1] = 4; e.rep[2] = 8; e.lb16 = 96;
-    uint8_t *t8 = (uint8_t *)tbl_alloc(((size_t)4 << T_LOG8) + ((size_t)4 << T_LOG4)), *t4 = t8;
+    /* one zeroed region: the hash tables, the per-block scratch (sequences, literals, saved coder states), then the output buffer (the first
+     * huge page holds the tables and the scratch, and the start of the output). It is never freed: the process ends after one stream,
+     * and the caller must not free *out. */
+#define AL64(x) (((size_t)(x) + 63) & ~(size_t)63)
+    const size_t tbytes = ((size_t)4 << T_LOG8) + ((size_t)4 << T_LOG4), ocap = n + (n >> 4) + (4u << 20);
+    const size_t seqb = AL64(sizeof(th_seq) * (TH_BLOCK / 3 + 16)), litb = AL64(TH_BLOCK + 64), lstb = AL64(lits_state_size()), sstb = AL64(seqs_state_size());
+    uint8_t *t8 = (uint8_t *)tbl_alloc(tbytes + seqb + litb + lstb + sstb + ocap);
+    if (!t8) return -1;
     e.t8 = (uint32_t *)t8; e.t4 = (uint32_t *)(t8 + ((size_t)4 << T_LOG8));
-    th_seq *seqs = (th_seq *)malloc(sizeof(th_seq) * (TH_BLOCK / 3 + 16));
-    uint8_t *lits = (uint8_t *)malloc(TH_BLOCK + 64);
-    uint8_t *lst = (uint8_t *)malloc(lits_state_size()), *sst = (uint8_t *)malloc(seqs_state_size());
-    if (!t8 || !t4 || !seqs || !lits || !lst || !sst) goto fail;
-    if (buf_reserve(&ob, n + (n >> 4) + (4u << 20))) goto fail;
+    th_seq *seqs = (th_seq *)(t8 + tbytes);
+    uint8_t *lits = (uint8_t *)seqs + seqb, *lst = lits + litb, *sst = lst + lstb;
+    ob.p = sst + sstb; ob.cap = ocap; ob.fixed = 1;
     seqs_reset(); lits_reset();
     size_t raw_at = 0, raw_n = 0;
     for (size_t bs = 0; bs < n;) {
@@ -298,10 +307,8 @@ int th_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) {
 #ifdef T_PROF
     fprintf(stderr, "parse %.3f emit %.3f (lits %.3f seqs %.3f) nseq %zu nlits %zu iters %zu\n", tt[0], tt[1], tt[2], tt[3], cn_seq, cn_lit, cn_it);
 #endif
-    free(seqs); free(lits); free(lst); free(sst);
     *out = ob.p; *out_n = ob.n;
     return 0;
 fail:
-    free(seqs); free(lits); free(lst); free(sst); free(ob.p);
     return -1;
 }

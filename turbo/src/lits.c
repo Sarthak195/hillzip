@@ -5,6 +5,7 @@
 #ifndef TH_HLOG
 #define TH_HLOG 11 /* longest literal code */
 #endif
+_Static_assert(5 * TH_HLOG + 7 <= 64, "five literals per put");
 
 /* ---- decoder ---- */
 static int read_table(const uint8_t **pp, const uint8_t *end, htab_t *ht) {
@@ -124,7 +125,7 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode) {
     huff_build(freq, TH_LIT_ALPHA, TH_HLOG, lens);
     uint64_t bits = 0;
     for (int s = 0; s < TH_LIT_ALPHA; s++) bits += (uint64_t)freq[s] * lens[s];
-    buf_t hb = { 0, 0, 0 };
+    buf_t hb = { 0 };
     if (huff_write_lens(&hb, lens, TH_LIT_ALPHA)) { free(hb.p); return -1; }
     uint64_t cost_new = bits / 8 + hb.n + 24, cost_prev = UINT64_MAX;
     if (g_prev.valid) {
@@ -154,18 +155,18 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode) {
     uint8_t *so[4];
     for (int k = 0; k < 4; k++) { sp[k] = scratch + (size_t)k * stride; so[k] = sp[k]; }
     const uint8_t *src[4] = { lit, lit + seg, lit + 2 * seg, lit + 3 * seg };
-    uint32_t g = cnt3 / 4;
+    uint32_t g = cnt3 / 5; /* five symbols (at most 55 bits, plus under 8 pending) fit one 64-bit put */
     for (uint32_t j = 0; j < g; j++) {
         for (int k = 0; k < 4; k++) {
-            const uint8_t *s = src[k] + 4 * j;
-            for (int m = 0; m < 4; m++) { uint32_t e = ct[s[m]]; sb[k] |= (uint64_t)(e & 0xFFFF) << sn[k]; sn[k] += e >> 16; }
+            const uint8_t *s = src[k] + 5 * j;
+            for (int m = 0; m < 5; m++) { uint32_t e = ct[s[m]]; sb[k] |= (uint64_t)(e & 0xFFFF) << sn[k]; sn[k] += e >> 16; }
             so[k] = put_bits_flush(so[k], &sb[k], &sn[k]);
         }
     }
     uint32_t cnts[4] = { seg, seg, seg, cnt3 };
     uint32_t sz[4];
     for (int k = 0; k < 4; k++) {
-        so[k] = enc_tail(so[k], sb[k], sn[k], src[k] + 4 * g, cnts[k] - 4 * g, ct);
+        so[k] = enc_tail(so[k], sb[k], sn[k], src[k] + 5 * g, cnts[k] - 5 * g, ct);
         sz[k] = (uint32_t)(so[k] - sp[k]);
     }
     /* header, sizes, streams (the streams move down: memmove, since the regions can overlap only forward) */
