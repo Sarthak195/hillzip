@@ -381,20 +381,27 @@ static void text_build(const cview *v, size_t rs, bufw *o) {
     for (size_t r = 0; r < rs; r++) { bw_put(o, v->cx->in + vs(v, r), ve(v, r) - vs(v, r)); bw_byte(o, '\n'); }
 }
 
-typedef struct { bufw val, cls, scl, strs; unsigned w, flags; size_t rn; } numst;
+typedef struct { bufw val, cls, scl, strs; unsigned w, flags; size_t rn; uint64_t base; } numst;
 static void numst_free(numst *o) { free(o->val.p); free(o->cls.p); free(o->scl.p); free(o->strs.p); memset(o, 0, sizeof *o); }
 
 /* the zigzag values of the numbers of rows [0, rs) */
-static uint64_t *num_values(const col_t *c, size_t rs, int mode, const col_t *key, size_t *cnt) {
+static uint64_t *num_values(const col_t *c, size_t rs, int mode, const col_t *key, size_t *cnt, uint64_t *basep) {
     size_t m = 0;
     for (size_t r = 0; r < rs; r++) m += c->cls[r] == CL_NUM;
     uint64_t *z = (uint64_t *)malloc((m ? m : 1) * sizeof *z);
     if (!z) return NULL;
-    uint64_t prev = 0;
+    uint64_t prev = 0, base = 0;
     size_t i = 0;
+    if (mode == M_ABS && m) { /* absolute values are coded as the distance from the column's smallest */
+        int64_t mn = INT64_MAX;
+        for (size_t r = 0; r < rs; r++) if (c->cls[r] == CL_NUM && c->mv[r] < mn) mn = c->mv[r];
+        base = (uint64_t)mn;
+    }
+    if (basep) *basep = base;
     for (size_t r = 0; r < rs; r++) {
         if (c->cls[r] != CL_NUM) continue;
         uint64_t v = (uint64_t)c->mv[r], pred = 0;
+        if (mode == M_ABS) { z[i++] = v - base; prev = v; continue; }
         if (mode == M_DELTA) pred = prev;
         else if (mode == M_KEY) pred = key->cls[r] == CL_NUM ? (uint64_t)key->mv[r] : prev;
         z[i++] = zz_enc(v, pred);
@@ -430,7 +437,7 @@ static double planes_bits(const uint64_t *z, size_t m, unsigned *wout) {
 
 static int num_build(const cview *v, const col_t *c, size_t rs, int mode, const col_t *key, numst *o) {
     size_t m;
-    uint64_t *z = num_values(c, rs, mode, key, &m);
+    uint64_t *z = num_values(c, rs, mode, key, &m, &o->base);
     if (!z) return -1;
     unsigned w = width_of(z, m);
     o->w = w; o->rn = m; o->flags = 0;
@@ -749,11 +756,11 @@ static int choose_form(const cview *v, col_t *c, const keyring *kr, int allow_ke
         /* candidates: absolute, delta, delta to the earlier numeric column that suits best by the planes' order-0 cost */
         size_t m = 0;
         unsigned w;
-        uint64_t *z = num_values(c, R, M_ABS, NULL, &m);
+        uint64_t *z = num_values(c, R, M_ABS, NULL, &m, NULL);
         if (!z) return -1;
         double hbest = planes_bits(z, m, &w);
         free(z);
-        z = num_values(c, R, M_DELTA, NULL, &m);
+        z = num_values(c, R, M_DELTA, NULL, &m, NULL);
         if (!z) return -1;
         double hd = planes_bits(z, m, &w);
         free(z);
@@ -763,7 +770,7 @@ static int choose_form(const cview *v, col_t *c, const keyring *kr, int allow_ke
         for (unsigned q = 1; allow_key && q <= 7 && q <= kr->ncol; q++) {
             unsigned s = (kr->ncol - q) & 7;
             if (kr->colid[s] == 255 || kr->ring[s].S != c->S || kr->ring[s].dt != c->dt) continue;
-            z = num_values(c, R, M_KEY, &kr->ring[s], &m);
+            z = num_values(c, R, M_KEY, &kr->ring[s], &m, NULL);
             if (!z) return -1;
             double bk = planes_bits(z, m, &w);
             free(z);
@@ -783,11 +790,10 @@ static int choose_form(const cview *v, col_t *c, const keyring *kr, int allow_ke
             if (st < bestst) { bestst = st; bestmode = cm[q]; }
         }
         if (fm == 1 || bestst < tt) { d->form = F_NUM; d->mode = bestmode; d->keyslot = bestmode == M_KEY ? keyslot : -1; d->cost = bestst; }
-        return 0;
     }
     {   /* hexadecimal identifiers */
         hexfmt hf;
-        if (R >= 8 && sniff_hx(v, &hf)) {
+        if (!isnum && R >= 8 && sniff_hx(v, &hf)) {
             hexst hs; memset(&hs, 0, sizeof hs);
             if (hex_build(v, &hf, rs, &hs) < 0) { hexst_free(&hs); return -1; }
             size_t st = pcost(&hs.data, 1) + pcost(&hs.cls, 1) + bsz(&hs.strs);
@@ -806,7 +812,7 @@ static int choose_form(const cview *v, col_t *c, const keyring *kr, int allow_ke
 #ifdef CSVT_DEBUG
         if (getenv("HZ_CSVT_V")) fprintf(stderr, "col %u dict card %u sample typed %zu text %zu\n", v->j, ds.card, st, tt);
 #endif
-        if (fm == 1 || st < tt) { d->form = F_DICT; d->cost = st; }
+        if (fm == 1 || st < d->cost) { d->form = F_DICT; d->cost = st; }
     }
     dictst_free(&ds);
     return 0;
@@ -853,6 +859,7 @@ static int emit_form(const cview *v, const col_t *c, const fdec *d, const keyrin
     bw_byte(mt, F_NUM); bw_byte(mt, ns.flags); bw_byte(mt, c->S | c->dt << 4); bw_byte(mt, d->mode);
     if (c->dt == KIND_AFFIX) { bw_byte(mt, c->af.prel); bw_put(mt, c->af.pre, c->af.prel); bw_byte(mt, c->af.sufl); bw_put(mt, c->af.suf, c->af.sufl); bw_byte(mt, c->af.W); }
     if (d->mode == M_KEY) bw_var(mt, kr->colid[d->keyslot]);
+    if (d->mode == M_ABS) bw_var(mt, zz_enc(ns.base, 0));
     bw_var(mt, ns.rn); bw_byte(mt, ns.w);
     sl_add(sl, &ns.val, ns.w);
     if (ns.flags & 1) sl_add(sl, &ns.cls, 1);
@@ -1162,8 +1169,7 @@ int csvt_decode(const uint8_t *meta, size_t meta_n, const uint8_t *const *st, co
             S &= 15;
             affix af;
             memset(&af, 0, sizeof af);
-            uint64_t key = 0;
-            if (mode == M_KEY) key = rd_var(&r);
+            uint64_t key = 0, base = 0;
             if (dt == KIND_AFFIX) {
                 af.prel = rd_byte(&r);
                 if (af.prel > 24) goto done;
@@ -1174,6 +1180,8 @@ int csvt_decode(const uint8_t *meta, size_t meta_n, const uint8_t *const *st, co
                 af.W = rd_byte(&r);
                 if (af.W > 18) goto done;
             }
+            if (mode == M_KEY) key = rd_var(&r);
+            if (mode == M_ABS) base = zz_dec(rd_var(&r), 0);
             uint64_t rn = rd_var(&r);
             unsigned w = rd_byte(&r);
             if (r.bad || flags > 7 || S > 9 || dt > KIND_AFFIX || (dt && S) || mode > M_KEY || w < 1 || w > 8 || rn > Rr) goto done;
@@ -1202,7 +1210,7 @@ int csvt_decode(const uint8_t *meta, size_t meta_n, const uint8_t *const *st, co
                     uint64_t z = 0;
                     for (unsigned p = 0; p < w; p++) z |= (uint64_t)vp[p * rn + ri] << (8 * p);
                     uint64_t pred = mode == M_DELTA ? prev : mode == M_KEY ? (keyc[key][i] == CL_NUM ? (uint64_t)keyv[key][i] : prev) : 0;
-                    uint64_t v = zz_dec(z, pred);
+                    uint64_t v = mode == M_ABS ? z + base : zz_dec(z, pred);
                     prev = v;
                     if (kv) kv[i] = (int64_t)v;
                     unsigned t = sp ? sp[ri] : 0;
