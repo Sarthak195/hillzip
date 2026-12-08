@@ -32,16 +32,21 @@ int huff_build(const uint32_t *freq, int nsym, int maxlen, uint8_t *lens) {
     for (int s = 0; s < nsym; s++) if (freq[s]) key[n++] = (uint64_t)freq[s] << 8 | (uint64_t)s;
     if (n == 0) return 0;
     if (n == 1) { lens[key[0] & 255] = 1; return 1; }
-    /* shell sort by (frequency, symbol) */
-    for (int gap = n >> 1; gap > 0; gap = gap > 1 ? (gap * 4 + 2) / 9 : 0) { /* shrinking gaps, ends at 1 */
-        for (int i = gap; i < n; i++) {
-            uint64_t v = key[i];
-            int j = i;
-            while (j >= gap && key[j - gap] > v) { key[j] = key[j - gap]; j -= gap; }
-            key[j] = v;
+    /* sort by (frequency, symbol): stable LSD radix sort on the frequency, 6 bits a pass (keys come in symbol order); no data-dependent
+     * branches, unlike a comparison sort on fresh counts */
+    {
+        uint64_t tmp[TH_LIT_ALPHA], *src = key, *dst = tmp;
+        uint64_t mx = 0;
+        for (int i = 0; i < n; i++) mx |= key[i] >> 8;
+        for (int sh = 8; sh < 64 && (mx >> (sh - 8)); sh += 6) {
+            uint32_t cnt[64] = { 0 };
+            for (int i = 0; i < n; i++) cnt[(src[i] >> sh) & 63]++;
+            for (uint32_t b = 0, t = 0; b < 64; b++) { const uint32_t c = cnt[b]; cnt[b] = t; t += c; }
+            for (int i = 0; i < n; i++) dst[cnt[(src[i] >> sh) & 63]++] = src[i];
+            uint64_t *const x = src; src = dst; dst = x;
         }
+        for (int i = 0; i < n; i++) { it[i].f = (uint32_t)(src[i] >> 8); it[i].s = (uint16_t)(src[i] & 255); }
     }
-    for (int i = 0; i < n; i++) { it[i].f = (uint32_t)(key[i] >> 8); it[i].s = (uint16_t)(key[i] & 255); }
     uint32_t w[2 * TH_LIT_ALPHA];
     uint16_t par[2 * TH_LIT_ALPHA];
     uint8_t dep[2 * TH_LIT_ALPHA];
@@ -62,10 +67,13 @@ int huff_build(const uint32_t *freq, int nsym, int maxlen, uint8_t *lens) {
     for (int i = 0; i < n; i++) cnt[dep[i] > maxlen ? maxlen : dep[i]]++;
     long total = 0;
     for (int l = 1; l <= maxlen; l++) total += (long)cnt[l] << (maxlen - l);
-    while (total > (1L << maxlen)) {
-        cnt[maxlen]--;
-        for (int l = maxlen - 1; l > 0; l--) if (cnt[l]) { cnt[l]--; cnt[l + 1] += 2; break; }
-        total--;
+    /* Over the limit: each step takes a leaf off the deepest level and splits the deepest leaf above it (total - 1, leaves kept).
+     * While that leaf sits one level up, a run of steps is one move of k leaves down a level. */
+    for (long ex = total - (1L << maxlen); ex > 0;) {
+        int l = maxlen - 1;
+        while (l > 1 && !cnt[l]) l--;
+        if (l == maxlen - 1) { const long k = cnt[l] < ex ? cnt[l] : ex; cnt[l] -= (int)k; cnt[maxlen] += (int)k; ex -= k; }
+        else { cnt[maxlen]--; cnt[l]--; cnt[l + 1] += 2; ex--; }
     }
     int idx = 0;
     for (int l = maxlen; l >= 1; l--) for (int c = 0; c < cnt[l]; c++) lens[it[idx++].s] = (uint8_t)l;
