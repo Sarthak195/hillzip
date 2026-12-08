@@ -148,6 +148,27 @@ static inline int get_varint(const uint8_t **pp, const uint8_t *end, uint32_t *o
     return -1;
 }
 
+/* Order-0 entropy of counts f[0..alpha) summing to n, in bits; log2 from the exponent and 6 mantissa bits (within 0.03 bit). */
+static inline float th_log2(uint32_t v) {
+    static const float lg[64] = {
+    0.0000000f, 0.0223678f, 0.0443941f, 0.0660892f, 0.0874628f, 0.1085245f, 0.1292830f, 0.1497471f,
+    0.1699250f, 0.1898246f, 0.2094534f, 0.2288187f, 0.2479275f, 0.2667865f, 0.2854022f, 0.3037807f,
+    0.3219281f, 0.3398500f, 0.3575520f, 0.3750394f, 0.3923174f, 0.4093909f, 0.4262648f, 0.4429435f,
+    0.4594316f, 0.4757334f, 0.4918531f, 0.5077946f, 0.5235620f, 0.5391588f, 0.5545889f, 0.5698556f,
+    0.5849625f, 0.5999128f, 0.6147098f, 0.6293566f, 0.6438562f, 0.6582115f, 0.6724253f, 0.6865005f,
+    0.7004397f, 0.7142455f, 0.7279205f, 0.7414670f, 0.7548875f, 0.7681843f, 0.7813597f, 0.7944159f,
+    0.8073549f, 0.8201790f, 0.8328900f, 0.8454901f, 0.8579810f, 0.8703647f, 0.8826430f, 0.8948178f,
+    0.9068906f, 0.9188632f, 0.9307373f, 0.9425145f, 0.9541963f, 0.9657843f, 0.9772799f, 0.9886847f
+    };
+    const int e = 31 - __builtin_clz(v);
+    return (float)e + lg[(e >= 6 ? v >> (e - 6) : v << (6 - e)) & 63];
+}
+static inline double th_ent_bits(const uint32_t *f, int alpha, uint32_t n) {
+    float sum = 0.f;
+    for (int s = 0; s < alpha; s++) if (f[s]) sum += (float)f[s] * th_log2(f[s]);
+    return (double)n * th_log2(n) - sum;
+}
+
 /* ---- util.c: growable buffer, Huffman code construction and table headers ---- */
 typedef struct { uint8_t *p; size_t n, cap; } buf_t;
 int buf_put(buf_t *b, const void *src, size_t n);

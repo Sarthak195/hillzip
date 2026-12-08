@@ -169,6 +169,10 @@ static double data_bits(const uint32_t *f, int alpha, const uint16_t *norm, int 
     return bits;
 }
 
+#ifndef S_REUSE
+#define S_REUSE 5 /* the previous table is kept without a look at a new one while it codes within 1/2^S_REUSE of the entropy */
+#endif
+
 enum { TK_NEW, TK_REUSE, TK_RLE, TK_NONE };
 #define SYMBITS 7
 
@@ -208,6 +212,7 @@ int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, const uint32_t freq[NS]
             for (int a = 0; a < alpha; a++) if (freq[k][a] && !prev->norm[a]) ok = 0;
             if (ok) { best = data_bits(freq[k], alpha, prev->norm, prev->tlog); kind[k] = TK_REUSE; slog[k] = prev->tlog; cur[k] = *prev; }
         }
+        if (kind[k] == TK_REUSE && best <= th_ent_bits(freq[k], alpha, n) * (1.0 + 1.0 / (1 << S_REUSE)) + 8) continue; /* close to the entropy: no new table */
         if (nu == 1) {
             if (SYMBITS + 4 < best) {
                 kind[k] = TK_RLE; slog[k] = tl;
@@ -227,11 +232,17 @@ int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, const uint32_t freq[NS]
     }
     for (int k = 0; k < NS; k++) fw_put(&hw, (uint32_t)kind[k], 2);
     for (int k = 0; k < NS; k++) fw_put(&hw, (uint32_t)slog[k], 4);
+    /* encoder tables, kept with the counts they were built from: a table used again is not rebuilt */
     static fct_t ct[NS];
+    static uint16_t ctn[NS][FSE_MAXALPHA];
+    static int ctl[NS];
     for (int k = 0; k < NS; k++) {
         if (kind[k] == TK_NEW) write_norm(&hw, cur[k].norm, fse_alpha(k), slog[k]);
         else if (kind[k] == TK_RLE) { int sym = 0; while (!cur[k].norm[sym]) sym++; fw_put(&hw, (uint32_t)sym, SYMBITS); }
-        fse_build_ct(cur[k].norm, fse_alpha(k), slog[k], &ct[k]);
+        if (ctl[k] != slog[k] || memcmp(ctn[k], cur[k].norm, sizeof ctn[k])) {
+            fse_build_ct(cur[k].norm, fse_alpha(k), slog[k], &ct[k]);
+            memcpy(ctn[k], cur[k].norm, sizeof ctn[k]); ctl[k] = slog[k];
+        }
     }
     fw_flush(&hw);
     size_t hn = (size_t)(hw.op - hdr);

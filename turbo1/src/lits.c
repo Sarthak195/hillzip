@@ -1,6 +1,5 @@
 /* lits.c: literals section. One Huffman table per block (or the previous block's), 4 interleaved streams. */
 #include <stdlib.h>
-#include <math.h>
 #include "th.h"
 
 #ifndef L_REUSE
@@ -81,16 +80,6 @@ int lits_decode(const uint8_t **pp, const uint8_t *end, unsigned mode, uint32_t 
 /* the last table sent: lengths and encoder codes */
 static struct { int valid; uint8_t lens[TH_LIT_ALPHA]; uint32_t ct[TH_LIT_ALPHA]; } g_prev;
 
-/* Order-0 entropy of the counts in bits (log2 from the exponent and 6 mantissa bits: within 0.03 bit per symbol). */
-static double ent_bits(const uint32_t *freq, uint32_t n) {
-    static float lg[64];
-    if (lg[1] == 0.f) for (int i = 0; i < 64; i++) lg[i] = (float)log2(1.0 + i / 64.0);
-#define FLOG2(v) ({ const uint32_t v_ = (v); const int e_ = 31 - __builtin_clz(v_); (float)e_ + lg[(e_ >= 6 ? v_ >> (e_ - 6) : v_ << (6 - e_)) & 63]; })
-    float sum = 0.f;
-    for (int s = 0; s < TH_LIT_ALPHA; s++) if (freq[s]) sum += (float)freq[s] * FLOG2(freq[s]);
-    return (double)n * FLOG2(n) - sum;
-#undef FLOG2
-}
 void lits_reset(void) { g_prev.valid = 0; }
 size_t lits_state_size(void) { return sizeof g_prev; }
 void lits_state_get(void *d) { memcpy(d, &g_prev, sizeof g_prev); }
@@ -149,7 +138,7 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode) {
     buf_t hb = { 0, 0, 0 };
     int reuse;
     uint64_t cost, bits = 0;
-    if (pb != UINT64_MAX && (double)pb <= ent_bits(freq, n) * (1.0 + 1.0 / (1 << L_REUSE))) { reuse = 1; cost = pb / 8 + 24; } /* within a hair of the entropy: no new table is built */
+    if (pb != UINT64_MAX && (double)pb <= th_ent_bits(freq, TH_LIT_ALPHA, n) * (1.0 + 1.0 / (1 << L_REUSE))) { reuse = 1; cost = pb / 8 + 24; } /* within a hair of the entropy: no new table is built */
     else {
         huff_build(freq, TH_LIT_ALPHA, TH_HLOG, lens);
         for (int s = 0; s < TH_LIT_ALPHA; s++) bits += (uint64_t)freq[s] * lens[s];
