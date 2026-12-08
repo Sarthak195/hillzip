@@ -8,11 +8,11 @@ typedef struct {
     uint32_t rep[TH_NREP];
 } dec_t;
 
-/* Run one sequence with its distance already resolved; ml is length - TH_MINMATCH. Returns -1 on any violation. */
-static inline __attribute__((always_inline)) int exec_d(dec_t *s, uint32_t ll, uint32_t ml, uint32_t d) {
+/* Run one sequence with its distance already resolved; mlen is the match length. Returns -1 on any violation. */
+static inline __attribute__((always_inline)) int exec_d(dec_t *s, uint32_t ll, uint32_t mlen32, uint32_t d) {
     uint8_t *op = s->op;
     const uint8_t *lp = s->lp;
-    size_t mlen = (size_t)ml + TH_MINMATCH;
+    size_t mlen = mlen32;
     if (UNLIKELY(ll > (size_t)(s->lend - lp))) return -1;
     if (UNLIKELY(ll + mlen > (size_t)(s->oend - op))) return -1;
     if (UNLIKELY(d > (size_t)(op + ll - s->obase))) return -1;
@@ -55,13 +55,18 @@ static inline __attribute__((always_inline)) uint32_t rep_sel(uint32_t rep[TH_NR
     return d;
 }
 
-/* Backward bit reader over [base, base + ptr): the 64-bit window ends at byte ptr and `consumed` bits are used from its top.
- * Bits left = 8 * ptr - consumed. Near the start the window is clamped and consumed absorbs the offset. */
-typedef struct { uint64_t c; int64_t ptr, consumed; const uint8_t *base; } rb_t;
+/* Backward bit reader over [base, ...): the 64-bit window c is the 8 bytes at address wp, read from its top, and `consumed` bits of
+ * it are used. Bits left = 8 * (wp + 8 - base) - consumed. Near the start the window is clamped and consumed absorbs the offset. */
+typedef struct { uint64_t c; int64_t consumed; uintptr_t wp, base; } rb_t;
 static inline void rb_refill(rb_t *r) {
-    r->ptr -= r->consumed >> 3; r->consumed &= 7;
-    if (UNLIKELY(r->ptr < 8)) { r->consumed += 8 * (8 - r->ptr); r->ptr = 8; }
-    memcpy(&r->c, r->base + r->ptr - 8, 8);
+    r->wp -= (uint64_t)(r->consumed >> 3); r->consumed &= 7;
+    if (UNLIKELY(r->wp < r->base)) { r->consumed += 8 * (int64_t)(r->base - r->wp); r->wp = r->base; }
+    memcpy(&r->c, (const void *)r->wp, 8);
+}
+/* Without the clamp: valid while the window cannot reach back past base (the caller checks the room). */
+static inline void rb_refill_fast(rb_t *r) {
+    r->wp -= (uint64_t)(r->consumed >> 3); r->consumed &= 7;
+    memcpy(&r->c, (const void *)r->wp, 8);
 }
 static inline uint32_t rb_get(rb_t *r, unsigned n) { /* n <= 56 */
     uint64_t v = ((r->c << (r->consumed & 63)) >> 1) >> (63 - n);
@@ -78,7 +83,7 @@ static int seqs_run(dec_t *sp, dtab_t *tabs, const uint8_t **pp, const uint8_t *
         for (uint32_t i = 0; i < nseq; i++) {
             uint32_t ll, ml, ofv;
             if (get_varint(&p, end, &ll) || get_varint(&p, end, &ml) || get_varint(&p, end, &ofv)) return -1;
-            if (exec_d(s, ll, ml, rep_apply(s->rep, ofv))) return -1;
+            if (exec_d(s, ll, ml + TH_MINMATCH, rep_apply(s->rep, ofv))) return -1;
         }
         *sp = st;
         *pp = p;
@@ -90,11 +95,11 @@ static int seqs_run(dec_t *sp, dtab_t *tabs, const uint8_t **pp, const uint8_t *
     if (get_varint(&p, end, &ssize) || ssize == 0 || ssize > (size_t)(end - p)) return -1;
     if (!p[ssize - 1]) return -1;
     rb_t r;
-    r.base = p; r.ptr = ssize;
+    r.base = (uintptr_t)p; r.wp = (uintptr_t)p + ssize - 8;
     r.consumed = 8 * (int64_t)ssize - (8 * ((int64_t)ssize - 1) + (31 - __builtin_clz(p[ssize - 1])));
     const fd_t *dl = tabs->dt[0], *dm = tabs->dt[1], *dof = tabs->dt[2];
     rb_refill(&r);
-    uint32_t sl = rb_get(&r, (unsigned)slog[0]), sm = rb_get(&r, (unsigned)slog[1]), so = rb_get(&r, (unsigned)slog[2]);
+    uint64_t sl = rb_get(&r, (unsigned)slog[0]), sm = rb_get(&r, (unsigned)slog[1]), so = rb_get(&r, (unsigned)slog[2]);
     /* Sequences are decoded in chunks into a small array (stage 1), their distances are resolved with a prefetch of each
      * match source (stage 2), then they are executed (stage 3). This keeps the serial FSE chain free of the copy loops'
      * mispredicted branches and gives the prefetches a chunk's worth of lead time. */
@@ -102,39 +107,64 @@ static int seqs_run(dec_t *sp, dtab_t *tabs, const uint8_t **pp, const uint8_t *
     uintptr_t ppos = (uintptr_t)s->op; /* predicted output position, only used to aim prefetches */
     uint32_t rep[TH_NREP] = { s->rep[0], s->rep[1], s->rep[2] };
     struct { uint32_t ll, ml, d; } q[CH];
-#define SEQ(LAST, J) do { \
-        rb_refill(&r); \
-        fd_t el = dl[sl]; \
-        if (!(LAST)) sl = (el.nstate + rb_get(&r, el.nb)) & FSE_MAXSTATE; \
-        fd_t em = dm[sm]; \
-        if (!(LAST)) sm = (em.nstate + rb_get(&r, em.nb)) & FSE_MAXSTATE; \
-        fd_t eo = dof[so]; \
-        if (!(LAST)) so = (eo.nstate + rb_get(&r, eo.nb)) & FSE_MAXSTATE; \
-        if (r.consumed + el.xbits + em.xbits + eo.xbits > 64) rb_refill(&r); \
-        q[J].ll = el.vbase; if (UNLIKELY(el.xbits)) q[J].ll += rb_get(&r, el.xbits); \
-        q[J].ml = em.vbase; if (UNLIKELY(em.xbits)) q[J].ml += rb_get(&r, em.xbits); \
-        uint32_t ov_ = eo.vbase; if (eo.xbits) ov_ += rb_get(&r, eo.xbits); \
+#define FVB(e) ((uint32_t)(e))
+#define FXB(e) ((unsigned)(((e) >> 32) & 255))
+#define FNB(e) ((unsigned)(((e) >> 40) & 255))
+#define FNS(e) ((e) >> 48)
+#define LD(t, i) ({ uint64_t e_; memcpy(&e_, &(t)[i], 8); e_; })
+    /* The next state is the entry's base plus the next nb bits of the stream. It stays below the table size for every table the
+     * builder produces (base + 2^nb - 1 <= 2^tlog - 1), stale entries included, so the index needs no mask. */
+#define SEQX(LAST, J, RF) do { \
+        RF(&r); \
+        uint64_t el = LD(dl, sl), em = LD(dm, sm), eo = LD(dof, so); \
+        if (!(LAST)) { \
+            const uint64_t k0 = (uint64_t)r.consumed, c = r.c; \
+            const unsigned nl = FNB(el), nm = FNB(em), no = FNB(eo); \
+            sl = FNS(el) + (((c << (k0 & 63)) >> 1) >> (63 - nl)); \
+            sm = FNS(em) + (((c << ((k0 + nl) & 63)) >> 1) >> (63 - nm)); \
+            so = FNS(eo) + (((c << ((k0 + nl + nm) & 63)) >> 1) >> (63 - no)); \
+            r.consumed = (int64_t)(k0 + nl + nm + no); \
+        } \
+        if (r.consumed + FXB(el) + FXB(em) + FXB(eo) > 64) RF(&r); \
+        q[J].ll = FVB(el); if (UNLIKELY(FXB(el))) q[J].ll += rb_get(&r, FXB(el)); \
+        q[J].ml = FVB(em); if (UNLIKELY(FXB(em))) q[J].ml += rb_get(&r, FXB(em)); \
+        uint32_t ov_ = FVB(eo); if (FXB(eo)) ov_ += rb_get(&r, FXB(eo)); \
         uint32_t d_ = rep_sel(rep, ov_); \
         q[J].d = d_; \
         ppos += q[J].ll; \
         __builtin_prefetch((const void *)(ppos - d_)); \
-        ppos += (size_t)q[J].ml + TH_MINMATCH; \
+        __builtin_prefetch((const void *)(ppos - d_ + 64)); \
+        ppos += q[J].ml; \
     } while (0)
+#define SEQ(LAST, J) SEQX(LAST, J, rb_refill)
+#define SEQF(J) SEQX(0, J, rb_refill_fast)
     for (uint32_t done = 0; done < nseq;) {
         uint32_t n = nseq - done < CH ? nseq - done : CH, m = n;
         int last = done + n == nseq;
         if (last) m--;
-        for (uint32_t j = 0; j < m; j++) SEQ(0, j);
+        /* While a chunk cannot reach the start of the stream (a sequence moves the window back by at most 12 bytes) the refill
+         * needs no clamp. */
+        uint32_t j = 0, mf = (uint32_t)((r.wp - r.base) / 12);
+        if (mf > m) mf = m;
+        for (; j < mf; j++) SEQF(j);
+        for (; j < m; j++) SEQ(0, j);
         if (last) SEQ(1, m);
         for (uint32_t j = 0; j < n; j++) if (exec_d(s, q[j].ll, q[j].ml, q[j].d)) return -1;
         done += n;
     }
 #undef SEQ
+#undef SEQF
+#undef SEQX
+#undef LD
+#undef FVB
+#undef FXB
+#undef FNB
+#undef FNS
     memcpy(s->rep, rep, sizeof rep); /* repeat offsets carry over to the next block */
     *sp = st;
     /* A corrupt stream may select a table this block marks unused: it then holds stale but valid entries, the sequences decode to
      * garbage that exec_d bounds-checks, and the bit count or the checksum rejects the stream. */
-    if (8 * r.ptr != r.consumed) return -1;
+    if (8 * (int64_t)(r.wp - r.base + 8) != r.consumed) return -1;
     *pp = p + ssize;
     return 0;
 }

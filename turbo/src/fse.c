@@ -19,7 +19,7 @@ void fse_build_dt(const uint16_t *norm, int alpha, int tlog, int k, fd_t *dt) {
             for (int s = 0; s < fse_alpha(kk); s++) {
                 uint32_t vb, xb;
                 if (kk == 2) { vb = of_base((uint32_t)s); xb = of_xbits((uint32_t)s); }
-                else { vb = vcode_base((uint32_t)s); xb = vcode_xbits((uint32_t)s); }
+                else { vb = vcode_base((uint32_t)s) + (kk == 1 ? TH_MINMATCH : 0); xb = vcode_xbits((uint32_t)s); } /* ml entries hold the match length base */
                 base_tab[kk][s] = (uint64_t)vb | (uint64_t)xb << 32;
             }
         base_init = 1;
