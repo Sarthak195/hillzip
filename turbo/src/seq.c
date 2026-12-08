@@ -338,7 +338,7 @@ int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, unsigned *mode) {
 /* ---- level 1 encoder (enc1.c): the parser hands over the value codes and their counts; a reused table close to the entropy skips the
  * look at a new one, and encoder tables are kept with the counts they were built from ---- */
 #ifndef S_REUSE
-#define S_REUSE 10 /* the previous table is kept without a look at a new one while it codes within 1/2^S_REUSE of the entropy */
+#define S_REUSE 8 /* the previous table is kept without a look at a new one while it codes within 1/2^S_REUSE of the entropy */
 #endif
 
 int seqs_encode1(buf_t *out, const th_seq1 *s, uint32_t n, const uint32_t freq[NS][FSE_MAXALPHA], unsigned *mode) {

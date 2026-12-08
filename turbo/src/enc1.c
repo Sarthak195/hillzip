@@ -36,7 +36,7 @@ static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONI
 #define F_ML0 4 /* bytes hashed when literals are cheap (below F_L8) */
 #endif
 #ifndef F_L8
-#define F_L8 52 /* literal cost (1/16 bit per byte) below which 8 bytes are hashed */
+#define F_L8 52 /* literal cost (1/16 bit per byte) below which only F_ML0 bytes are hashed (DNA-like data) */
 #endif
 #ifndef F_KS
 #define F_KS 2 /* the position indexed after a match start */
@@ -63,11 +63,13 @@ static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONI
 
 static inline uint64_t rd64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
 static inline uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
-/* hash of the low bytes of v; sh = 64 - 8 * (bytes hashed) */
-static inline uint32_t hashF(uint64_t v, unsigned sh) { return (uint32_t)(((v << sh) * 0xCF1BBCDCB7A56463ull) >> (64 - F_HLOG)); }
-/* entry: position (F_PB bits) | tag of the first 4 bytes at that position, so most false candidates cost no data access */
-#define TAG(v) (((uint32_t)(v) * 0x9E3779B1u) >> F_PB)
-#define TPUT(pos, v) (T[hashF(v, hsh)] = ((uint32_t)(pos) & PMASK) | TAG(v) << F_PB)
+/* entry: position (F_PB bits) | tag (the bits of the hash product just below the index bits, so no second multiply), so most false
+ * candidates cost no data access */
+static inline uint64_t hprod(uint64_t v, unsigned sh) { return (v << sh) * 0xCF1BBCDCB7A56463ull; }
+#define HIDX(pr) ((uint32_t)((pr) >> (64 - F_HLOG)))
+#define HTAG(pr) ((uint32_t)((pr) >> (64 - F_HLOG - (32 - F_PB))) & ((1u << (32 - F_PB)) - 1u))
+#define TPUT(pos, v) do { const uint64_t pr_ = hprod(v, hsh); T[HIDX(pr_)] = ((uint32_t)(pos) & PMASK) | HTAG(pr_) << F_PB; } while (0)
+
 
 /* number of equal bytes at a and b, a stopping at alimit (a + 8 <= alimit on entry) */
 static inline uint32_t count(const uint8_t *a, const uint8_t *b, const uint8_t *alimit) {
@@ -146,7 +148,8 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq1 *seqs, uint32_t fq
             PCNT(cn_it);
             const uint32_t pos = (uint32_t)(ip - base);
             const uint64_t v0 = rd64(ip), v1 = rd64(ip + 1);
-            const uint32_t h0 = hashF(v0, hsh), h1 = hashF(v1, hsh), g0 = TAG(v0), g1 = TAG(v1);
+            const uint64_t p0 = hprod(v0, hsh), p1 = hprod(v1, hsh);
+            const uint32_t h0 = HIDX(p0), h1 = HIDX(p1), g0 = HTAG(p0), g1 = HTAG(p1);
             const uint32_t e0 = T[h0];
             T[h0] = (pos & PMASK) | g0 << F_PB;
             const uint32_t e1 = T[h1];
@@ -175,7 +178,9 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq1 *seqs, uint32_t fq
                 if (d - 1u < pos) {
                     const uint64_t x = v0 ^ rd64(ip - d);
                     const uint32_t m8 = x ? (uint32_t)__builtin_ctzll(x) >> 3 : 8;
-                    if (m8 >= 4 && m8 * lb16 + (m8 >> 3) * F_M8B >= MTHR(d)) { mp = ip - d; mlen = m8; break; }
+                    if (m8 >= 4 && m8 * lb16 + (m8 >> 3) * F_M8B >= MTHR(d)) {
+                        mp = ip - d; mlen = m8; break;
+                    }
                 }
             }
             if ((uint32_t)(v1 >> 8) == (uint32_t)(vr >> 8)) { /* repeat offset two bytes on, checked before the candidate of ip + 1 */
