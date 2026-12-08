@@ -6,7 +6,7 @@
 
 #define HZ_MAGIC0 'H'
 #define HZ_MAGIC1 'Z'
-#define HZ_VERSION 5
+#define HZ_VERSION 6
 #define HZ_HEADER_SIZE 15 /* "HZ" + version byte + u64 LE original size + u32 LE CRC32C of the original data; a u32 LE filter side length and the side bytes, then a u32 LE word-transform side length and its bytes (0: none), follow */
 
 /* Tunables. Fields marked FORMAT change the bitstream: the decoder uses the
@@ -23,6 +23,7 @@ typedef struct {
     int nice_len;    /* stop searching, and stop optimising, at a match this long */
     int hash_bits;   /* log2 of hash head table size (upper bound; shrunk for small inputs) */
     int window_log;  /* log2 of max match distance window (<= 26 for 64 MiB) */
+    int no_litctx;   /* encoder: skip the literal context menu (quick trial passes) */
 } hz_params;
 
 hz_params hz_params_default(void);
