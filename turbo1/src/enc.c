@@ -171,12 +171,14 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint32_t fq[
         }
         {
             const uint32_t dist = (uint32_t)(ip - mp);
-            ofv = dist == rep0 ? 0 : dist == rep1 ? 1 : dist == rep2 ? 2 : dist + 2;
+            uint32_t o = dist + 2; /* selects, not branches */
+            o = dist == rep2 ? 2 : o; o = dist == rep1 ? 1 : o; o = dist == rep0 ? 0 : o;
+            ofv = o;
         }
     emit:
         {
             const uint32_t ll = (uint32_t)(ip - anchor);
-            if (ll) { wild_copy(lp, anchor, ll); lp += ll; }
+            wild_copy(lp, anchor, ll); lp += ll; /* also when ll is 0: the buffer has room, and no branch to mispredict */
             PUTSEQ(ll, mlen - TH_MINMATCH, ofv);
             { /* repeat offsets (the decoder's rep_sel) */
                 const uint32_t r0 = rep0, r1 = rep1, r2 = rep2;
