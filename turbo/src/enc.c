@@ -30,16 +30,16 @@ static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONI
 #define T_SS 7 /* step grows by one every 2^T_SS literals since the last match */
 #endif
 #ifndef T_SB
-#define T_SB 16 /* a match shorter than 8 must save more than T_SB + log2(distance) bits over coding its bytes as literals */
+#define T_SB 8 /* a match shorter than 8 must save more than T_SB + log2(distance) bits over coding its bytes as literals (a rejected candidate costs a full search for nothing, so the bar is low) */
 #endif
 #ifndef T_SBR
 #define T_SBR 8 /* the same for a repeat offset */
 #endif
 #ifndef T_KS
-#define T_KS 3 /* positions indexed at the start of a match (start + 1 ...) */
+#define T_KS 6 /* positions indexed at the start of a match (start + 1 ...) */
 #endif
 #ifndef T_KE
-#define T_KE 5 /* and at its end (end - 1 ...) */
+#define T_KE 1 /* and at its end (end - 1 ...) */
 #endif
 #define PMASK ((1u << TH_WINDOW_LOG) - 1) /* table entries hold the position modulo the window */
 
