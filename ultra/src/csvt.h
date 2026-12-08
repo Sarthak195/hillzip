@@ -13,9 +13,9 @@
  *   earlier column showed the same field costs one flag, the other fields are coded in the forms above.
  * The first line (a header, or the partial first row of a slice), the bytes after the last newline, and the lines that
  * do not split into the column count (stored whole, with their position) go to stream 0 ("misc"). Lines may end with
- * CR LF (every line of the table then does).
+ * CR LF (every line of the table then does), and the delimiter may be followed by a space (every delimiter then is).
  *
- * Meta layout: varint stream count, a varint raw length per stream; then byte delimiter (bit 7: CR LF), varints columns,
+ * Meta layout: varint stream count, a varint raw length per stream; then a byte (delimiter index into , TAB ; |, bit 4: CR LF, bit 5: space after the delimiter), varints columns,
  * rows, exceptions, head length, tail length; then per column varint text length (the column's fields and terminators),
  * a form byte and its parameters (see csvt.c). Streams are numbered in this order: misc, then the streams of column 0, 1, ... */
 #ifndef HZ_CSVT_H
