@@ -634,10 +634,11 @@ int csvt_encode(const uint8_t *in, size_t n, csvt_out *o) {
         /* a predictor: an earlier column whose field tells this column's field */
         int key = -1;
         long khits = 0;
-        for (unsigned k = j, tried = 0; k-- > 0 && tried < 12;) {
+        const size_t SCR = NS < 1024 ? NS : 1024; /* candidates are screened on the first rows */
+        for (unsigned k = j, tried = 0; k-- > 0 && tried < 8 && cardS[j] >= 4;) {
             if (cardS[k] < 2 || cardS[k] * 10 > NS * 7) continue;
             tried++;
-            long h = fd_scan(&cx, j, k, NS, NULL, NULL, NULL);
+            long h = fd_scan(&cx, j, k, SCR, NULL, NULL, NULL);
             if (h < 0) goto done;
 #ifdef CSVT_DEBUG
             if (getenv("HZ_CSVT_V")) fprintf(stderr, "col %u cand key %u card %u hits %ld/%zu\n", j, k, cardS[k], h, NS);
@@ -649,7 +650,7 @@ int csvt_encode(const uint8_t *in, size_t n, csvt_out *o) {
         size_t rj = R, rtl = tl;
         cview vm = { &cx, j, R, NULL };
         fdec dm = d0;
-        if (key >= 0 && khits * 10 >= (long)NS * 4 && force_mode() == 0) {
+        if (key >= 0 && khits * 10 >= (long)SCR * 4 && force_mode() == 0) {
             /* does coding only the misses (and a flag per row) pay? judged on the first rows */
             size_t nm;
             if (fd_scan(&cx, j, (unsigned)key, NS, flags, miss, &nm) < 0) goto done;

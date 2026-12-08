@@ -321,6 +321,7 @@ static int csv_compress(csvt_out *co, uint8_t **rc, size_t *rcn) {
 
 /* A slice of whole lines from the middle of the input, about CSV_SLICE bytes (*len 0: none). */
 #define CSV_SLICE ((size_t)192 << 10)
+#define CSV_NONE_RATIO 0.985
 #define CSV_SURE_RATIO 0.88 /* estimated typed over plain text of the columns, judged on samples: below this the generic coder is not tried */
 static size_t csv_slice(const uint8_t *in, size_t n, size_t *len) {
     size_t a = n / 2, b;
@@ -344,7 +345,8 @@ static int compress_container(uint8_t *in, size_t n, int allow_rec, uint8_t **co
         if (tr < 0) return -1;
         if (tr == 1) {
             int want = 2; /* 1 typed columns only, 2 both are coded in full and the smaller one is kept, 0 the generic coder only */
-            if (co.ratio < CSV_SURE_RATIO) want = 1;
+            if (co.ratio >= CSV_NONE_RATIO) want = 0; /* columns left as text: only the transposition is left to gain, and the generic coder does that too */
+            else if (co.ratio < CSV_SURE_RATIO) want = 1;
             else if (n > 2 * CSV_SLICE) { /* both ways on a slice decide */
                 size_t sl, so = csv_slice(in, n, &sl);
                 if (sl) {
