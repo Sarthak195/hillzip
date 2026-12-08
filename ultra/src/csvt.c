@@ -107,6 +107,69 @@ static int classify(const uint8_t *p, size_t len, int64_t *m, unsigned *sc) {
     return CL_NUM;
 }
 
+/* ---- dates ----
+ * Kinds: 1 YYYY-MM-DD (the value is the day number), 2 YYYY-MM-DD HH:MM:SS, 3 YYYY-MM-DDTHH:MM:SS, 4 YYYY-MM-DDTHH:MM:SSZ
+ * (the value is seconds since 1970-01-01; years 1 to 9999, only valid dates and times). */
+static int64_t days_from_civil(int64_t y, unsigned m, unsigned d) {
+    y -= m <= 2;
+    int64_t era = (y >= 0 ? y : y - 399) / 400;
+    unsigned yoe = (unsigned)(y - era * 400);
+    unsigned doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
+    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + (int64_t)doe - 719468;
+}
+static void civil_from_days(int64_t z, int64_t *y, unsigned *m, unsigned *d) {
+    z += 719468;
+    int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    unsigned doe = (unsigned)(z - era * 146097);
+    unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t y0 = (int64_t)yoe + era * 400;
+    unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    unsigned mp = (5 * doy + 2) / 153;
+    *d = doy - (153 * mp + 2) / 5 + 1;
+    *m = mp < 10 ? mp + 3 : mp - 9;
+    *y = y0 + (*m <= 2);
+}
+static const unsigned DT_LEN[5] = { 0, 10, 19, 19, 20 };
+static int dig2(const uint8_t *p, unsigned *v) { if (p[0] < '0' || p[0] > '9' || p[1] < '0' || p[1] > '9') return 0; *v = (unsigned)(p[0] - '0') * 10 + (unsigned)(p[1] - '0'); return 1; }
+static int classify_dt(const uint8_t *p, size_t len, unsigned kind, int64_t *val) {
+    if (!len) return CL_EMPTY;
+    if (len != DT_LEN[kind]) return CL_STR;
+    unsigned y1, y2, mo, d, hh = 0, mi = 0, ss = 0;
+    if (!dig2(p, &y1) || !dig2(p + 2, &y2) || p[4] != '-' || !dig2(p + 5, &mo) || p[7] != '-' || !dig2(p + 8, &d)) return CL_STR;
+    unsigned y = y1 * 100 + y2;
+    if (y < 1 || mo < 1 || mo > 12 || d < 1) return CL_STR;
+    static const unsigned dim[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    unsigned md = dim[mo - 1] + (mo == 2 && (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)));
+    if (d > md) return CL_STR;
+    int64_t days = days_from_civil(y, mo, d);
+    if (kind == 1) { *val = days; return CL_NUM; }
+    if (p[10] != (kind == 2 ? ' ' : 'T') || !dig2(p + 11, &hh) || p[13] != ':' || !dig2(p + 14, &mi) || p[16] != ':' || !dig2(p + 17, &ss)) return CL_STR;
+    if (kind == 4 && p[19] != 'Z') return CL_STR;
+    if (hh > 23 || mi > 59 || ss > 59) return CL_STR;
+    *val = days * 86400 + (int64_t)(hh * 3600 + mi * 60 + ss);
+    return CL_NUM;
+}
+/* writes the field of value v; returns its length, or 0 when v is not a valid date of that kind */
+static size_t fmt_dt(uint8_t *out, int64_t v, unsigned kind) {
+    int64_t days = v, y;
+    unsigned sod = 0, m, d;
+    if (kind != 1) { days = v >= 0 ? v / 86400 : -((-v + 86399) / 86400); sod = (unsigned)(v - days * 86400); }
+    if (days < -719162 || days > 2932896) return 0; /* years 1 to 9999 */
+    civil_from_days(days, &y, &m, &d);
+    if (y < 1 || y > 9999) return 0;
+    out[0] = (uint8_t)('0' + y / 1000); out[1] = (uint8_t)('0' + y / 100 % 10); out[2] = (uint8_t)('0' + y / 10 % 10); out[3] = (uint8_t)('0' + y % 10);
+    out[4] = '-'; out[5] = (uint8_t)('0' + m / 10); out[6] = (uint8_t)('0' + m % 10); out[7] = '-'; out[8] = (uint8_t)('0' + d / 10); out[9] = (uint8_t)('0' + d % 10);
+    if (kind == 1) return 10;
+    unsigned hh = sod / 3600, mi = sod / 60 % 60, ss = sod % 60;
+    out[10] = kind == 2 ? ' ' : 'T';
+    out[11] = (uint8_t)('0' + hh / 10); out[12] = (uint8_t)('0' + hh % 10); out[13] = ':';
+    out[14] = (uint8_t)('0' + mi / 10); out[15] = (uint8_t)('0' + mi % 10); out[16] = ':';
+    out[17] = (uint8_t)('0' + ss / 10); out[18] = (uint8_t)('0' + ss % 10);
+    if (kind == 4) { out[19] = 'Z'; return 20; }
+    return 19;
+}
+
 /* ---- parsing the lines ---- */
 typedef struct {
     const uint8_t *in; size_t n;
@@ -208,24 +271,24 @@ static inline uint32_t ve(const cview *v, size_t i) { return FE(v->cx, v->rows ?
 typedef struct {
     uint8_t *cls, *sc;  /* per view row */
     int64_t *mv;        /* mantissa at the column's scale S */
-    unsigned S;
+    unsigned S, dt;     /* dt: date kind (csvt dates), 0 for decimals */
     size_t nnum, nempty;
 } col_t;
 
-static void col_analyse(const cview *v, col_t *c) {
+static void col_analyse(const cview *v, col_t *c, unsigned dt) {
     size_t R = v->n;
     unsigned S = 0;
-    c->nnum = c->nempty = 0;
+    c->nnum = c->nempty = 0; c->dt = dt;
     for (size_t r = 0; r < R; r++) {
         uint32_t a = vs(v, r), b = ve(v, r);
         int64_t m = 0; unsigned s = 0;
-        int k = classify(v->cx->in + a, b - a, &m, &s);
+        int k = dt ? classify_dt(v->cx->in + a, b - a, dt, &m) : classify(v->cx->in + a, b - a, &m, &s);
         c->cls[r] = (uint8_t)k;
         if (k == CL_NUM) { c->mv[r] = m; c->sc[r] = (uint8_t)s; if (s > S) S = s; c->nnum++; }
         else if (k == CL_EMPTY) c->nempty++;
     }
     c->S = S;
-    for (size_t r = 0; r < R; r++) {
+    for (size_t r = 0; r < R && !dt; r++) {
         if (c->cls[r] != CL_NUM || c->sc[r] == S) continue;
         unsigned d = S - c->sc[r];
         int64_t m = c->mv[r];
@@ -462,10 +525,23 @@ typedef struct { col_t ring[8]; unsigned colid[8], ncol; } keyring; /* the last 
 
 /* The form of a column view: text, dictionary or number (with its mode and key), judged on a sample. */
 static int choose_form(const cview *v, col_t *c, const keyring *kr, int allow_key, fdec *d) {
-    col_analyse(v, c);
+    col_analyse(v, c, 0);
     size_t R = v->n, rs = sample_rows(v);
     int fm = force_mode();
     int isnum = c->nnum >= 8 && c->nnum * 10 >= 9 * (R - c->nempty);
+    if (!isnum) { /* dates: the kind of the first non-empty field */
+        for (size_t i = 0; i < R; i++) {
+            size_t len = ve(v, i) - vs(v, i);
+            if (!len) continue;
+            unsigned kind = 0;
+            for (unsigned k = 1; k <= 4 && !kind; k++) { int64_t x; if (len == DT_LEN[k] && classify_dt(v->cx->in + vs(v, i), len, k, &x) == CL_NUM) kind = k; }
+            if (kind) {
+                col_analyse(v, c, kind);
+                isnum = c->nnum >= 8 && c->nnum * 10 >= 9 * (R - c->nempty);
+            }
+            break;
+        }
+    }
     d->form = F_TEXT; d->mode = M_ABS; d->keyslot = -1; d->rows = rs;
     bufw tx; memset(&tx, 0, sizeof tx);
     text_build(v, rs, &tx);
@@ -488,7 +564,7 @@ static int choose_form(const cview *v, col_t *c, const keyring *kr, int allow_ke
         if (bd < best * 0.97) { best = bd; mode = M_DELTA; }
         for (unsigned q = 1; allow_key && q <= 7 && q <= kr->ncol; q++) {
             unsigned s = (kr->ncol - q) & 7;
-            if (kr->colid[s] == 255 || kr->ring[s].S != c->S) continue;
+            if (kr->colid[s] == 255 || kr->ring[s].S != c->S || kr->ring[s].dt != c->dt) continue;
             z = num_values(c, R, M_KEY, &kr->ring[s], &m);
             if (!z) return -1;
             double bk = planes_bits(z, m, &w);
@@ -547,7 +623,7 @@ static int emit_form(const cview *v, const col_t *c, const fdec *d, const keyrin
     }
     numst ns; memset(&ns, 0, sizeof ns);
     if (num_build(v, c, R, d->mode, d->mode == M_KEY ? &kr->ring[d->keyslot] : NULL, &ns) < 0) { numst_free(&ns); return -1; }
-    bw_byte(mt, F_NUM); bw_byte(mt, ns.flags); bw_byte(mt, c->S); bw_byte(mt, d->mode);
+    bw_byte(mt, F_NUM); bw_byte(mt, ns.flags); bw_byte(mt, c->S | c->dt << 4); bw_byte(mt, d->mode);
     if (d->mode == M_KEY) bw_var(mt, kr->colid[d->keyslot]);
     bw_var(mt, ns.rn); bw_byte(mt, ns.w);
     sl_add(sl, &ns.val, ns.w);
@@ -853,12 +929,13 @@ int csvt_decode(const uint8_t *meta, size_t meta_n, const uint8_t *const *st, co
             free(eo2); free(el2);
             if (o2 != tlr) { free(buf); goto done; }
         } else if (form == F_NUM) {
-            unsigned flags = rd_byte(&r), S = rd_byte(&r), mode = rd_byte(&r);
+            unsigned flags = rd_byte(&r), S = rd_byte(&r), mode = rd_byte(&r), dt = S >> 4;
+            S &= 15;
             uint64_t key = 0;
             if (mode == M_KEY) key = rd_var(&r);
             uint64_t rn = rd_var(&r);
             unsigned w = rd_byte(&r);
-            if (r.bad || flags > 7 || S > 9 || mode > M_KEY || w < 1 || w > 8 || rn > Rr) goto done;
+            if (r.bad || flags > 7 || S > 9 || dt > 4 || (dt && S) || mode > M_KEY || w < 1 || w > 8 || rn > Rr) goto done;
             if (mode == M_KEY && (keyed || key >= j || !keyv[key])) goto done;
             if (si >= nst) goto done;
             const uint8_t *vp = st[si];
@@ -891,7 +968,8 @@ int csvt_decode(const uint8_t *meta, size_t meta_n, const uint8_t *const *st, co
                     if (t > S) goto numbad;
                     ri++;
                     if (o2 + 24 > tlr + 32) goto numbad;
-                    o2 += fmt_num(buf + o2, (int64_t)v, S, t);
+                    if (dt) { size_t fl = fmt_dt(buf + o2, (int64_t)v, dt); if (!fl) goto numbad; o2 += fl; }
+                    else o2 += fmt_num(buf + o2, (int64_t)v, S, t);
                     buf[o2++] = '\n';
                 } else if (c == CL_EMPTY) {
                     if (o2 + 1 > tlr + 32) goto numbad;
