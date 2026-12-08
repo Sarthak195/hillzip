@@ -1,10 +1,13 @@
 # Results
 
-Every measurement behind the [README](../README.md), and the results published before round 5. The current numbers are round 5's: [`r5/final.md`](r5/final.md).
+Every measurement behind the [README](../README.md), and the results published before round 5. The last full run of every codec on every data set is round 5's: [`r5/final.md`](r5/final.md); later rounds' numbers are in the rows listed below, and the README labels which run each number comes from.
 
 | Path | What it holds |
 |---|---|
 | [`r5/`](r5/) | Round 5. `final.md` (every table: 8 codecs x 8 data sets, average, minimum and maximum speeds), `final-detail.md` (per-VM averages and every file's bytes), the raw rows of the stats runs (`stats-final5-*.jsonl`, `stats-arena5-*.jsonl`), the 2-core gate measurements (`gates2c-summary.md`), the data checksums (`data-sha256.txt`), the round's re-scores (`rescore-*.json`) and the fuzz and x86-64 checks (`post/`) |
+| `r5/stats-*.jsonl` after round 5 | Same row format, later runs: `val6a` and `train6a` (round 6a's ultra and max on the validation sets and the full training set, one pass), `speedmap` (36 codec levels on Silesia, one pass), `gateszstd` (zstd -1, -3 and -6 on Silesia and the training sample, 3 passes on 3 VMs: turbo's and turbo1's gates), `final7` (turbo, fast and zstd -3 on every data set, 3 passes on 3 VMs), `macz8` (the same three on the rebuilt Mac arena files), `val8` and `valmac8` (today's ultra and max sizes, one pass) |
+| [`r6/`](r6/) | Round 6: paca -10 on the training sample (`stats-pacac6-*.jsonl`, the per-domain reference), the trusted scorer's results for ultra and max after round 6a (`scoreall-fb453e7-*.json`) and on the re-based baseline before wave 6b (`scoreall-52e0e0e-*.json`), and round 6a's fuzz of ultra and max (`post/`) |
+| [`r7/`](r7/) | Round 7: fuzz of turbo and fast, and the x86-64 check of all four tracks (`post/`) |
 | [`r1/`](r1/) to [`r4/`](r4/) | Rounds 1 to 4: scores, head-to-heads, fuzz and cross-arch logs |
 | [`final/`](final/) | The first submission's final run, including the one blind measurement (`summary.md`) |
 | [`paca/`](paca/) | The first paca study: code review, benchmarks and fuzz (`NOTES.md`) |
