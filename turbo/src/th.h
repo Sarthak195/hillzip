@@ -154,7 +154,7 @@ int huff_read_lens(const uint8_t **pp, const uint8_t *end, uint8_t *lens, int ns
 void huff_codes(const uint8_t *lens, int nsym, uint16_t *codes);
 
 /* ---- lits.c ---- */
-typedef struct { uint16_t e[1 << TH_LIT_MAXLEN]; int valid, tlog; } htab_t; /* decode table: entry = symbol | length << 8 */
+typedef struct { uint16_t e[1 << TH_LIT_MAXLEN]; int valid, tlog; } htab_t; /* decode table: entry = symbol << 8 | length (the length in the low bits shortens the shift's dependency chain) */
 /* Decodes a literals payload of the given mode. The result is in dst, or inside the input for raw mode. */
 int lits_decode(const uint8_t **pp, const uint8_t *end, unsigned mode, uint32_t n, uint8_t *dst, const uint8_t **litp, htab_t *ht);
 

@@ -13,7 +13,7 @@ static int read_table(const uint8_t **pp, const uint8_t *end, htab_t *ht) {
     int single, tl;
     if (huff_read_lens(pp, end, lens, TH_LIT_ALPHA, TH_LIT_MAXLEN, &single, &tl)) return -1;
     if (single >= 0) {
-        uint16_t e = (uint16_t)single;
+        uint16_t e = (uint16_t)(single << 8);
         ht->tlog = 0;
         for (int i = 0; i < (1 << TH_LIT_MAXLEN); i++) ht->e[i] = e;
         ht->valid = 1;
@@ -25,7 +25,7 @@ static int read_table(const uint8_t **pp, const uint8_t *end, htab_t *ht) {
     for (int s = 0; s < TH_LIT_ALPHA; s++) {
         unsigned l = lens[s];
         if (!l) continue;
-        const uint16_t e = (uint16_t)(s | l << 8);
+        const uint16_t e = (uint16_t)(s << 8 | l);
         for (unsigned i = codes[s]; i < nent; i += 1u << l) ht->e[i] = e;
     }
     ht->tlog = tl; ht->valid = 1;
@@ -59,7 +59,7 @@ int lits_decode(const uint8_t **pp, const uint8_t *end, unsigned mode, uint32_t 
     uint8_t *o0 = dst, *o1 = dst + seg, *o2 = dst + 2 * seg, *o3 = dst + 3 * seg;
     const uint32_t mask = (1u << ht->tlog) - 1;
     const uint16_t *tab = ht->e;
-#define SYM(b, o) do { uint32_t e = tab[(b).bits & mask]; *(o)++ = (uint8_t)e; (b).bits >>= e >> 8; (b).nb -= (int)(e >> 8); } while (0)
+#define SYM(b, o) do { uint32_t e = tab[(b).bits & mask]; *(o)++ = (uint8_t)(e >> 8); (b).bits >>= e & 63; (b).nb -= (int)(e & 255); } while (0)
 #define SYM5(b, o) do { br_refill(&(b)); SYM(b, o); SYM(b, o); SYM(b, o); SYM(b, o); SYM(b, o); } while (0)
     uint32_t iters = cnt[3] / 5;
     for (uint32_t it = 0; it < iters; it++) { SYM5(b0, o0); SYM5(b1, o1); SYM5(b2, o2); SYM5(b3, o3); }
