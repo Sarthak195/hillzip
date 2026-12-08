@@ -184,14 +184,26 @@ static inline uint32_t enc_state(const fct_t *ct, uint32_t x, uint32_t s, uint32
 
 int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, unsigned *mode) {
     log2_init();
-    uint32_t freq[NS][FSE_MAXALPHA];
-    memset(freq, 0, sizeof freq);
+    uint32_t freq[NS][FSE_MAXALPHA], fq1[NS][FSE_MAXALPHA];
+    memset(freq, 0, sizeof freq); memset(fq1, 0, sizeof fq1);
     static uint8_t qcl[TH_BLOCK / 3 + 16], qcm[TH_BLOCK / 3 + 16], qco[TH_BLOCK / 3 + 16];
     if (n > TH_BLOCK / 3 + 16) return -1;
-    for (uint32_t i = 0; i < n; i++) {
-        uint32_t lc = vcode(s[i].ll), mc = vcode(s[i].ml), oc = of_code(s[i].ofv);
-        qcl[i] = (uint8_t)lc; qcm[i] = (uint8_t)mc; qco[i] = (uint8_t)oc;
-        freq[0][lc]++; freq[1][mc]++; freq[2][oc]++;
+    { /* two interleaved histogram sets: a repeated symbol does not wait on the previous increment's store */
+        uint32_t i = 0;
+        for (; i + 2 <= n; i += 2) {
+            const uint32_t lc = vcode(s[i].ll), mc = vcode(s[i].ml), oc = of_code(s[i].ofv);
+            const uint32_t ld = vcode(s[i + 1].ll), md = vcode(s[i + 1].ml), od = of_code(s[i + 1].ofv);
+            qcl[i] = (uint8_t)lc; qcm[i] = (uint8_t)mc; qco[i] = (uint8_t)oc;
+            qcl[i + 1] = (uint8_t)ld; qcm[i + 1] = (uint8_t)md; qco[i + 1] = (uint8_t)od;
+            freq[0][lc]++; freq[1][mc]++; freq[2][oc]++;
+            fq1[0][ld]++; fq1[1][md]++; fq1[2][od]++;
+        }
+        if (i < n) {
+            const uint32_t lc = vcode(s[i].ll), mc = vcode(s[i].ml), oc = of_code(s[i].ofv);
+            qcl[i] = (uint8_t)lc; qcm[i] = (uint8_t)mc; qco[i] = (uint8_t)oc;
+            freq[0][lc]++; freq[1][mc]++; freq[2][oc]++;
+        }
+        for (int k = 0; k < NS; k++) for (int a = 0; a < FSE_MAXALPHA; a++) freq[k][a] += fq1[k][a];
     }
     tab_t cur[NS];
     int kind[NS], slog[NS];
