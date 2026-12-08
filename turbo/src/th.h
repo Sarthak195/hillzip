@@ -175,8 +175,8 @@ size_t seqs_state_size(void);
 void seqs_state_get(void *d);
 void seqs_state_set(const void *s);
 
-/* *crc receives the CRC32C of the input (computed per block while the block is hot). */
-int th_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n, uint32_t *crc);
+/* *out is never freed by the caller (see enc.c). */
+int th_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n);
 /* in must have TH_SLACK readable bytes after in_n, out TH_SLACK writable bytes after out_n. */
 int th_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n);
 
