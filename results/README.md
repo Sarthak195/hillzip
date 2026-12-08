@@ -8,6 +8,8 @@ Every measurement behind the [README](../README.md), and the results published b
 | `r5/stats-*.jsonl` after round 5 | Same row format, later runs: `val6a` and `train6a` (round 6a's ultra and max on the validation sets and the full training set, one pass), `speedmap` (36 codec levels on Silesia, one pass), `gateszstd` (zstd -1, -3 and -6 on Silesia and the training sample, 3 passes on 3 VMs: turbo's and turbo1's gates), `final7` (turbo, fast and zstd -3 on every data set, 3 passes on 3 VMs), `macz8` (the same three on the rebuilt Mac arena files), `val8` and `valmac8` (today's ultra and max sizes, one pass) |
 | [`r6/`](r6/) | Round 6: paca -10 on the training sample (`stats-pacac6-*.jsonl`, the per-domain reference), the trusted scorer's results for ultra and max after round 6a (`scoreall-fb453e7-*.json`) and on the re-based baseline before wave 6b (`scoreall-52e0e0e-*.json`), and round 6a's fuzz of ultra and max (`post/`) |
 | [`r7/`](r7/) | Round 7: fuzz of turbo and fast, and the x86-64 check of all four tracks (`post/`) |
+| [`r8/`](r8/) | Round 8: fuzz of turbo and turbo -1 after the merge (3c1588e) and of turbo -1 after the port of turbo's speed-ups (`post/fuzz-turbo1-5d07a56*`) |
+| [`r6b/`](r6b/) | Wave 6b: fuzz of ultra at stream version 7 (652640c) and the x86-64 check of all five tracks at 652640c (`post/port.txt`: same bytes on both architectures and each decodes the other's, 100 of 100 cases) |
 | [`r1/`](r1/) to [`r4/`](r4/) | Rounds 1 to 4: scores, head-to-heads, fuzz and cross-arch logs |
 | [`final/`](final/) | The first submission's final run, including the one blind measurement (`summary.md`) |
 | [`paca/`](paca/) | The first paca study: code review, benchmarks and fuzz (`NOTES.md`) |
