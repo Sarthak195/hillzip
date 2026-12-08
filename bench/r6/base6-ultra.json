@@ -1,6 +1,6 @@
 {
- "made": "2026-12-07; 2026-12-08 c6 inc ratcheted to fb453e7 (ultra/ unchanged to 78f030a) from score-all scoreall-fb453e7-ultra.json (t6 inc unchanged)",
- "inc_commit": "fb453e7 (ultra/ unchanged to 78f030a)",
+ "made": "2026-12-07; 2026-12-08 c6 inc ratcheted to fb453e7 (ultra/ unchanged to 78f030a) from score-all scoreall-fb453e7-ultra.json (t6 inc unchanged); 2026-12-08 c6 inc ratcheted to 652640c from score-all scoreall-652640c-ultra.json (t6 inc unchanged)",
+ "inc_commit": "652640c",
  "files": {
   "c6/exe/gh-2.63.0-macos-arm64.macho": {
    "ref": 262504,
@@ -85,37 +85,37 @@
   "c6/images/ds000001-sub01-t1w.nii": {
    "ref": 763787,
    "ref_who": "pv4-10",
-   "inc": 747001
+   "inc": 696180
   },
   "c6/images/ds000228-pixar001-t1w.nii": {
    "ref": 963196,
    "ref_who": "pv4-10",
-   "inc": 790210
+   "inc": 674617
   },
   "c6/images/stereo-a-secchi-euvi-20120101-000530.fts": {
    "ref": 584739,
    "ref_who": "pv4-10",
-   "inc": 709359
+   "inc": 479236
   },
   "c6/images/tcia-ctln-02.dcm": {
    "ref": 231172,
    "ref_who": "pv4-10",
-   "inc": 215502
+   "inc": 185647
   },
   "c6/images/tcia-ctln-03.dcm": {
    "ref": 232129,
    "ref_who": "pv4-10",
-   "inc": 216973
+   "inc": 189412
   },
   "c6/images/tcia-ctln-05.dcm": {
    "ref": 221512,
    "ref_who": "pv4-10",
-   "inc": 206745
+   "inc": 179591
   },
   "c6/images/tcia-ctln-08.dcm": {
    "ref": 230546,
    "ref_who": "pv4-10",
-   "inc": 216005
+   "inc": 185257
   },
   "c6/records/legacysurveys-dr9-north-sweep-000m005-010p000.fits": {
    "ref": 981281,
@@ -140,22 +140,22 @@
   "c6/small/typescript-5.3.3-lib.dom.d.ts": {
    "ref": 123453,
    "ref_who": "pv4-10",
-   "inc": 119963
+   "inc": 119227
   },
   "c6/small/vega-zipcodes.csv": {
    "ref": 485664,
    "ref_who": "pv4-10",
-   "inc": 462174
+   "inc": 351314
   },
   "c6/small/wordnet-3.1-data.noun": {
    "ref": 455829,
    "ref_who": "pv4-10",
-   "inc": 444754
+   "inc": 443874
   },
   "c6/small/wordnet-3.1-data.verb": {
    "ref": 448592,
    "ref_who": "pv4-10",
-   "inc": 440339
+   "inc": 439541
   },
   "c6/source/go-1.22.6-a.tar": {
    "ref": 204877,
@@ -200,12 +200,12 @@
   "c6/structured/chinese-poetry-authors-song.json": {
    "ref": 285602,
    "ref_who": "pv4-10",
-   "inc": 284622
+   "inc": 284037
   },
   "c6/structured/chinese-poetry-yuanqu.json": {
    "ref": 405829,
    "ref_who": "pv4-10",
-   "inc": 403683
+   "inc": 403021
   },
   "c6/structured/ne-10m-admin-0-countries.geojson": {
    "ref": 336145,
@@ -215,37 +215,37 @@
   "c6/structured/perseus-herodotus-histories-grc.xml": {
    "ref": 184975,
    "ref_who": "pv4-10",
-   "inc": 180723
+   "inc": 180062
   },
   "c6/structured/perseus-livy-lat.xml": {
    "ref": 253780,
    "ref_who": "pv4-10",
-   "inc": 245236
+   "inc": 244639
   },
   "c6/structured/perseus-thucydides-grc.xml": {
    "ref": 156282,
    "ref_who": "pv4-10",
-   "inc": 152372
+   "inc": 151805
   },
   "c6/structured/stanford-alpaca-data-head.json": {
    "ref": 299149,
    "ref_who": "pv4-10",
-   "inc": 296535
+   "inc": 295687
   },
   "c6/tabular/airline-ontime-2007.csv": {
    "ref": 480065,
    "ref_who": "pv4-10",
-   "inc": 412976
+   "inc": 295795
   },
   "c6/tabular/divvy-trips-2020-07.csv": {
    "ref": 782250,
    "ref_who": "pv4-10",
-   "inc": 399491
+   "inc": 300741
   },
   "c6/tabular/owid-covid.csv": {
    "ref": 354353,
    "ref_who": "pv4-10",
-   "inc": 275589
+   "inc": 185791
   },
   "c6/tensors-q/qwen25-05b-instruct-q4km.bin": {
    "ref": 1044176,
@@ -260,12 +260,12 @@
   "c6/tensors/bloom-560m-fp16.bin": {
    "ref": 1579615,
    "ref_who": "pv4-10",
-   "inc": 1491710
+   "inc": 1484269
   },
   "c6/tensors/gpt2-fp32.bin": {
    "ref": 1565587,
    "ref_who": "pv4-10",
-   "inc": 1470632
+   "inc": 1456626
   },
   "c6/tensors/qwen25-05b-bf16.bin": {
    "ref": 1151419,
@@ -275,47 +275,47 @@
   "c6/tensors/resnet50-fp32.bin": {
    "ref": 1566471,
    "ref_who": "pv4-10",
-   "inc": 1473660
+   "inc": 1459017
   },
   "c6/text/c4-en-a.txt": {
    "ref": 508994,
    "ref_who": "pv4-10",
-   "inc": 500816
+   "inc": 499406
   },
   "c6/text/c4-en-b.txt": {
    "ref": 507386,
    "ref_who": "pv4-10",
-   "inc": 498807
+   "inc": 497330
   },
   "c6/text/europarl-de-a.txt": {
    "ref": 378894,
    "ref_who": "pv4-10",
-   "inc": 359935
+   "inc": 358470
   },
   "c6/text/europarl-de-b.txt": {
    "ref": 368164,
    "ref_who": "pv4-10",
-   "inc": 350240
+   "inc": 348801
   },
   "c6/text/europarl-en.txt": {
    "ref": 366318,
    "ref_who": "pv4-10",
-   "inc": 363090
+   "inc": 361710
   },
   "c6/text/newscrawl-fr-2010.txt": {
    "ref": 495681,
    "ref_who": "pv4-10",
-   "inc": 481343
+   "inc": 479779
   },
   "c6/text/newscrawl-hi-2013-a.txt": {
    "ref": 227082,
    "ref_who": "pv4-10",
-   "inc": 224308
+   "inc": 223171
   },
   "c6/text/newscrawl-hi-2013-b.txt": {
    "ref": 226810,
    "ref_who": "pv4-10",
-   "inc": 223910
+   "inc": 222751
   },
   "t6/exe/gh-2.63.0-linux-amd64.elf": {
    "ref": 875216,
@@ -800,8 +800,8 @@
    "ref_bytes": 108000000,
    "ref_rows": 99,
    "ref_vms": 3,
-   "inc_c": 1.409,
-   "inc_d": 77.164
+   "inc_c": 1.385,
+   "inc_d": 76.869
   },
   "c6/genomic": {
    "ref_c": 1.16,
@@ -809,8 +809,8 @@
    "ref_bytes": 90000000,
    "ref_rows": 45,
    "ref_vms": 3,
-   "inc_c": 2.928,
-   "inc_d": 281.834
+   "inc_c": 2.919,
+   "inc_d": 280.516
   },
   "c6/images": {
    "ref_c": 5.896,
@@ -818,8 +818,8 @@
    "ref_bytes": 72000000,
    "ref_rows": 63,
    "ref_vms": 3,
-   "inc_c": 0.977,
-   "inc_d": 50.286
+   "inc_c": 2.806,
+   "inc_d": 55.562
   },
   "c6/records": {
    "ref_c": 0.483,
@@ -827,8 +827,8 @@
    "ref_bytes": 72000000,
    "ref_rows": 27,
    "ref_vms": 3,
-   "inc_c": 1.648,
-   "inc_d": 590.482
+   "inc_c": 1.645,
+   "inc_d": 582.604
   },
   "c6/small": {
    "ref_c": 1.913,
@@ -836,8 +836,8 @@
    "ref_bytes": 71444052,
    "ref_rows": 45,
    "ref_vms": 3,
-   "inc_c": 1.117,
-   "inc_d": 67.878
+   "inc_c": 1.374,
+   "inc_d": 71.977
   },
   "c6/source": {
    "ref_c": 1.016,
@@ -845,8 +845,8 @@
    "ref_bytes": 108000000,
    "ref_rows": 72,
    "ref_vms": 3,
-   "inc_c": 1.397,
-   "inc_d": 129.413
+   "inc_c": 1.383,
+   "inc_d": 128.941
   },
   "c6/structured": {
    "ref_c": 1.466,
@@ -854,8 +854,8 @@
    "ref_bytes": 90000000,
    "ref_rows": 63,
    "ref_vms": 3,
-   "inc_c": 1.168,
-   "inc_d": 65.718
+   "inc_c": 1.156,
+   "inc_d": 65.235
   },
   "c6/tabular": {
    "ref_c": 2.528,
@@ -863,8 +863,8 @@
    "ref_bytes": 90000000,
    "ref_rows": 27,
    "ref_vms": 3,
-   "inc_c": 2.71,
-   "inc_d": 106.503
+   "inc_c": 3.874,
+   "inc_d": 163.718
   },
   "c6/tensors": {
    "ref_c": 2.861,
@@ -872,8 +872,8 @@
    "ref_bytes": 63000000,
    "ref_rows": 36,
    "ref_vms": 3,
-   "inc_c": 1.207,
-   "inc_d": 42.024
+   "inc_c": 1.194,
+   "inc_d": 148.098
   },
   "c6/tensors-q": {
    "ref_c": 2.462,
@@ -881,8 +881,8 @@
    "ref_bytes": 18874368,
    "ref_rows": 18,
    "ref_vms": 3,
-   "inc_c": 0.757,
-   "inc_d": 34.442
+   "inc_c": 0.75,
+   "inc_d": 34.554
   },
   "c6/text": {
    "ref_c": 1.524,
@@ -890,8 +890,8 @@
    "ref_bytes": 126000000,
    "ref_rows": 72,
    "ref_vms": 3,
-   "inc_c": 1.115,
-   "inc_d": 58.012
+   "inc_c": 1.108,
+   "inc_d": 57.839
   }
  }
 }

@@ -7,6 +7,8 @@
 # (/opt/hzbench/base6-<track>.json), the per-domain objective against the reference and the regression guard
 # against the incumbent; see bench/score-vm.sh for the output fields.
 # Files are measured one at a time (HZ_JOBS, default 1), since the VMs have 2 cores (round 5).
+# Round 9: turbo -1 is folded into turbo as compression level 1. For track turbo1, a tree without turbo1/src but with
+# turbo/src ships turbo/ and the VM compresses with `hz c -1` (HZ_CLEVEL=1); a tree with turbo1/src is scored as before.
 # Ships only <tree>/<track>/{src,Makefile}; the VM runs its own trusted scorer
 # (/opt/hzbench, installed from main by bench/install-vm.sh), so a candidate
 # cannot change how it is measured. Exit 0 = ran; read .ok / .err in the JSON.
@@ -21,7 +23,9 @@
 set -euo pipefail
 TRACK=${1:?usage: bench/score <max|fast|ultra|turbo|turbo1> [tree] [corpus]}
 T=$(cd "${2:-.}" && pwd); CORPUS=${3:-/data/climb}
-[ -d "$T/$TRACK/src" ] || { echo "{\"ok\":false,\"err\":\"no $TRACK/src in $T\"}"; exit 1; }
+SRC=$TRACK; CLEVEL=
+if [ "$TRACK" = turbo1 ] && [ ! -d "$T/turbo1/src" ] && [ -d "$T/turbo/src" ]; then SRC=turbo; CLEVEL=1; fi
+[ -d "$T/$SRC/src" ] || { echo "{\"ok\":false,\"err\":\"no $TRACK/src in $T\"}"; exit 1; }
 TAG="$TRACK-$(basename "$T")-$$-$RANDOM"; J=${HZ_JOBS:-1}; [[ $J =~ ^[1-4]$ ]] || J=1
 if [ "${HZ_SETS+set}" = set ]; then SETS=$HZ_SETS; else SETS=$(cat "$(dirname "$0")/sets.default" 2>/dev/null || true); fi
 # each word name=/abs/path, no quotes or other shell characters: it goes through ssh, flock and bash -c
@@ -30,10 +34,10 @@ for w in "${SETW[@]:-}"; do
   [[ -z $w || $w =~ ^[A-Za-z0-9_]+=/[A-Za-z0-9_./+-]*$ ]] || { echo "{\"ok\":false,\"err\":\"bad HZ_SETS word (want name=/abs/dir): ${w//[^A-Za-z0-9_=\/.+-]/?}\"}"; exit 1; }
 done
 PKG=$(mktemp); OUT=$(mktemp); trap 'rm -f "$PKG" "$OUT"' EXIT
-tar -C "$T/$TRACK" -cf "$PKG" src Makefile
+tar -C "$T/$SRC" -cf "$PKG" src Makefile
 read -r -a HOSTS <<< "${HZ_HOST:-${HZ_HOSTS:-hzb hzb2 hzb3}}"
 N=${#HOSTS[@]}; MAXWAIT=${HZ_MAXWAIT:-240}
-REMOTE="mkdir -p /work/$TAG && tar -xf - -C /work/$TAG && cd /work/$TAG && bash /opt/hzbench/score-vm.sh $TRACK $CORPUS $J \"$SETS\"; rc=\$?; cd / && rm -rf /work/$TAG; exit \$rc"
+REMOTE="mkdir -p /work/$TAG && tar -xf - -C /work/$TAG && cd /work/$TAG && HZ_CLEVEL=$CLEVEL bash /opt/hzbench/score-vm.sh $TRACK $CORPUS $J \"$SETS\"; rc=\$?; cd / && rm -rf /work/$TAG; exit \$rc"
 SSH=(ssh -o ConnectTimeout=10 -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
 start=$((RANDOM % N)); down=0
 while :; do

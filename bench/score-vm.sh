@@ -48,6 +48,13 @@ esac
 [ -n "$BASE" ] || BASE=$H/base6-$TRACK.json
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 fail() { jq -cn --arg e "$1" --arg t "$TRACK" '{ok:false, track:$t, err:$e}'; exit 1; }
+# Round 9: turbo -1 folded into turbo as level 1. bench/score then ships turbo/ for track turbo1 and sets HZ_CLEVEL=1,
+# and compression runs as `hz c -1` (decompression is always `hz d`). Only track turbo1 may set it, only to one digit.
+CARG=
+if [ -n "${HZ_CLEVEL:-}" ]; then
+  [[ $TRACK = turbo1 && $HZ_CLEVEL =~ ^[1-9]$ ]] || fail "bad HZ_CLEVEL for track $TRACK"
+  CARG=-$HZ_CLEVEL
+fi
 # a base file that exists but is not usable fails the run before anything is built (only when extra sets are given)
 if [ -n "${SETS// /}" ] && [ -f "$BASE" ]; then
   jq -e '(.files|type=="object") and ((.domains // {})|type=="object")' "$BASE" >/dev/null 2>&1 || fail "bad base file $BASE"
@@ -83,7 +90,7 @@ awk -F'\t' '{n[$2]++} END{printf "{"; s=""; for(k in n){printf "%s\"%s\":%d", s,
 
 one() { # one list line (index, set, domain, name, path) -> one JSON line
   IFS=$'\t' read -r idx st dm n f <<<"$1"; o="$W/t$idx"
-  read -r c cr ce < <("$CT" "$f" "$o.hz" 3 0.5 "$TMO" "$W/hz" c)
+  read -r c cr ce < <("$CT" "$f" "$o.hz" 3 0.5 "$TMO" "$W/hz" c $CARG)
   read -r d dr de < <("$CT" "$o.hz" "$o.out" 5 1.0 "$TMO" "$W/hz" d)
   [[ "$c" =~ ^[0-9.]+$ ]] || { c=-1; ce=cputime-failed; }
   [[ "$d" =~ ^[0-9.]+$ ]] || { d=-1; de=cputime-failed; }
@@ -93,7 +100,7 @@ one() { # one list line (index, set, domain, name, path) -> one JSON line
     '{file:$n, set:$st, domain:$dm, in:$in, out:$out, c_cpu:$c, d_cpu:$d, ok:$ok} + (if $ok then {} else {c_exit:$ce, d_exit:$de} end)'
   rm -f "$o.hz" "$o.out"
 }
-export -f one; export W TMO CT
+export -f one; export W TMO CT CARG
 
 xargs -d '\n' -P "$JOBS" -I{} bash -c 'one "$@"' _ {} <"$W/list.tsv" >"$W/files.jsonl"
 
