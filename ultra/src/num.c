@@ -531,21 +531,30 @@ done:
  * where e is the median-edge residual of the ranks, plus a charge per chunk for the break in the neighbourhood. */
 typedef struct {
     const uint16_t *x; size_t m, U; unsigned w; size_t nb;
-    float *lg; uint32_t *gen, gc; uint16_t *rank, *lst; size_t *cuts, ncut; double pen;
+    float *lg; uint64_t *bm; uint16_t *rank; size_t *cuts, ncut; double pen;
 } seg_t;
 #define SEG_INF 1e18
 
 static double seg_cost(seg_t *S, size_t b0, size_t b1) {
     const uint16_t *x = S->x; size_t w = S->w;
     size_t lo = b0 * S->U, hi = b1 * S->U < S->m ? b1 * S->U : S->m;
-    uint32_t g = ++S->gc; size_t nd = 0;
+    size_t nd = 0; uint64_t *bm = S->bm;
     for (size_t i = lo; i < hi; i++) {
-        unsigned v = x[i];
-        if (S->gen[v] != g) { if (nd == IMG_DICTMAX) return SEG_INF; S->gen[v] = g; S->lst[nd++] = (uint16_t)v; }
+        unsigned v = x[i]; uint64_t bit = (uint64_t)1 << (v & 63);
+        nd += !(bm[v >> 6] & bit); bm[v >> 6] |= bit;
     }
-    qsort(S->lst, nd, sizeof *S->lst, cmp_u16);
-    double bytes = (double)(vi_len(nd) + CK_THR_BYTES + 2); size_t prev = 0;
-    for (size_t k = 0; k < nd; k++) { S->rank[S->lst[k]] = (uint16_t)k; bytes += (double)vi_len(S->lst[k] - prev); prev = (size_t)S->lst[k] + 1; }
+    double bytes = 0;
+    if (nd > IMG_DICTMAX) { memset(bm, 0, 1024 * sizeof *bm); return SEG_INF; }
+    bytes = (double)(vi_len(nd) + CK_THR_BYTES + 2); size_t prev = 0, k = 0;
+    for (unsigned wd = 0; wd < 1024; wd++) {
+        uint64_t b = bm[wd];
+        if (!b) continue;
+        bm[wd] = 0;
+        while (b) {
+            size_t v = (size_t)wd * 64 + (size_t)__builtin_ctzll(b); b &= b - 1;
+            S->rank[v] = (uint16_t)k++; bytes += (double)vi_len(v - prev); prev = v + 1;
+        }
+    }
     double acc = 0; const uint16_t *rk = S->rank;
     for (size_t r0 = lo; r0 < hi; r0 += w) {
         size_t re = r0 + w < hi ? r0 + w : hi;
@@ -576,35 +585,47 @@ static double seg_solve(seg_t *S, size_t b0, size_t b1) {
     return tot;
 }
 
-/* Are the values sparse in the small, i.e. is a per-chunk dictionary worth searching for? A few blocks spread over the image
- * must have far fewer distinct values than their range holds. */
-static int chunk_screen(const uint16_t *x, size_t m, size_t U, uint32_t *gen) {
-    size_t nb = m / U; int tested = 0, sparse = 0;
+/* Is a search for per-chunk dictionaries worth its time? A few blocks spread over the image must have far fewer distinct values
+ * than their range holds (sparse in the small), and when one dictionary for the whole image would do (gnd, its size, is not 0),
+ * stretches of the size of a slice must have clearly fewer values than that. */
+static int chunk_screen(const uint16_t *x, size_t m, size_t U, unsigned gnd) {
+    size_t nb = m / U, big = 16 * U < m / 2 ? 16 * U : m / 2, nds[8];
+    int sparse = 0;
     if (nb < 4) return 0;
+    uint32_t *gen = (uint32_t *)calloc(65536, sizeof *gen);
+    if (!gen) return 0;
     for (unsigned t = 0; t < 8; t++) {
-        size_t lo = (nb * (2 * t + 1) / 16) * U, nd = 0; unsigned mn = 65535, mx = 0; uint32_t g = 0x80000000u + t + 1;
+        size_t lo = (nb * (2 * t + 1) / 16) * U, nd = 0, nn = 0, bs = (m - big) / 7 * t; unsigned mn = 65535, mx = 0; uint32_t g = 2 * t + 1;
         for (size_t i = lo; i < lo + U; i++) { unsigned v = x[i]; if (gen[v] != g) { gen[v] = g; nd++; if (v < mn) mn = v; if (v > mx) mx = v; } }
-        tested++; sparse += nd <= IMG_DICTMAX && (mx - mn + 1) >= 2 * nd && nd * 4 <= U;
+        sparse += nd <= IMG_DICTMAX && (mx - mn + 1) >= 2 * nd && nd * 4 <= U;
+        g++;
+        for (size_t i = bs; i < bs + big; i++) { unsigned v = x[i]; if (gen[v] != g) { gen[v] = g; nn++; } }
+        nds[t] = nn;
     }
-    return sparse * 2 >= tested;
+    free(gen);
+    if (gnd) { /* the median of the stretches' counts */
+        for (unsigned i = 1; i < 8; i++) { size_t v = nds[i]; unsigned j = i; while (j && nds[j - 1] > v) { nds[j] = nds[j - 1]; j--; } nds[j] = v; }
+        if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: screen median %zu of %u\n", nds[4], gnd);
+        if (nds[4] * 100 > 60 * (size_t)gnd) return 0;
+    }
+    return sparse >= 4;
 }
 
 /* The boundaries of the cheapest partition into chunks: *cbd (malloc'ed, nch + 1 entries), or nch 0 when there is no
  * partition worth coding (one chunk, or a chunk with too many values). Returns -1 when out of memory. */
-static int chunk_search(const uint16_t *x, size_t m, unsigned w, size_t *rows0, size_t **cbd, size_t *nch) {
+static int chunk_search(const uint16_t *x, size_t m, unsigned w, unsigned gnd, size_t *rows0, size_t **cbd, size_t *nch) {
     *nch = 0; *cbd = NULL;
     size_t r0 = (CK_UNIT + w - 1) / w; if (r0 < CK_MINROWS) r0 = CK_MINROWS;
     size_t U = r0 * w, nb = (m + U - 1) / U;
     seg_t S; memset(&S, 0, sizeof S);
     S.x = x; S.m = m; S.U = U; S.w = w; S.nb = nb;
-    S.lg = (float *)malloc(IMG_DICTMAX * sizeof *S.lg); S.gen = (uint32_t *)calloc(65536, sizeof *S.gen);
-    S.rank = (uint16_t *)malloc(65536 * sizeof *S.rank); S.lst = (uint16_t *)malloc(IMG_DICTMAX * sizeof *S.lst);
+    S.lg = (float *)malloc(IMG_DICTMAX * sizeof *S.lg); S.bm = (uint64_t *)calloc(1024, sizeof *S.bm);
+    S.rank = (uint16_t *)malloc(65536 * sizeof *S.rank);
     S.cuts = (size_t *)malloc((nb + 1) * sizeof *S.cuts);
     int rc = -1;
-    if (!S.lg || !S.gen || !S.rank || !S.lst || !S.cuts) goto done;
+    if (!S.lg || !S.bm || !S.rank || !S.cuts) goto done;
     rc = 0;
-    if (!chunk_screen(x, m, U, S.gen)) goto done;
-    memset(S.gen, 0, 65536 * sizeof *S.gen);
+    if (!chunk_screen(x, m, U, gnd)) goto done;
     for (unsigned e = 0; e < IMG_DICTMAX; e++) S.lg[e] = log2f(1.0f + (float)e);
     S.pen = CK_PEN_BITS * (double)w;
     double c = seg_solve(&S, 0, nb);
@@ -616,7 +637,7 @@ static int chunk_search(const uint16_t *x, size_t m, unsigned w, size_t *rows0, 
     for (size_t k = 0; k < S.ncut; k++) b[k + 1] = S.cuts[k] * U < m ? S.cuts[k] * U : m;
     *cbd = b; *nch = S.ncut; *rows0 = r0;
 done:
-    free(S.lg); free(S.gen); free(S.rank); free(S.lst); free(S.cuts);
+    free(S.lg); free(S.bm); free(S.rank); free(S.cuts);
     return rc;
 }
 
@@ -736,7 +757,7 @@ static int img_encode(const uint8_t *s, size_t m, ip_t *P, uint8_t **out, size_t
      * spread over the image, against the best of the others */
     if (!getenv("HZ_NOCHUNK")) {
         size_t nch = 0, rows0 = 0;
-        int sr = chunk_search(B.x, m, P->w, &rows0, &cbd, &nch);
+        int sr = chunk_search(B.x, m, P->w, nd <= IMG_DICTMAX ? nd : 0, &rows0, &cbd, &nch);
         if (sr < 0) goto done;
         if (nch >= 2) {
             if (imgbuf_new(&Bc, m, P->w) < 0) goto done;
