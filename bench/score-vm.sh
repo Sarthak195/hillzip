@@ -113,7 +113,7 @@ jq -s --arg t "$TRACK" --arg vs "$VS" --argjson bin "$BIN" --argjson line "$LINE
   (all(.ok) and length==($E|add)) as $rt |
   ($in/1e6/([$c,1e-9]|max)) as $cm | ($in/1e6/([$d,1e-9]|max)) as $dm |
   { ok: ($rt and $dm>=$df and $cm>=$cf), track:$t,
-    roundtrip_ok:$rt, total_in:$in, total_out:$out, ratio:($in/$out),
+    roundtrip_ok:$rt, total_in:$in, total_out:$out, ratio:(if $out>0 then $in/$out else null end),
     c_mbps:$cm, d_mbps:$dm, bin_bytes:$bin,
     gates: {vs:$vs, c_mbps:$cf, d_mbps:$df, size_line:$line},
     beats_line: ($rt and $dm>=$df and $cm>=$cf and $line>0 and $out<$line),
