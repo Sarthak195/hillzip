@@ -230,7 +230,9 @@ static int put_raw(int (*put)(const void *, size_t), const uint8_t *p, size_t le
     return put(hdrb, hl) || put(p, len);
 }
 
-#define OB_FLUSH ((size_t)1 << 20) /* the output buffer is handed to put() once it holds this much: it stays small and cache-hot */
+#ifndef OB_FLUSH
+#define OB_FLUSH ((size_t)1 << 18) /* the output buffer is handed to put() once it holds this much: it stays small and cache-hot */
+#endif
 
 int th_compress(const uint8_t *in, size_t n, int (*put)(const void *, size_t)) {
     buf_t ob = { 0, 0, 0 };
@@ -307,8 +309,7 @@ int th_compress(const uint8_t *in, size_t n, int (*put)(const void *, size_t)) {
     fprintf(stderr, "tp:"); for (int k = 0; k < 16; k++) if (tp[k] > 0) fprintf(stderr, " %d=%.4f", k, tp[k]); fputc('\n', stderr);
     fprintf(stderr, "parse %.3f emit %.3f (lits %.3f seqs %.3f) nseq %zu nlits %zu iters %zu rej %zu\n", tt[0], tt[1], tt[2], tt[3], cn_seq, cn_lit, cn_it);
 #endif
-    free(seqs); free(lits); free(lst); free(sst); free(ob.p);
-    return 0;
+    return 0; /* the buffers are left to the process exit (one stream per process): unmapping them costs more than it frees */
 fail:
     free(seqs); free(lits); free(lst); free(sst); free(ob.p);
     return -1;
