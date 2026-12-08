@@ -40,6 +40,9 @@
 #define IMG_GAP 4            /* windows that may separate good ones in a region */
 #define IMG_DICTMAX 8192 /* largest value dictionary */
 #define NTAP 14
+#ifndef NUM_M3_BIAS
+#define NUM_M3_BIAS 1.015 /* mode 3 (an 8-tap second stage) is chosen over mode 2 when its estimate is this much smaller: it costs decode time */
+#endif
 #ifndef NUM_MAXMODE
 #define NUM_MAXMODE 3 /* the highest predictor mode the encoder tries: mode 4 (16-tap second stage) gains 2.6% on mr over mode 3 for about +0.05 s of decode, which max cannot spare */
 #endif
@@ -405,7 +408,7 @@ static int eval_modes(imgbuf *B, size_t m, unsigned w, unsigned maxv, uint16_t *
         double rawbits; hist_of(sym, cx, tm, h, &rawbits);
         for (unsigned cs = 0; cs < 3; cs++)
             for (unsigned u = 0; u < 2; u++) {
-                double b = est_bits(h, rawbits, cs, u) * (mode == 4 ? 1.015 : mode == 3 ? 1.004 : 1.0);
+                double b = est_bits(h, rawbits, cs, u) * (mode == 4 ? 1.015 : mode == 3 ? NUM_M3_BIAS : 1.0);
                 if (b < *bbits) { *bbits = b; *bmode = mode; *bcs = cs; *bic = u; }
             }
     }
