@@ -21,7 +21,7 @@
 #include <stdio.h>
 #endif
 
-enum { F_TEXT = 0, F_DICT = 1, F_NUM = 2 };
+enum { F_TEXT = 0, F_DICT = 1, F_NUM = 2, F_HEX = 3 };
 enum { M_ABS = 0, M_DELTA = 1, M_KEY = 2 };
 enum { CL_NUM = 0, CL_EMPTY = 1, CL_STR = 2 };
 
@@ -613,7 +613,94 @@ static int force_mode(void) {
     return 0;
 }
 
-typedef struct { int form, mode, keyslot; size_t cost, tcost, rows; } fdec; /* cost: trial bytes of the sample of `rows` rows */
+/* ---- hexadecimal identifiers (form 3) ----
+ * Fields of one template: a hex digit at some positions (4 bits each, packed, the digits of a row in K = ceil(H / 2) bytes)
+ * and a fixed literal elsewhere (the dashes of a UUID). Meta: byte flags (1 class stream, 4 strings stream), byte L,
+ * L template bytes (0: hex digit, else the literal), byte upper (letters are capitals), varint Rn. Streams: the packed
+ * digits of the rows that fit, the class bytes, the strings. */
+typedef struct { unsigned L, H, K, upper; uint8_t t[64]; } hexfmt;
+static int hx_nib(unsigned c, unsigned upper) {
+    if (c >= '0' && c <= '9') return (int)(c - '0');
+    if (!upper && c >= 'a' && c <= 'f') return (int)(c - 'a' + 10);
+    if (upper && c >= 'A' && c <= 'F') return (int)(c - 'A' + 10);
+    return -1;
+}
+static int classify_hx(const uint8_t *p, size_t len, const hexfmt *hf, uint8_t *out) {
+    if (!len) return CL_EMPTY;
+    if (len != hf->L) return CL_STR;
+    memset(out, 0, hf->K);
+    unsigned nib = 0;
+    for (unsigned i = 0; i < hf->L; i++) {
+        if (hf->t[i] == 0) {
+            int v = hx_nib(p[i], hf->upper);
+            if (v < 0) return CL_STR;
+            out[nib >> 1] = (uint8_t)(out[nib >> 1] | (unsigned)v << (4 * (nib & 1)));
+            nib++;
+        } else if (p[i] != hf->t[i]) return CL_STR;
+    }
+    return CL_NUM;
+}
+static void fmt_hx(uint8_t *out, const uint8_t *data, const hexfmt *hf) {
+    unsigned nib = 0;
+    for (unsigned i = 0; i < hf->L; i++) {
+        if (hf->t[i]) { out[i] = hf->t[i]; continue; }
+        unsigned v = (data[nib >> 1] >> (4 * (nib & 1))) & 15;
+        out[i] = (uint8_t)(v < 10 ? '0' + v : (hf->upper ? 'A' : 'a') + v - 10);
+        nib++;
+    }
+}
+/* the template of the first non-empty field of the view; 1 when at least 90% of the first 64 fields fit it */
+static int sniff_hx(const cview *v, hexfmt *hf) {
+    size_t i0 = 0;
+    while (i0 < v->n && ve(v, i0) == vs(v, i0)) i0++;
+    if (i0 == v->n) return 0;
+    const uint8_t *f = v->cx->in + vs(v, i0);
+    size_t len = ve(v, i0) - vs(v, i0);
+    if (len < 8 || len > 64) return 0;
+    unsigned up = 0, lo = 0, H = 0;
+    for (size_t i = 0; i < len; i++) {
+        up += f[i] >= 'A' && f[i] <= 'F'; lo += f[i] >= 'a' && f[i] <= 'f';
+        H += (f[i] >= '0' && f[i] <= '9') || (f[i] >= 'A' && f[i] <= 'F') || (f[i] >= 'a' && f[i] <= 'f');
+    }
+    if ((up && lo) || H * 10 < len * 6 || H < 6) return 0;
+    hf->L = (unsigned)len; hf->upper = up != 0; hf->H = 0;
+    for (size_t i = 0; i < len; i++) {
+        int isx = (f[i] >= '0' && f[i] <= '9') || (hf->upper ? (f[i] >= 'A' && f[i] <= 'F') : (f[i] >= 'a' && f[i] <= 'f'));
+        hf->t[i] = isx ? 0 : f[i];
+        if (!f[i]) return 0;
+        hf->H += isx;
+    }
+    hf->K = (hf->H + 1) / 2;
+    unsigned ok = 0, tot = 0;
+    uint8_t tmp[32];
+    for (size_t i = i0; i < v->n && tot < 64; i++) {
+        size_t l2 = ve(v, i) - vs(v, i);
+        if (!l2) continue;
+        tot++;
+        ok += classify_hx(v->cx->in + vs(v, i), l2, hf, tmp) == CL_NUM;
+    }
+    return ok * 10 >= tot * 9 && ok >= 8;
+}
+typedef struct { bufw data, cls, strs; unsigned flags; size_t rn; } hexst;
+static void hexst_free(hexst *o) { free(o->data.p); free(o->cls.p); free(o->strs.p); memset(o, 0, sizeof *o); }
+static int hex_build(const cview *v, const hexfmt *hf, size_t rs, hexst *o) {
+    uint8_t tmp[32];
+    bufw cl; memset(&cl, 0, sizeof cl);
+    int anycls = 0;
+    for (size_t r = 0; r < rs; r++) {
+        size_t len = ve(v, r) - vs(v, r);
+        int k = classify_hx(v->cx->in + vs(v, r), len, hf, tmp);
+        bw_byte(&cl, (unsigned)k);
+        if (k == CL_NUM) { bw_put(&o->data, tmp, hf->K); o->rn++; }
+        else { anycls = 1; if (k == CL_STR) { bw_put(&o->strs, v->cx->in + vs(v, r), len); bw_byte(&o->strs, '\n'); } }
+    }
+    o->flags = 0;
+    if (anycls) { o->flags |= 1; o->cls = cl; if (o->strs.n) o->flags |= 4; }
+    else free(cl.p);
+    return o->data.fail | o->cls.fail | o->strs.fail ? -1 : 0;
+}
+
+typedef struct { int form, mode, keyslot; size_t cost, tcost, rows; hexfmt hf; } fdec; /* cost: trial bytes of the sample of `rows` rows */
 
 typedef struct { col_t ring[8]; unsigned colid[8], ncol; } keyring; /* the last numeric columns: delta keys */
 
@@ -698,6 +785,19 @@ static int choose_form(const cview *v, col_t *c, const keyring *kr, int allow_ke
         if (fm == 1 || bestst < tt) { d->form = F_NUM; d->mode = bestmode; d->keyslot = bestmode == M_KEY ? keyslot : -1; d->cost = bestst; }
         return 0;
     }
+    {   /* hexadecimal identifiers */
+        hexfmt hf;
+        if (R >= 8 && sniff_hx(v, &hf)) {
+            hexst hs; memset(&hs, 0, sizeof hs);
+            if (hex_build(v, &hf, rs, &hs) < 0) { hexst_free(&hs); return -1; }
+            size_t st = pcost(&hs.data, 1) + pcost(&hs.cls, 1) + bsz(&hs.strs);
+            hexst_free(&hs);
+#ifdef CSVT_DEBUG
+            if (getenv("HZ_CSVT_V")) fprintf(stderr, "col %u hex L %u H %u sample typed %zu text %zu\n", v->j, hf.L, hf.H, st, tt);
+#endif
+            if (fm == 1 || st < tt) { d->form = F_HEX; d->hf = hf; d->cost = st; return 0; }
+        }
+    }
     dictst ds; memset(&ds, 0, sizeof ds);
     int dr = dict_build(v, rs, &ds);
     if (dr < 0) { dictst_free(&ds); return -1; }
@@ -736,6 +836,16 @@ static int emit_form(const cview *v, const col_t *c, const fdec *d, const keyrin
         text_build(v, R, &tx);
         bw_byte(mt, F_TEXT);
         sl_add(sl, &tx, 0);
+        return 0;
+    }
+    if (form == F_HEX) {
+        hexst hs; memset(&hs, 0, sizeof hs);
+        if (hex_build(v, &d->hf, R, &hs) < 0) { hexst_free(&hs); return -1; }
+        bw_byte(mt, F_HEX); bw_byte(mt, hs.flags); bw_byte(mt, d->hf.L); bw_put(mt, d->hf.t, d->hf.L); bw_byte(mt, d->hf.upper); bw_var(mt, hs.rn);
+        sl_add(sl, &hs.data, 1);
+        if (hs.flags & 1) sl_add(sl, &hs.cls, 1);
+        if (hs.flags & 4) sl_add(sl, &hs.strs, 0);
+        hexst_free(&hs);
         return 0;
     }
     numst ns; memset(&ns, 0, sizeof ns);
@@ -1124,7 +1234,48 @@ int csvt_decode(const uint8_t *meta, size_t meta_n, const uint8_t *const *st, co
                 unsigned cnt = 0; /* keep the values of the 8 most recent numeric columns */
                 for (unsigned q = j + 1; q-- > 0;) if (keyv[q]) { if (++cnt > 8) { free(keyv[q]); free(keyc[q]); keyv[q] = NULL; keyc[q] = NULL; } }
             }
+        } else if (form == F_HEX) {
+            unsigned flags = rd_byte(&r), L = rd_byte(&r);
+            hexfmt hf;
+            memset(&hf, 0, sizeof hf);
+            if (r.bad || flags > 5 || (flags & 2) || L < 1 || L > 64) goto done;
+            hf.L = L;
+            for (unsigned q = 0; q < L; q++) { hf.t[q] = (uint8_t)rd_byte(&r); if (hf.t[q] == '\n') goto done; hf.H += hf.t[q] == 0; }
+            hf.upper = rd_byte(&r);
+            uint64_t rn = rd_var(&r);
+            hf.K = (hf.H + 1) / 2;
+            if (r.bad || hf.upper > 1 || rn > Rr || hf.K < 1 || si >= nst || stn[si] != rn * hf.K) goto done;
+            const uint8_t *dp = st[si++], *cp = NULL, *strp = NULL; size_t strn = 0;
+            if (flags & 1) { if (si >= nst || stn[si] != Rr) goto done; cp = st[si++]; }
+            else if (rn != Rr) goto done;
+            if (flags & 4) { if (si >= nst) goto done; strp = st[si]; strn = stn[si]; si++; }
+            buf = (uint8_t *)malloc((size_t)tlr + 80);
+            if (!buf) goto done;
+            size_t o2 = 0, ri = 0, strpos = 0;
+            for (size_t i = 0; i < Rr; i++) {
+                unsigned c = cp ? cp[i] : CL_NUM;
+                if (c == CL_NUM) {
+                    if (ri >= rn || o2 + L + 1 > tlr) { free(buf); goto done; }
+                    fmt_hx(buf + o2, dp + ri * hf.K, &hf);
+                    ri++; o2 += L; buf[o2++] = '\n';
+                } else if (c == CL_EMPTY) {
+                    if (o2 + 1 > tlr) { free(buf); goto done; }
+                    buf[o2++] = '\n';
+                } else if (c == CL_STR) {
+                    const uint8_t *q = strp && strpos < strn ? memchr(strp + strpos, '\n', strn - strpos) : NULL;
+                    if (!q) { free(buf); goto done; }
+                    size_t sl2 = (size_t)(q - strp) - strpos + 1;
+                    if (o2 + sl2 > tlr) { free(buf); goto done; }
+                    memcpy(buf + o2, strp + strpos, sl2); o2 += sl2; strpos += sl2;
+                } else { free(buf); goto done; }
+            }
+            if (ri != rn || strpos != strn || o2 != tlr) { free(buf); goto done; }
         } else goto done;
+        {   /* the fields: exactly Rr, each with its newline */
+            size_t cnt = 0;
+            for (size_t i = 0; i < tlr; i++) cnt += buf[i] == '\n';
+            if (cnt != Rr || buf[tlr - 1] != '\n') { if (bown) free(buf); goto done; }
+        }
         if (!keyed) { col[j].p = buf; own[j] = (uint8_t)bown; col[j].n = (size_t)tlen; continue; }
         /* a predicted column: each field is either the next of the reduced fields, or the field this column last had
          * with the same field of the key column */
