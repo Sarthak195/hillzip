@@ -1,6 +1,6 @@
 #!/bin/bash
 # Score one track of a hillzip tree on a bench VM.
-# usage: bench/score <max|fast|ultra|turbo> [tree=.] [corpus=/data/climb]   -> JSON on stdout
+# usage: bench/score <max|fast|ultra|turbo|turbo1> [tree=.] [corpus=/data/climb]   -> JSON on stdout
 # Round 6: besides the corpus (Silesia, the gate set) it measures the extra sets named in HZ_SETS, space-separated
 # "name=/abs/dir" words (default: the content of bench/sets.default, i.e. c6=/data/c6; HZ_SETS="" set but empty
 # means Silesia only). The extra sets give per-set sizes and speeds, and, where the VM has a base file
@@ -19,7 +19,7 @@
 # (default 240) it prints {"ok":false,"err":"busy: ..."}, which is not a measurement:
 # run it again. The VM used is printed on stderr.
 set -euo pipefail
-TRACK=${1:?usage: bench/score <max|fast|ultra|turbo> [tree] [corpus]}
+TRACK=${1:?usage: bench/score <max|fast|ultra|turbo|turbo1> [tree] [corpus]}
 T=$(cd "${2:-.}" && pwd); CORPUS=${3:-/data/climb}
 [ -d "$T/$TRACK/src" ] || { echo "{\"ok\":false,\"err\":\"no $TRACK/src in $T\"}"; exit 1; }
 TAG="$TRACK-$(basename "$T")-$$-$RANDOM"; J=${HZ_JOBS:-1}; [[ $J =~ ^[1-4]$ ]] || J=1

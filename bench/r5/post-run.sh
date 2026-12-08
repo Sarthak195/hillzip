@@ -11,7 +11,7 @@ cd "$(git rev-parse --show-toplevel)"
 for hj in "$@"; do
   h=${hj%%=*}; jobs=${hj#*=}
   ssh -o BatchMode=yes "$h" 'rm -rf ~/r5post/tree ~/r5post/post.done && mkdir -p ~/r5post/tree'
-  git archive "$REV" $(git ls-tree --name-only "$REV" max fast ultra turbo) | ssh -o BatchMode=yes "$h" 'tar -xf - -C ~/r5post/tree'
+  git archive "$REV" $(git ls-tree --name-only "$REV" max fast ultra turbo turbo1) | ssh -o BatchMode=yes "$h" 'tar -xf - -C ~/r5post/tree'
   tar -C bench -cf - fuzz-vm.sh port-vm.sh r5/post-vm.sh | ssh -o BatchMode=yes "$h" 'tar -xf - -C ~/r5post && mv ~/r5post/r5/post-vm.sh ~/r5post/ && rmdir ~/r5post/r5'
   ssh -o BatchMode=yes "$h" "cd ~/r5post || exit 1; setsid nohup env N=${N:-480} FUZZ_EXTRA='${FUZZ_EXTRA:-}' PORT_EXTRA='${PORT_EXTRA:-}' bash post-vm.sh ${jobs//,/ } > post.log 2>&1 < /dev/null & echo started $h: ${jobs//,/ }"
 done

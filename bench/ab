@@ -1,0 +1,61 @@
+#!/bin/bash
+# Same-VM A/B timing of two trees of one track (round 8 on): runs bench/score on ONE VM alternately, A B B A A B ...,
+# so both trees share the machine and its slow or fast spells, and prints one JSON object comparing them.
+# usage: bench/ab <track> <treeA> <treeB> [pairs=3]   -> JSON on stdout, progress on stderr
+#   HZ_HOST: the VM (default hzb3). HZ_SETS: as for bench/score (default c6=/data/c6; "" = Silesia only).
+#   Every run waits for the VM's exclusive lock (HZ_MAXWAIT, default 3600 s), so other measurements never overlap one.
+# Output: ok (every run ok, i.e. round trip and gates), host, pairs, same_bytes (Silesia per-file sizes and every set's
+#   total equal between A and B), silesia {a_bytes, b_bytes, c, d}, sets {name: {a_bytes, b_bytes, c, d}},
+#   domains {key: {a_bytes, b_bytes, c, d}}, runs [{tree: "A"|"B", ok, total_out, c_mbps, d_mbps, err}].
+#   c and d are speed ratios B/A: the geometric mean of B's runs over the geometric mean of A's (above 1 = B faster).
+set -euo pipefail
+TRACK=${1:?usage: bench/ab <track> <treeA> <treeB> [pairs]}
+A=$(cd "${2:?treeA}" && pwd); B=$(cd "${3:?treeB}" && pwd); P=${4:-3}
+[[ $P =~ ^[1-9]$ ]] || { echo '{"ok":false,"err":"pairs must be 1 to 9"}'; exit 1; }
+H=${HZ_HOST:-hzb3}; D=$(mktemp -d); trap 'rm -rf "$D"' EXIT
+here=$(cd "$(dirname "$0")" && pwd)
+order=""
+for i in $(seq 1 "$P"); do if [ $((i % 2)) = 1 ]; then order="$order A B"; else order="$order B A"; fi; done
+n=0
+for t in $order; do
+  n=$((n + 1)); tree=$A; [ "$t" = B ] && tree=$B
+  echo "bench/ab: run $n of $((2 * P)): $t on $H" >&2
+  HZ_HOST=$H HZ_MAXWAIT=${HZ_MAXWAIT:-3600} "$here/score" "$TRACK" "$tree" > "$D/$n-$t.json" 2> "$D/$n-$t.err" || true
+done
+python - "$D" "$H" "$P" <<'EOF'
+import glob, json, math, os, sys
+d, host, pairs = sys.argv[1], sys.argv[2], int(sys.argv[3])
+runs = {'A': [], 'B': []}
+log = []
+for p in sorted(glob.glob(os.path.join(d, '*.json')), key=lambda q: int(os.path.basename(q).split('-')[0])):
+    t = os.path.basename(p).split('-')[1][0]
+    try:
+        r = json.load(open(p))
+    except Exception as e:
+        r = {'ok': False, 'err': f'no JSON: {e}'}
+    runs[t].append(r)
+    log.append({'tree': t, 'ok': bool(r.get('ok')), 'total_out': r.get('total_out'), 'c_mbps': r.get('c_mbps'),
+                'd_mbps': r.get('d_mbps'), 'err': r.get('err')})
+ok = all(x['ok'] for x in log) and len(runs['A']) == len(runs['B']) == pairs
+def gm(v):
+    v = [x for x in v if x and x > 0]
+    return math.exp(sum(map(math.log, v)) / len(v)) if v else None
+def ratio(get):
+    a, b = gm([get(r) for r in runs['A']]), gm([get(r) for r in runs['B']])
+    return round(b / a, 4) if a and b else None
+out = {'ok': ok, 'host': host, 'pairs': pairs, 'runs': log}
+if ok:
+    a0, b0 = runs['A'][0], runs['B'][0]
+    fa = {(f.get('set', 'silesia'), f.get('domain', ''), f['file']): f['out'] for f in a0.get('files', [])}
+    fb = {(f.get('set', 'silesia'), f.get('domain', ''), f['file']): f['out'] for f in b0.get('files', [])}
+    out['same_bytes'] = fa == fb and a0['total_out'] == b0['total_out']
+    out['silesia'] = {'a_bytes': a0['total_out'], 'b_bytes': b0['total_out'],
+                      'c': ratio(lambda r: r['c_mbps']), 'd': ratio(lambda r: r['d_mbps'])}
+    out['sets'] = {s: {'a_bytes': a0['sets'][s]['out'], 'b_bytes': b0['sets'][s]['out'],
+                       'c': ratio(lambda r, s=s: r['sets'][s]['c_mbps']), 'd': ratio(lambda r, s=s: r['sets'][s]['d_mbps'])}
+                   for s in a0.get('sets', {}) if s in b0.get('sets', {})}
+    out['domains'] = {k: {'a_bytes': a0['per_domain'][k]['out'], 'b_bytes': b0['per_domain'][k]['out'],
+                          'c': ratio(lambda r, k=k: r['per_domain'][k]['c_mbps']), 'd': ratio(lambda r, k=k: r['per_domain'][k]['d_mbps'])}
+                      for k in (a0.get('per_domain') or {}) if k in (b0.get('per_domain') or {})}
+print(json.dumps(out))
+EOF

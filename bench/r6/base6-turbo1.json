@@ -1,0 +1,389 @@
+{
+ "domains": {
+  "c6/exe": {
+   "inc_c": 315.425,
+   "inc_d": 405.34,
+   "ref_c": 315.425,
+   "ref_d": 405.34
+  },
+  "c6/genomic": {
+   "inc_c": 293.75,
+   "inc_d": 477.09,
+   "ref_c": 293.75,
+   "ref_d": 477.09
+  },
+  "c6/images": {
+   "inc_c": 333.042,
+   "inc_d": 403.43,
+   "ref_c": 333.042,
+   "ref_d": 403.43
+  },
+  "c6/records": {
+   "inc_c": 553.663,
+   "inc_d": 697.82,
+   "ref_c": 553.663,
+   "ref_d": 697.82
+  },
+  "c6/small": {
+   "inc_c": 336.508,
+   "inc_d": 500.48,
+   "ref_c": 336.508,
+   "ref_d": 500.48
+  },
+  "c6/source": {
+   "inc_c": 388.898,
+   "inc_d": 528.12,
+   "ref_c": 388.898,
+   "ref_d": 528.12
+  },
+  "c6/structured": {
+   "inc_c": 318.979,
+   "inc_d": 474.21,
+   "ref_c": 318.979,
+   "ref_d": 474.21
+  },
+  "c6/tabular": {
+   "inc_c": 437.008,
+   "inc_d": 688.32,
+   "ref_c": 437.008,
+   "ref_d": 688.32
+  },
+  "c6/tensors": {
+   "inc_c": 632.352,
+   "inc_d": 480.56,
+   "ref_c": 632.352,
+   "ref_d": 480.56
+  },
+  "c6/tensors-q": {
+   "inc_c": 514.4,
+   "inc_d": 383.14,
+   "ref_c": 514.4,
+   "ref_d": 383.14
+  },
+  "c6/text": {
+   "inc_c": 289.672,
+   "inc_d": 477.71,
+   "ref_c": 289.672,
+   "ref_d": 477.71
+  }
+ },
+ "files": {
+  "c6/exe/gh-2.63.0-macos-arm64.macho": {
+   "inc": 357539,
+   "ref": 357539,
+   "ref_who": "zstd-1"
+  },
+  "c6/exe/nvim-0.11.0-linux-arm64.elf": {
+   "inc": 684492,
+   "ref": 684492,
+   "ref_who": "zstd-1"
+  },
+  "c6/exe/nvim-0.11.0-linux-x86_64.elf": {
+   "inc": 692088,
+   "ref": 692088,
+   "ref_who": "zstd-1"
+  },
+  "c6/exe/nvim-0.11.0-macos-arm64.macho": {
+   "inc": 598604,
+   "ref": 598604,
+   "ref_who": "zstd-1"
+  },
+  "c6/exe/nvim-0.11.0-win64-x86_64.exe": {
+   "inc": 663929,
+   "ref": 663929,
+   "ref_who": "zstd-1"
+  },
+  "c6/exe/ripgrep-14.1.1-linux-aarch64.elf": {
+   "inc": 598740,
+   "ref": 598740,
+   "ref_who": "zstd-1"
+  },
+  "c6/exe/ripgrep-14.1.1-linux-x86_64-musl.elf": {
+   "inc": 556272,
+   "ref": 556272,
+   "ref_who": "zstd-1"
+  },
+  "c6/exe/ripgrep-14.1.1-macos-arm64.macho": {
+   "inc": 574488,
+   "ref": 574488,
+   "ref_who": "zstd-1"
+  },
+  "c6/exe/shellcheck-0.10.0-darwin-aarch64.macho": {
+   "inc": 201440,
+   "ref": 201440,
+   "ref_who": "zstd-1"
+  },
+  "c6/exe/shellcheck-0.10.0-linux-aarch64.elf": {
+   "inc": 230572,
+   "ref": 230572,
+   "ref_who": "zstd-1"
+  },
+  "c6/exe/shellcheck-0.10.0-linux-x86_64.elf": {
+   "inc": 237535,
+   "ref": 237535,
+   "ref_who": "zstd-1"
+  },
+  "c6/genomic/bsub-168-dna.fa": {
+   "inc": 630143,
+   "ref": 630143,
+   "ref_who": "zstd-1"
+  },
+  "c6/genomic/dmel-bdgp646-dna.fa": {
+   "inc": 634761,
+   "ref": 634761,
+   "ref_who": "zstd-1"
+  },
+  "c6/genomic/human-grch38-pep.fa": {
+   "inc": 310297,
+   "ref": 310297,
+   "ref_who": "zstd-1"
+  },
+  "c6/genomic/mtb-h37rv-dna.fa": {
+   "inc": 619673,
+   "ref": 619673,
+   "ref_who": "zstd-1"
+  },
+  "c6/genomic/yeast-r64-dna.fa": {
+   "inc": 634512,
+   "ref": 634512,
+   "ref_who": "zstd-1"
+  },
+  "c6/images/ds000001-sub01-t1w.nii": {
+   "inc": 1152483,
+   "ref": 1152483,
+   "ref_who": "zstd-1"
+  },
+  "c6/images/ds000228-pixar001-t1w.nii": {
+   "inc": 1662024,
+   "ref": 1662024,
+   "ref_who": "zstd-1"
+  },
+  "c6/images/stereo-a-secchi-euvi-20120101-000530.fts": {
+   "inc": 1131200,
+   "ref": 1131200,
+   "ref_who": "zstd-1"
+  },
+  "c6/images/tcia-ctln-02.dcm": {
+   "inc": 355384,
+   "ref": 355384,
+   "ref_who": "zstd-1"
+  },
+  "c6/images/tcia-ctln-03.dcm": {
+   "inc": 358673,
+   "ref": 358673,
+   "ref_who": "zstd-1"
+  },
+  "c6/images/tcia-ctln-05.dcm": {
+   "inc": 334858,
+   "ref": 334858,
+   "ref_who": "zstd-1"
+  },
+  "c6/images/tcia-ctln-08.dcm": {
+   "inc": 352693,
+   "ref": 352693,
+   "ref_who": "zstd-1"
+  },
+  "c6/records/legacysurveys-dr9-north-sweep-000m005-010p000.fits": {
+   "inc": 1107830,
+   "ref": 1107830,
+   "ref_who": "zstd-1"
+  },
+  "c6/records/sdss-dr16q-v4.fits": {
+   "inc": 581483,
+   "ref": 581483,
+   "ref_who": "zstd-1"
+  },
+  "c6/records/tiger2020-la-county-edges.dbf": {
+   "inc": 323023,
+   "ref": 323023,
+   "ref_who": "zstd-1"
+  },
+  "c6/small/django-docs-4.2-genindex.html": {
+   "inc": 82197,
+   "ref": 82197,
+   "ref_who": "zstd-1"
+  },
+  "c6/small/typescript-5.3.3-lib.dom.d.ts": {
+   "inc": 186053,
+   "ref": 186053,
+   "ref_who": "zstd-1"
+  },
+  "c6/small/vega-zipcodes.csv": {
+   "inc": 659120,
+   "ref": 659120,
+   "ref_who": "zstd-1"
+  },
+  "c6/small/wordnet-3.1-data.noun": {
+   "inc": 679075,
+   "ref": 679075,
+   "ref_who": "zstd-1"
+  },
+  "c6/small/wordnet-3.1-data.verb": {
+   "inc": 715716,
+   "ref": 715716,
+   "ref_who": "zstd-1"
+  },
+  "c6/source/go-1.22.6-a.tar": {
+   "inc": 274494,
+   "ref": 274494,
+   "ref_who": "zstd-1"
+  },
+  "c6/source/go-1.22.6-b.tar": {
+   "inc": 296599,
+   "ref": 296599,
+   "ref_who": "zstd-1"
+  },
+  "c6/source/perl-5.40.0-a.tar": {
+   "inc": 454377,
+   "ref": 454377,
+   "ref_who": "zstd-1"
+  },
+  "c6/source/perl-5.40.0-b.tar": {
+   "inc": 351547,
+   "ref": 351547,
+   "ref_who": "zstd-1"
+  },
+  "c6/source/postgresql-16.6-a.tar": {
+   "inc": 299170,
+   "ref": 299170,
+   "ref_who": "zstd-1"
+  },
+  "c6/source/postgresql-16.6-b.tar": {
+   "inc": 418883,
+   "ref": 418883,
+   "ref_who": "zstd-1"
+  },
+  "c6/source/ruby-3.3.6-a.tar": {
+   "inc": 364955,
+   "ref": 364955,
+   "ref_who": "zstd-1"
+  },
+  "c6/source/ruby-3.3.6-b.tar": {
+   "inc": 221571,
+   "ref": 221571,
+   "ref_who": "zstd-1"
+  },
+  "c6/structured/chinese-poetry-authors-song.json": {
+   "inc": 535665,
+   "ref": 535665,
+   "ref_who": "zstd-1"
+  },
+  "c6/structured/chinese-poetry-yuanqu.json": {
+   "inc": 674157,
+   "ref": 674157,
+   "ref_who": "zstd-1"
+  },
+  "c6/structured/ne-10m-admin-0-countries.geojson": {
+   "inc": 524711,
+   "ref": 524711,
+   "ref_who": "zstd-1"
+  },
+  "c6/structured/perseus-herodotus-histories-grc.xml": {
+   "inc": 349707,
+   "ref": 349707,
+   "ref_who": "zstd-1"
+  },
+  "c6/structured/perseus-livy-lat.xml": {
+   "inc": 410413,
+   "ref": 410413,
+   "ref_who": "zstd-1"
+  },
+  "c6/structured/perseus-thucydides-grc.xml": {
+   "inc": 309742,
+   "ref": 309742,
+   "ref_who": "zstd-1"
+  },
+  "c6/structured/stanford-alpaca-data-head.json": {
+   "inc": 479440,
+   "ref": 479440,
+   "ref_who": "zstd-1"
+  },
+  "c6/tabular/airline-ontime-2007.csv": {
+   "inc": 829032,
+   "ref": 829032,
+   "ref_who": "zstd-1"
+  },
+  "c6/tabular/divvy-trips-2020-07.csv": {
+   "inc": 759679,
+   "ref": 759679,
+   "ref_who": "zstd-1"
+  },
+  "c6/tabular/owid-covid.csv": {
+   "inc": 424289,
+   "ref": 424289,
+   "ref_who": "zstd-1"
+  },
+  "c6/tensors-q/qwen25-05b-instruct-q4km.bin": {
+   "inc": 1008569,
+   "ref": 1008569,
+   "ref_who": "zstd-1"
+  },
+  "c6/tensors-q/tinyllama-11b-chat-q4-0.bin": {
+   "inc": 995024,
+   "ref": 995024,
+   "ref_who": "zstd-1"
+  },
+  "c6/tensors/bloom-560m-fp16.bin": {
+   "inc": 1611967,
+   "ref": 1611967,
+   "ref_who": "zstd-1"
+  },
+  "c6/tensors/gpt2-fp32.bin": {
+   "inc": 1623128,
+   "ref": 1623128,
+   "ref_who": "zstd-1"
+  },
+  "c6/tensors/qwen25-05b-bf16.bin": {
+   "inc": 963526,
+   "ref": 963526,
+   "ref_who": "zstd-1"
+  },
+  "c6/tensors/resnet50-fp32.bin": {
+   "inc": 1623410,
+   "ref": 1623410,
+   "ref_who": "zstd-1"
+  },
+  "c6/text/c4-en-a.txt": {
+   "inc": 749805,
+   "ref": 749805,
+   "ref_who": "zstd-1"
+  },
+  "c6/text/c4-en-b.txt": {
+   "inc": 751088,
+   "ref": 751088,
+   "ref_who": "zstd-1"
+  },
+  "c6/text/europarl-de-a.txt": {
+   "inc": 623335,
+   "ref": 623335,
+   "ref_who": "zstd-1"
+  },
+  "c6/text/europarl-de-b.txt": {
+   "inc": 606815,
+   "ref": 606815,
+   "ref_who": "zstd-1"
+  },
+  "c6/text/europarl-en.txt": {
+   "inc": 617746,
+   "ref": 617746,
+   "ref_who": "zstd-1"
+  },
+  "c6/text/newscrawl-fr-2010.txt": {
+   "inc": 821581,
+   "ref": 821581,
+   "ref_who": "zstd-1"
+  },
+  "c6/text/newscrawl-hi-2013-a.txt": {
+   "inc": 476935,
+   "ref": 476935,
+   "ref_who": "zstd-1"
+  },
+  "c6/text/newscrawl-hi-2013-b.txt": {
+   "inc": 476512,
+   "ref": 476512,
+   "ref_who": "zstd-1"
+  }
+ },
+ "inc_commit": null,
+ "made": "2026-12-08 from 3 stats files, ref zstd-1, inc = ref"
+}
