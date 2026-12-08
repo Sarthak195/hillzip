@@ -2,9 +2,10 @@
  *
  * Image payload (kind 1): byte 1, varint region offset, varint samples m, varint row width w, flags byte (bit 0 big-endian,
  * bit 1 signed, bits 2-3 context coarsening cs, bits 4-6 predictor mode, bit 7 intensity contexts), byte shift, varint low
- * bits, with intensity contexts the varint thresholds t0 and t1, then the body: varint value dictionary size D (0: none) and
- * its D values (the first, then the gaps minus one), varint length of the rANS stream, the rANS stream (sbe_mc: the
- * residual buckets, one table per context), then the raw bits of the residuals (LSB first, to the end of the payload).
+ * bits, with intensity contexts the varint thresholds t0 and t1, then the body: the value dictionaries (varint kind dk: 0 none,
+ * 1 one for the image, 2 one per chunk of rows; the layouts are given at img_encode), varint length of the rANS stream, the
+ * rANS stream (sbe_mc: the residual buckets, one table per context), then the raw bits of the residuals (LSB first, to the end
+ * of the payload).
  *
  * A sample is read in the stated byte order, flipped to a signed order when signed, and shifted right by `shift` (the
  * low bits are the same constant `low` in every sample); with a dictionary it is then replaced by its rank among the values
@@ -40,8 +41,8 @@
 #define IMG_GAP 4            /* windows that may separate good ones in a region */
 #define IMG_DICTMAX 8192 /* largest value dictionary */
 #define NTAP 14
-static double ck_pen(void) { const char *e = getenv("HZ_CKPEN"); return e ? atof(e) : 1.0; }
-#define CK_PEN_BITS ck_pen()
+#define CK_PEN_BITS 1.0 /* bits per row of a chunk, in the search for the chunk boundaries */
+#define CK_DW 0.6       /* weight of the dictionary bytes there (the later chunks code theirs as a delta) */
 
 typedef struct { unsigned w, be, sg, shift, low, mode, cs, ic, t0, t1; } ip_t;
 /* intensity context: the predicted value's class (above the thresholds t0, t1) multiplies the contexts by icm (3), else icm is 1 */
@@ -437,13 +438,52 @@ static void chk_free(chk_t *C) { free(C->cbd); free(C->cmx); free(C->ct0); free(
 static int cmp_u16(const void *a, const void *b) { return (int)*(const uint16_t *)a - (int)*(const uint16_t *)b; }
 static size_t vi_len(uint64_t v) { size_t n = 1; while (v >= 128) { n++; v >>= 7; } return n; }
 
+/* The coding of a chunk's dictionary d[0..nd) (sorted) given the previous chunk's p[0..np): in full ([varint nd << 1][the values:
+ * the first, then the gaps minus one]) or as a delta ([varint (new values) << 1 | 1][a bit per previous value, set when the chunk
+ * has it][the new values: the first, then the gaps minus one]), whichever is shorter. Writes to *q unless q is NULL; returns the
+ * size in bytes. */
+static size_t dict_put(uint8_t **q, const uint16_t *p, size_t np, const uint16_t *d, size_t nd) {
+    size_t full = vi_len((uint64_t)nd << 1), prev = 0, dl = (size_t)-1, nw = 0;
+    for (size_t k = 0; k < nd; k++) { full += vi_len(d[k] - prev); prev = (size_t)d[k] + 1; }
+    if (np) {
+        size_t i = 0, gs = 0; prev = 0;
+        for (size_t k = 0; k < nd; k++) {
+            while (i < np && p[i] < d[k]) i++;
+            if (i < np && p[i] == d[k]) i++;
+            else { gs += vi_len(d[k] - prev); prev = (size_t)d[k] + 1; nw++; }
+        }
+        dl = vi_len((uint64_t)nw << 1 | 1) + (np + 7) / 8 + gs;
+    }
+    if (q) {
+        if (dl < full) {
+            put_vi(q, (uint64_t)nw << 1 | 1);
+            size_t j = 0;
+            for (size_t i = 0; i < np; i += 8) {
+                unsigned b = 0;
+                for (size_t k = 0; k < 8 && i + k < np; k++) { while (j < nd && d[j] < p[i + k]) j++; if (j < nd && d[j] == p[i + k]) b |= 1u << k; }
+                *(*q)++ = (uint8_t)b;
+            }
+            j = 0; prev = 0;
+            for (size_t k = 0; k < nd; k++) {
+                while (j < np && p[j] < d[k]) j++;
+                if (j < np && p[j] == d[k]) continue;
+                put_vi(q, d[k] - prev); prev = (size_t)d[k] + 1;
+            }
+        } else {
+            put_vi(q, (uint64_t)nd << 1); prev = 0;
+            for (size_t k = 0; k < nd; k++) { put_vi(q, d[k] - prev); prev = (size_t)d[k] + 1; }
+        }
+    }
+    return dl < full ? dl : full;
+}
+
 #define CK_MINROWS 5
 #define CK_UNIT 2048u    /* samples per block, at least */
 #define CK_THR_BYTES 4   /* bytes of the thresholds of a chunk, in the cost model */
 
 /* Builds the chunks' dictionaries (chunk c is x[cbd[c]..cbd[c+1]), cbd[0] = 0, cbd[nch] = m) and the rank image rk. Returns 1, 0
  * when a chunk has too many distinct values, -1 when out of memory. Takes over cbd (malloc'ed, nch + 1 entries) into C. */
-static int chunk_build(const uint16_t *x, size_t m, size_t *cbd, size_t nch, size_t rows0, uint16_t *rk, chk_t *C) {
+static int chunk_build(const uint16_t *x, size_t *cbd, size_t nch, size_t rows0, uint16_t *rk, chk_t *C) {
     memset(C, 0, sizeof *C);
     C->cbd = cbd; C->nch = nch; C->rows0 = rows0;
     C->cmx = (unsigned *)malloc(nch * sizeof *C->cmx); C->ct0 = (int *)malloc(nch * sizeof *C->ct0); C->ct1 = (int *)malloc(nch * sizeof *C->ct1);
@@ -463,9 +503,8 @@ static int chunk_build(const uint16_t *x, size_t m, size_t *cbd, size_t nch, siz
             if (gen[v] != g) { if (nd == IMG_DICTMAX) { rc = 0; goto done; } gen[v] = g; d[nd++] = (uint16_t)v; }
         }
         qsort(d, nd, sizeof *d, cmp_u16);
-        size_t prev = 0;
-        for (size_t k = 0; k < nd; k++) { rank[d[k]] = (uint16_t)k; db += vi_len(d[k] - prev); prev = (size_t)d[k] + 1; }
-        db += vi_len(nd) + CK_THR_BYTES + vi_len((hi - lo) / 64);
+        for (size_t k = 0; k < nd; k++) rank[d[k]] = (uint16_t)k;
+        db += dict_put(NULL, c ? C->cdv + C->cdo[c - 1] : NULL, c ? tot - C->cdo[c - 1] : 0, d, nd) + CK_THR_BYTES + vi_len((hi - lo) / 64);
         memset(cnt, 0, nd * sizeof *cnt);
         size_t n3 = 0;
         for (size_t i = lo; i < hi; i++) { unsigned r = rank[x[i]]; rk[i] = (uint16_t)r; if (((i - lo) % 3) == 0) { cnt[r]++; n3++; } }
@@ -522,7 +561,7 @@ static double seg_cost(seg_t *S, size_t b0, size_t b1) {
             acc += S->lg[e < 0 ? -e : e];
         }
     }
-    return acc + 8.0 * bytes + S->pen;
+    return acc + 8.0 * bytes * CK_DW + S->pen;
 }
 
 static double seg_solve(seg_t *S, size_t b0, size_t b1) {
@@ -656,17 +695,11 @@ done:
     return rc;
 }
 
-static void put_dict(uint8_t **q, const uint16_t *v, size_t nd) {
-    put_vi(q, nd);
-    size_t prev = 0;
-    for (size_t k = 0; k < nd; k++) { put_vi(q, v[k] - prev); prev = (size_t)v[k] + 1; }
-}
-
 /* Codes samples s[0..m); chooses the value dictionary (none, one for the image, or one per chunk), mode, cs and intensity contexts
  * (P->mode, cs, ic, t0, t1 are outputs).
  * *out: [varint dictionary kind dk: 0 none, 1 one dictionary, 2 chunks]
  *       dk 1: [varint D][D values: the first, then the gaps minus one, varints]
- *       dk 2: [varint rows per block R0][varint chunks][per chunk: varint length in blocks, varint D, the D values, with
+ *       dk 2: [varint rows per block R0][varint chunks][per chunk: varint length in blocks, the dictionary (see dict_put), with
  *             intensity contexts varint t0, varint t1]
  *       then [varint rANS length][rANS][raw bits]. */
 static int img_encode(const uint8_t *s, size_t m, ip_t *P, uint8_t **out, size_t *outn) {
@@ -708,7 +741,7 @@ static int img_encode(const uint8_t *s, size_t m, ip_t *P, uint8_t **out, size_t
         if (nch >= 2) {
             if (imgbuf_new(&Bc, m, P->w) < 0) goto done;
             hasbc = 1;
-            int br = chunk_build(B.x, m, cbd, nch, rows0, Bc.x, &C);
+            int br = chunk_build(B.x, cbd, nch, rows0, Bc.x, &C);
             cbd = NULL;
             if (br < 0) goto done;
             if (br == 1) {
@@ -749,7 +782,7 @@ static int img_encode(const uint8_t *s, size_t m, ip_t *P, uint8_t **out, size_t
     uint8_t *rs = (uint8_t *)malloc(cap);
     if (!rs) goto done;
     if (sbe_mc_encode(sym, cx, m, IMG_NSYM, nctx, rs, cap, &rn) < 0) { free(rs); goto done; }
-    size_t dcap = usechunk ? C.cdo[C.nch] * 3 + C.nch * 24 : usedict ? 3 * (size_t)nd : 0;
+    size_t dcap = usechunk ? C.cdo[C.nch] * 3 + C.nch * 24 + (C.cdo[C.nch] + 7) / 8 * 2 : usedict ? 3 * (size_t)nd : 0;
     uint8_t *o = (uint8_t *)malloc(rn + rawn + dcap + 32);
     if (!o) { free(rs); goto done; }
     uint8_t *q = o;
@@ -758,7 +791,7 @@ static int img_encode(const uint8_t *s, size_t m, ip_t *P, uint8_t **out, size_t
         put_vi(&q, 2); put_vi(&q, C.rows0); put_vi(&q, C.nch);
         for (size_t c = 0; c < C.nch; c++) {
             put_vi(&q, (C.cbd[c + 1] - C.cbd[c] + U - 1) / U);
-            put_dict(&q, C.cdv + C.cdo[c], C.cdo[c + 1] - C.cdo[c]);
+            dict_put(&q, c ? C.cdv + C.cdo[c - 1] : NULL, c ? C.cdo[c] - C.cdo[c - 1] : 0, C.cdv + C.cdo[c], C.cdo[c + 1] - C.cdo[c]);
             if (bic) { put_vi(&q, (uint64_t)C.ct0[c]); put_vi(&q, (uint64_t)C.ct1[c]); }
         }
     } else if (usedict) {
@@ -805,25 +838,50 @@ static int img_decode(const uint8_t *body, size_t bn, size_t m, const ip_t *P, u
         C.cdo = (size_t *)malloc((nch + 1) * sizeof *C.cdo);
         size_t cap = 4096; C.cdv = (uint16_t *)malloc(cap * sizeof *C.cdv);
         if (!C.cbd || !C.cmx || !C.ct0 || !C.ct1 || !C.cdo || !C.cdv) { chk_free(&C); return -1; }
+        uint16_t *nw = (uint16_t *)malloc(IMG_DICTMAX * sizeof *nw);
+        if (!nw) { chk_free(&C); return -1; }
         size_t tot = 0; C.cbd[0] = 0;
         for (size_t c = 0; c < nch; c++) {
-            uint64_t d, g, len, prev = 0;
-            if (get_vi(&q, end, &len) < 0 || len < 1 || len > m / U + 1 || C.cbd[c] >= m) { chk_free(&C); return -1; }
+            uint64_t head, d, g, len, prev = 0;
+            if (get_vi(&q, end, &len) < 0 || len < 1 || len > m / U + 1 || C.cbd[c] >= m) { chk_free(&C); free(nw); return -1; }
             C.cbd[c + 1] = (size_t)(C.cbd[c] + len * U < m ? C.cbd[c] + len * U : m);
-            if (get_vi(&q, end, &d) < 0 || d < 1 || d > IMG_DICTMAX || d > (uint64_t)(end - q)) { chk_free(&C); return -1; }
-            if (tot + d > cap) { cap = cap * 2 + IMG_DICTMAX; uint16_t *t = (uint16_t *)realloc(C.cdv, cap * sizeof *t); if (!t) { chk_free(&C); return -1; } C.cdv = t; }
+            if (get_vi(&q, end, &head) < 0) { chk_free(&C); free(nw); return -1; }
+            if (tot + IMG_DICTMAX > cap) { cap = cap * 2 + IMG_DICTMAX; uint16_t *t = (uint16_t *)realloc(C.cdv, cap * sizeof *t); if (!t) { chk_free(&C); free(nw); return -1; } C.cdv = t; }
             C.cdo[c] = tot;
-            for (uint64_t k = 0; k < d; k++) {
-                if (get_vi(&q, end, &g) < 0 || g > 65535 || prev + g > 65535) { chk_free(&C); return -1; }
-                C.cdv[tot++] = (uint16_t)(prev + g); prev += g + 1;
+            if (!(head & 1)) {
+                d = head >> 1;
+                if (d < 1 || d > IMG_DICTMAX || d > (uint64_t)(end - q)) { chk_free(&C); free(nw); return -1; }
+                for (uint64_t k = 0; k < d; k++) {
+                    if (get_vi(&q, end, &g) < 0 || g > 65535 || prev + g > 65535) { chk_free(&C); free(nw); return -1; }
+                    C.cdv[tot++] = (uint16_t)(prev + g); prev += g + 1;
+                }
+            } else { /* the previous chunk's values that are kept, merged with the new ones */
+                uint64_t nn = head >> 1; size_t np = c ? C.cdo[c] - C.cdo[c - 1] : 0;
+                if (!c || nn > IMG_DICTMAX || (np + 7) / 8 > (size_t)(end - q)) { chk_free(&C); free(nw); return -1; }
+                const uint8_t *bm = q; q += (np + 7) / 8;
+                for (uint64_t k = 0; k < nn; k++) {
+                    if (get_vi(&q, end, &g) < 0 || g > 65535 || prev + g > 65535) { chk_free(&C); free(nw); return -1; }
+                    nw[k] = (uint16_t)(prev + g); prev += g + 1;
+                }
+                const uint16_t *pv = C.cdv + C.cdo[c - 1]; size_t j = 0;
+                for (size_t i = 0; i < np; i++) {
+                    if (!(bm[i >> 3] >> (i & 7) & 1)) continue;
+                    while (j < nn && nw[j] < pv[i]) C.cdv[tot++] = nw[j++];
+                    C.cdv[tot++] = pv[i];
+                    if (tot - C.cdo[c] > IMG_DICTMAX) { chk_free(&C); free(nw); return -1; }
+                }
+                while (j < nn) C.cdv[tot++] = nw[j++];
+                d = tot - C.cdo[c];
+                if (d < 1 || d > IMG_DICTMAX) { chk_free(&C); free(nw); return -1; }
             }
             C.cmx[c] = (unsigned)d - 1;
             if (P->ic) {
                 uint64_t a, b;
-                if (get_vi(&q, end, &a) < 0 || get_vi(&q, end, &b) < 0 || a > 65535 || b > 65535) { chk_free(&C); return -1; }
+                if (get_vi(&q, end, &a) < 0 || get_vi(&q, end, &b) < 0 || a > 65535 || b > 65535) { chk_free(&C); free(nw); return -1; }
                 C.ct0[c] = (int)a; C.ct1[c] = (int)b;
             } else C.ct0[c] = C.ct1[c] = INT32_MAX;
         }
+        free(nw);
         C.cdo[nch] = tot;
         if (C.cbd[nch] != m) { chk_free(&C); return -1; }
     }
