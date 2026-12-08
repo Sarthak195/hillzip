@@ -35,7 +35,8 @@
  * raw size, the coded size and, for LZ, the token counts of the trial (seconds per byte or token, fitted on Silesia,
  * the c6 sample and the t6 set on the bench core). The LZ side of a single-block input is the word-transformed data
  * when the transform applies (it is global, so it only competes for the one block), else the block itself.
- * Sizes: a trial of both coders on a sample, then the whole block through BWT (cheap) when it can pay, and the
+ * A BWT block is coded by both BWT coders (bwt.h: the base one, and the strong one that decodes slower) and keeps the
+ * one of lower cost, by the same price. Sizes: a trial of both coders on a sample, then the whole block through BWT (cheap) when it can pay, and the
  * whole block through LZ only when the estimate is close. A file of several blocks must also keep its modelled
  * decode speed above BWT_FLOOR: the BWT blocks that save the fewest bytes per second of extra decode time go
  * back to LZ until it does. */
@@ -56,6 +57,12 @@
 #define T_BWT_N 6.12e-9  /* BWT: per raw byte */
 #define T_BWT_BIG 3.04e-9 /* BWT: more per raw byte in blocks of BWT_BIG bytes and more (64-bit tables) */
 #define T_BWT_OUT 53.6e-9 /* BWT: per coded byte */
+/* The strong BWT coder (bwt.h) decodes slower: its extra time per coded byte of its output and per block (the SSE table),
+ * fitted on Silesia, the c6 sample and other files on the bench core. A BWT block takes the coder of lower cost. */
+#ifndef T_BS_OUT
+#define T_BS_OUT 25.4e-9
+#endif
+#define T_BS_FIX 1e-4
 #define BWT_BIG ((size_t)1 << 24)
 #define BWT_SAMPLE ((size_t)1 << 20)
 #define BWT_GROW_B 0.055 /* sample to block: BWT output grows as size^(1 - g), g = BWT_GROW_B for text, BWT_GROW_N for other data (more data, better models) */
@@ -109,6 +116,14 @@ typedef struct { double out, lit, mat; } lz_est;
 static double t_lz(size_t n, const lz_est *e, int wrt) { return (double)n * (T_LZ_N + (wrt ? T_LZ_WRT : 0.0)) + T_LZ_OUT * e->out + T_LZ_LIT * e->lit + T_LZ_MAT * e->mat; }
 static double t_bwt(size_t n, double out) { return (double)n * (T_BWT_N + (n >= BWT_BIG ? T_BWT_BIG : 0.0)) + T_BWT_OUT * out; }
 static double cost(double bytes, double secs, double lam) { return bytes + lam * secs; }
+/* BWT coding of n bytes as a bytes by the base coder or b bytes by the strong one: the cheaper of the two, its bytes and
+ * modelled decode seconds; returns 1 for the strong coder */
+static int bwt_pick(size_t n, double a, double b, double lam, double *bytes, double *secs) {
+    double ta = t_bwt(n, a), tb = ta + T_BS_OUT * b + T_BS_FIX;
+    int s = cost(b, tb, lam) < cost(a, ta, lam);
+    *bytes = s ? b : a; *secs = s ? tb : ta;
+    return s;
+}
 
 /* Mixed content. A sample of one window cannot stand for a block made of unlike parts (a tar of different files: sources,
  * documents, data), and sees no repeat of one part in another; the LZ estimate extrapolated from it can be tens of percent
@@ -174,49 +189,56 @@ static int choose_block(const uint8_t *in, size_t n, const uint8_t *lin, size_t 
     if (lz_compress(lin + lso, lsn, &q, &lb, &ls) < 0) return -1;
     lz_last_counts(&lits, &mats);
     if (lsn < ln) ls = (size_t)((double)ls * LZ_QUICK_SCALE);
-    if (bwt_encode_block(in + so, sn, &bb, &bs) < 0) { free(lb); return -1; }
+    uint8_t *bb2 = NULL; size_t bs2;
+    if (bwt_encode_block2(in + so, sn, &bb, &bs, &bb2, &bs2) < 0) { free(lb); return -1; }
     int lexact = lsn == ln;
     double f = pow((double)ln / (double)lsn, 1.0 - BWT_GROW_L);
     lz_est le = { (double)ls * f, (double)lits * f, (double)mats * f };
-    size_t bn = bs; int act = 0; /* trace: 1 whole block through BWT, 2 through LZ */
-    double best = (double)bs * pow((double)n / (double)sn, 1.0 - (text ? BWT_GROW_B : BWT_GROW_N)), bfin = best; /* BWT size: estimated until the whole block is coded */
+    size_t bn = bs, bn2 = bs2; int act = 0; /* trace: 1 whole block through BWT, 2 through LZ */
+    /* BWT sizes, both coders: estimated until the whole block is coded */
+    double gr = pow((double)n / (double)sn, 1.0 - (text ? BWT_GROW_B : BWT_GROW_N)), best = (double)bs * gr, bfin = best, bfin2 = (double)bs2 * gr;
+    double bc, bt; /* the chosen BWT coding: bytes and seconds */
+    int strong = bwt_pick(n, bfin, bfin2, lam, &bc, &bt);
     if (sn < n) {
-        if (cost(best, t_bwt(n, best), lam) > cost(le.out, t_lz(n, &le, wrt), lam) + BWT_SCREEN * le.out) goto lz; /* clearly LZ on the sample */
-        free(bb); bb = NULL; act |= 1;
-        if (bwt_encode_block(in, n, &bb, &bn) < 0) { free(lb); return -1; }
-        bfin = (double)bn;
+        if (cost(bc, bt, lam) > cost(le.out, t_lz(n, &le, wrt), lam) + BWT_SCREEN * le.out) goto lz; /* clearly LZ on the sample */
+        free(bb); free(bb2); bb = bb2 = NULL; act |= 1;
+        if (bwt_encode_block2(in, n, &bb, &bn, &bb2, &bn2) < 0) { free(lb); return -1; }
+        bfin = (double)bn; bfin2 = (double)bn2;
+        strong = bwt_pick(n, bfin, bfin2, lam, &bc, &bt);
         if (!lexact) { /* the sample's bias, as BWT saw it, applies to LZ too */
             double g = bfin / best;
             le.out *= g; le.lit *= g; le.mat *= g;
         }
     }
-    if (text && !lexact && ln <= BWT_BAND_MAX && cost(bfin, t_bwt(n, bfin), lam) < cost(le.out, t_lz(n, &le, wrt), lam) && mixed_block(in, n)) {
+    if (text && !lexact && ln <= BWT_BAND_MAX && cost(bc, bt, lam) < cost(le.out, t_lz(n, &le, wrt), lam) && mixed_block(in, n)) {
         /* BWT is ahead on estimates but the block is mixed: price LZ over the whole block with the quick pass instead */
         free(lb); lb = NULL;
-        if (lz_compress(lin, ln, &q, &lb, &ls) < 0) { free(bb); return -1; }
+        if (lz_compress(lin, ln, &q, &lb, &ls) < 0) { free(bb); free(bb2); return -1; }
         lz_last_counts(&lits, &mats); act |= 4;
         le.out = (double)ls * LZ_QUICK_SCALE; le.lit = (double)lits; le.mat = (double)mats;
     }
     if (!lexact) { /* close: code LZ in full and compare exactly (it is the output when it wins, so the band is wider on its side) */
-        double d = cost(bfin, t_bwt(n, bfin), lam) - cost(le.out, t_lz(n, &le, wrt), lam); /* > 0: LZ ahead */
+        double d = cost(bc, bt, lam) - cost(le.out, t_lz(n, &le, wrt), lam); /* > 0: LZ ahead */
         if (d > 0 ? d < (ln > BWT_BAND_MAX ? BWT_BAND_BIG : BWT_BAND) * le.out : -d < BWT_BAND_BWT * le.out) {
             free(lb); lb = NULL;
-            if (lz_compress(lin, ln, p, &lb, &ls) < 0) { free(bb); return -1; }
+            if (lz_compress(lin, ln, p, &lb, &ls) < 0) { free(bb); free(bb2); return -1; }
             lz_last_counts(&lits, &mats); act |= 2;
             le.out = (double)ls; le.lit = (double)lits; le.mat = (double)mats; lexact = 1;
         }
     }
-    o->tl = t_lz(n, &le, wrt); o->tb = t_bwt(n, bfin); o->save = le.out - bfin;
-    if (cost(bfin, o->tb, lam) < cost(le.out, o->tl, lam)) {
-        TRACE("BLK n=%zu ln=%zu BWT lest=%.0f%s bn=%zu dt=%.3f act=%d\n", n, ln, le.out, lexact ? "" : "~", bn, o->tb - o->tl, act);
+    o->tl = t_lz(n, &le, wrt); o->tb = bt; o->save = le.out - bc;
+    if (cost(bc, bt, lam) < cost(le.out, o->tl, lam)) {
+        TRACE("BLK n=%zu ln=%zu BWT%s lest=%.0f%s bn=%zu bn2=%zu dt=%.3f act=%d\n", n, ln, strong ? "+" : "", le.out, lexact ? "" : "~", bn, bn2, o->tb - o->tl, act);
         free(lb);
-        o->type = 1; o->buf = bb; o->len = bn;
+        o->type = 1;
+        if (strong) { o->buf = bb2; o->len = bn2; free(bb); }
+        else { o->buf = bb; o->len = bn; free(bb2); }
         return 0;
     }
 lz:
-    o->tl = t_lz(n, &le, wrt); o->tb = t_bwt(n, bfin); o->save = le.out - bfin;
-    TRACE("BLK n=%zu ln=%zu LZ lest=%.0f%s bn=%.0f dt=%.3f act=%d\n", n, ln, le.out, lexact ? "" : "~", bfin, o->tb - o->tl, act);
-    free(bb);
+    o->tl = t_lz(n, &le, wrt); o->tb = bt; o->save = le.out - bc;
+    TRACE("BLK n=%zu ln=%zu LZ lest=%.0f%s bn=%.0f bn2=%.0f dt=%.3f act=%d\n", n, ln, le.out, lexact ? "" : "~", bfin, bfin2, o->tb - o->tl, act);
+    free(bb); free(bb2);
     if (lexact) { o->buf = lb; o->len = ls; } else free(lb);
     return 0;
 }
