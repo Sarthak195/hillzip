@@ -6,6 +6,7 @@
 #include <sys/mman.h>
 #endif
 #include "th.h"
+#include "crc.h"
 #ifdef T_PROF
 #include <time.h>
 static double tt[6]; static size_t cn_seq, cn_lit, cn_it;
@@ -227,9 +228,10 @@ static int flush_raw(buf_t *ob, const uint8_t *in, size_t at, size_t len) {
     return buf_put(ob, in + at, len);
 }
 
-int th_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) {
+int th_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n, uint32_t *crc_out) {
     buf_t ob = { 0, 0, 0 };
-    *out = NULL; *out_n = 0;
+    uint32_t crc = hz_crc32c(NULL, 0);
+    *out = NULL; *out_n = 0; *crc_out = crc;
     if (n == 0) { *out = (uint8_t *)malloc(1); return *out ? 0 : -1; }
     if (n > 0xFFFFFFF0u) return -1;
     enc_t e;
@@ -248,6 +250,7 @@ int th_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) {
         uint32_t L = (uint32_t)(be - bs), nlits, rep_save[TH_NREP];
         memcpy(rep_save, e.rep, sizeof rep_save);
         uint32_t nseq; TM(0, nseq = parse(&e, bs, be, seqs, lits, &nlits));
+        crc = hz_crc_combine(crc, hz_crc32c(in + bs, L), L); /* while the block is still in the cache */
 #ifdef T_PROF
         cn_seq += nseq; cn_lit += nlits;
 #endif
@@ -299,7 +302,7 @@ int th_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) {
     fprintf(stderr, "parse %.3f emit %.3f (lits %.3f seqs %.3f) nseq %zu nlits %zu iters %zu\n", tt[0], tt[1], tt[2], tt[3], cn_seq, cn_lit, cn_it);
 #endif
     free(seqs); free(lits); free(lst); free(sst);
-    *out = ob.p; *out_n = ob.n;
+    *out = ob.p; *out_n = ob.n; *crc_out = crc;
     return 0;
 fail:
     free(seqs); free(lits); free(lst); free(sst); free(ob.p);
