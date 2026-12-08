@@ -64,7 +64,8 @@ static inline uint32_t count(const uint8_t *a, const uint8_t *b, const uint8_t *
     return (uint32_t)(a - s);
 }
 
-/* Zeroed table memory; on Linux a 2 MiB aligned mapping advised for transparent huge pages (random probes then cost far fewer TLB misses). */
+/* Zeroed memory for the hash tables and the output; on Linux a 2 MiB aligned mapping advised for transparent huge pages (random probes
+ * then cost far fewer TLB misses, and the output needs 512 times fewer first-touch faults). */
 static void *tbl_alloc(size_t n) {
 #if defined(__linux__) && defined(MADV_HUGEPAGE) && !defined(T_NOTHP)
     const size_t A = (size_t)2 << 20;
@@ -229,20 +230,24 @@ static int flush_raw(buf_t *ob, const uint8_t *in, size_t at, size_t len) {
 }
 
 int th_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n, uint32_t *crc_out) {
-    buf_t ob = { 0, 0, 0 };
+    buf_t ob = { 0 };
     uint32_t crc = hz_crc32c(NULL, 0);
     *out = NULL; *out_n = 0; *crc_out = crc;
     if (n == 0) { *out = (uint8_t *)malloc(1); return *out ? 0 : -1; }
     if (n > 0xFFFFFFF0u) return -1;
     enc_t e;
     e.base = in; e.rep[0] = 1; e.rep[1] = 4; e.rep[2] = 8; e.lb16 = 96;
-    uint8_t *t8 = (uint8_t *)tbl_alloc(((size_t)4 << T_LOG8) + ((size_t)4 << T_LOG4)), *t4 = t8;
+    /* one zeroed region: the hash tables, then the output buffer (the first huge page holds both for a small output). It is never
+     * freed: the process ends after one stream, and the caller must not free *out. */
+    const size_t tbytes = ((size_t)4 << T_LOG8) + ((size_t)4 << T_LOG4), ocap = n + (n >> 4) + (4u << 20);
+    uint8_t *t8 = (uint8_t *)tbl_alloc(tbytes + ocap);
+    if (!t8) return -1;
     e.t8 = (uint32_t *)t8; e.t4 = (uint32_t *)(t8 + ((size_t)4 << T_LOG8));
+    ob.p = t8 + tbytes; ob.cap = ocap; ob.fixed = 1;
     th_seq *seqs = (th_seq *)malloc(sizeof(th_seq) * (TH_BLOCK / 3 + 16));
     uint8_t *lits = (uint8_t *)malloc(TH_BLOCK + 64);
     uint8_t *lst = (uint8_t *)malloc(lits_state_size()), *sst = (uint8_t *)malloc(seqs_state_size());
-    if (!t8 || !t4 || !seqs || !lits || !lst || !sst) goto fail;
-    if (buf_reserve(&ob, n + (n >> 4) + (4u << 20))) goto fail;
+    if (!seqs || !lits || !lst || !sst) goto fail;
     seqs_reset(); lits_reset();
     size_t raw_at = 0, raw_n = 0;
     for (size_t bs = 0; bs < n;) {
@@ -305,6 +310,6 @@ int th_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n, uint3
     *out = ob.p; *out_n = ob.n; *crc_out = crc;
     return 0;
 fail:
-    free(seqs); free(lits); free(lst); free(sst); free(ob.p);
+    free(seqs); free(lits); free(lst); free(sst);
     return -1;
 }

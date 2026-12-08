@@ -124,7 +124,7 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode) {
     huff_build(freq, TH_LIT_ALPHA, TH_HLOG, lens);
     uint64_t bits = 0;
     for (int s = 0; s < TH_LIT_ALPHA; s++) bits += (uint64_t)freq[s] * lens[s];
-    buf_t hb = { 0, 0, 0 };
+    buf_t hb = { 0 };
     if (huff_write_lens(&hb, lens, TH_LIT_ALPHA)) { free(hb.p); return -1; }
     uint64_t cost_new = bits / 8 + hb.n + 24, cost_prev = UINT64_MAX;
     if (g_prev.valid) {
