@@ -21,16 +21,34 @@ static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONI
 #endif
 
 #ifndef F_HLOG
-#define F_HLOG 15 /* hash table, log2 entries of 4 bytes */
+#define F_HLOG 17 /* hash table, log2 entries of 4 bytes */
 #endif
 #ifndef F_MLS
-#define F_MLS 7 /* bytes hashed (4..8) */
+#define F_MLS 8 /* bytes hashed (4..8) at middle literal costs */
+#endif
+#ifndef F_M8B
+#define F_M8B 4096 /* bonus (1/16 bit) for a candidate of 8 or more bytes */
+#endif
+#ifndef F_LBMIN
+#define F_LBMIN 32 /* floor of the literal cost estimate (1/16 bit per byte) */
+#endif
+#ifndef F_LH
+#define F_LH 104 /* literal cost (1/16 bit per byte) from which F_MLH bytes are hashed: poorly compressible data (code, databases) gains from the shorter key */
+#endif
+#ifndef F_MLH
+#define F_MLH 7
+#endif
+#ifndef F_ML0
+#define F_ML0 4 /* bytes hashed when literals are cheap (below F_L8) */
 #endif
 #ifndef F_L8
-#define F_L8 52 /* literal cost (1/16 bit per byte) below which 8 bytes are hashed */
+#define F_L8 52 /* literal cost (1/16 bit per byte) below which only F_ML0 bytes are hashed (DNA-like data) */
 #endif
 #ifndef F_KS
 #define F_KS 2 /* the position indexed after a match start */
+#endif
+#ifndef F_KS2
+#define F_KS2 4 /* and a second one this far on */
 #endif
 #ifndef F_SS
 #define F_SS 6 /* step grows by one every 2^F_SS literals since the last match */
@@ -45,14 +63,19 @@ static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONI
 #define F_PB 22 /* table entries: position modulo 2^F_PB (the window searched), and a tag in the other 32 - F_PB bits */
 #endif
 #define PMASK ((1u << F_PB) - 1)
+#ifndef F_BLK
+#define F_BLK TH_BLOCK /* input bytes per block (at most TH_BLOCK) */
+#endif
 
 static inline uint64_t rd64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
 static inline uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
-/* hash of the low bytes of v; sh = 64 - 8 * (bytes hashed) */
-static inline uint32_t hashF(uint64_t v, unsigned sh) { return (uint32_t)(((v << sh) * 0xCF1BBCDCB7A56463ull) >> (64 - F_HLOG)); }
-/* entry: position (F_PB bits) | tag of the first 4 bytes at that position, so most false candidates cost no data access */
-#define TAG(v) (((uint32_t)(v) * 0x9E3779B1u) >> F_PB)
-#define TPUT(pos, v) (T[hashF(v, hsh)] = ((uint32_t)(pos) & PMASK) | TAG(v) << F_PB)
+/* entry: position (F_PB bits) | tag (the bits of the hash product just below the index bits, so no second multiply), so most false
+ * candidates cost no data access */
+static inline uint64_t hprod(uint64_t v, unsigned sh) { return (v << sh) * 0xCF1BBCDCB7A56463ull; }
+#define HIDX(pr) ((uint32_t)((pr) >> (64 - F_HLOG)))
+#define HTAG(pr) ((uint32_t)((pr) >> (64 - F_HLOG - (32 - F_PB))) & ((1u << (32 - F_PB)) - 1u))
+#define TPUT(pos, v) do { const uint64_t pr_ = hprod(v, hsh); T[HIDX(pr_)] = ((uint32_t)(pos) & PMASK) | HTAG(pr_) << F_PB; } while (0)
+
 
 /* number of equal bytes at a and b, a stopping at alimit (a + 8 <= alimit on entry) */
 static inline uint32_t count(const uint8_t *a, const uint8_t *b, const uint8_t *alimit) {
@@ -120,7 +143,7 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq1 *seqs, uint32_t fq
     uint32_t nseq = 0;
     const uint32_t lb16 = e->lb16;
     /* cheap literals: a match shorter than 8 bytes never pays, so the table keys on 8 bytes */
-    const unsigned hsh = lb16 < F_L8 ? 0 : 64 - 8 * F_MLS;
+    const unsigned hsh = lb16 < F_L8 ? 64 - 8 * F_ML0 : lb16 >= F_LH ? 64 - 8 * F_MLH : 64 - 8 * F_MLS;
     uint8_t *lp = lits;
     while (ip < ilimit) {
         const uint8_t *mp;
@@ -131,7 +154,8 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq1 *seqs, uint32_t fq
             PCNT(cn_it);
             const uint32_t pos = (uint32_t)(ip - base);
             const uint64_t v0 = rd64(ip), v1 = rd64(ip + 1);
-            const uint32_t h0 = hashF(v0, hsh), h1 = hashF(v1, hsh), g0 = TAG(v0), g1 = TAG(v1);
+            const uint64_t p0 = hprod(v0, hsh), p1 = hprod(v1, hsh);
+            const uint32_t h0 = HIDX(p0), h1 = HIDX(p1), g0 = HTAG(p0), g1 = HTAG(p1);
             const uint32_t e0 = T[h0];
             T[h0] = (pos & PMASK) | g0 << F_PB;
             const uint32_t e1 = T[h1];
@@ -144,6 +168,12 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq1 *seqs, uint32_t fq
                 ofv = 0;
                 goto emit;
             }
+            if (pos + 1 >= rep1 && (uint32_t)v1 == rd32(ip + 1 - rep1)) { /* the second repeat offset at ip + 1 */
+                ip++;
+                mlen = 4 + count(ip + 4, ip + 4 - rep1, iend);
+                ofv = 1;
+                goto emit;
+            }
             /* the bits a short match must save: few at a repeat offset's distance (it is coded as that repeat), else F_SB + log2(distance) */
 #define MTHR(d) (((d) == rep0) | ((d) == rep1) | ((d) == rep2) ? F_SBR * 16 : F_SB * 16 + 16 * (31u - (uint32_t)__builtin_clz(d)))
             /* a candidate is taken when its first 8 bytes already make a match worth coding: a match shorter than 8 must save more than
@@ -154,7 +184,9 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq1 *seqs, uint32_t fq
                 if (d - 1u < pos) {
                     const uint64_t x = v0 ^ rd64(ip - d);
                     const uint32_t m8 = x ? (uint32_t)__builtin_ctzll(x) >> 3 : 8;
-                    if (m8 >= 4 && m8 * lb16 + (m8 >> 3) * 4096 >= MTHR(d)) { mp = ip - d; mlen = m8; break; }
+                    if (m8 >= 4 && m8 * lb16 + (m8 >> 3) * F_M8B >= MTHR(d)) {
+                        mp = ip - d; mlen = m8; break;
+                    }
                 }
             }
             if ((uint32_t)(v1 >> 8) == (uint32_t)(vr >> 8)) { /* repeat offset two bytes on, checked before the candidate of ip + 1 */
@@ -168,7 +200,7 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq1 *seqs, uint32_t fq
                 if (d - 1u < pos + 1) {
                     const uint64_t x = v1 ^ rd64(ip + 1 - d);
                     const uint32_t m8 = x ? (uint32_t)__builtin_ctzll(x) >> 3 : 8;
-                    if (m8 >= 4 && m8 * lb16 + (m8 >> 3) * 4096 >= MTHR(d)) { ip++; mp = ip - d; mlen = m8; break; }
+                    if (m8 >= 4 && m8 * lb16 + (m8 >> 3) * F_M8B >= MTHR(d)) { ip++; mp = ip - d; mlen = m8; break; }
                 }
             }
             ip += step;
@@ -209,6 +241,7 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq1 *seqs, uint32_t fq
             if (ip < ilimit) { /* index a position near the start and one near the end of the match */
                 if (mlen > F_KS) { const uint32_t pp = (uint32_t)(ms - base) + F_KS; TPUT(pp, rd64(base + pp)); }
                 { const uint8_t *q = ip - 2; const uint32_t pp = (uint32_t)(q - base); TPUT(pp, rd64(q)); }
+                if (mlen > F_KS2) { const uint32_t pp = (uint32_t)(ms - base) + F_KS2; TPUT(pp, rd64(base + pp)); }
             }
             /* immediate matches at the second repeat offset */
             while (ip < ilimit && (uint32_t)(ip - base) >= rep1 && rd32(ip) == rd32(ip - rep1)) {
@@ -278,7 +311,7 @@ int th_compress1(const uint8_t *in, size_t n, int (*put)(const void *, size_t)) 
     size_t raw_at = 0, raw_n = 0;
     for (size_t bs = 0; bs < n;) {
         if (ob.n >= OB_FLUSH) { if (put(ob.p, ob.n)) goto fail; ob.n = 0; } /* a pending stored run comes after these bytes */
-        size_t be = n - bs > TH_BLOCK ? bs + TH_BLOCK : n;
+        size_t be = n - bs > F_BLK ? bs + F_BLK : n;
         uint32_t L = (uint32_t)(be - bs), nlits, rep_save[TH_NREP];
         memcpy(rep_save, e.rep, sizeof rep_save);
         uint32_t fq[NS][FSE_MAXALPHA];
@@ -306,7 +339,7 @@ int th_compress1(const uint8_t *in, size_t n, int (*put)(const void *, size_t)) 
         size_t h = ob.n;
         size_t litbytes = 0;
         int eb; TM(1, eb = emit_block(&ob, lits, nlits, seqs, nseq, (const uint32_t (*)[FSE_MAXALPHA])fq, &litbytes)); if (eb) goto fail;
-        if (nlits >= 512) { uint32_t v = (uint32_t)(litbytes * 128 / nlits); e.lb16 = v < 48 ? 48 : v > 128 ? 128 : v; }
+        if (nlits >= 512) { uint32_t v = (uint32_t)(litbytes * 128 / nlits); e.lb16 = v < F_LBMIN ? F_LBMIN : v > 128 ? 128 : v; }
 #ifdef T_LB
         fprintf(stderr, "%u ", e.lb16);
 #endif
