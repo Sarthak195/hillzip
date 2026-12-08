@@ -11,33 +11,23 @@
 
 #define HZ_CRC_POLY 0x82F63B78u
 
-/* ---- combine: crc(A || B) from crc(A), crc(B) and len(B), by multiplying with x^(8 len(B)) in GF(2)[x]/P ---- */
-static inline uint32_t hz_gf2_times(const uint32_t *mat, uint32_t vec) {
-    uint32_t sum = 0;
-    while (vec) { if (vec & 1) sum ^= *mat; vec >>= 1; mat++; }
-    return sum;
-}
-static inline void hz_gf2_square(uint32_t *sq, const uint32_t *mat) {
-    for (int n = 0; n < 32; n++) sq[n] = hz_gf2_times(mat, mat[n]);
+/* ---- combine: crc(A || B) from crc(A), crc(B) and len(B), by multiplying with x^(8 len(B)) in GF(2)[x]/P (zlib's method: one
+ * multiplication per set bit of len(B), with a table of x^(2^k) mod P) ---- */
+static inline uint32_t hz_multmodp(uint32_t a, uint32_t b) { /* a * b mod P, reflected bit order */
+    uint32_t m = (uint32_t)1 << 31, p = 0;
+    for (;;) {
+        if (a & m) { p ^= b; if ((a & (m - 1)) == 0) break; }
+        m >>= 1;
+        b = b & 1 ? (b >> 1) ^ HZ_CRC_POLY : b >> 1;
+    }
+    return p;
 }
 static inline uint32_t hz_crc_combine(uint32_t crc1, uint32_t crc2, size_t len2) {
-    uint32_t even[32], odd[32];
-    if (len2 == 0) return crc1;
-    odd[0] = HZ_CRC_POLY;
-    uint32_t row = 1;
-    for (int n = 1; n < 32; n++) { odd[n] = row; row <<= 1; }
-    hz_gf2_square(even, odd);
-    hz_gf2_square(odd, even);
-    do {
-        hz_gf2_square(even, odd);
-        if (len2 & 1) crc1 = hz_gf2_times(even, crc1);
-        len2 >>= 1;
-        if (len2 == 0) break;
-        hz_gf2_square(odd, even);
-        if (len2 & 1) crc1 = hz_gf2_times(odd, crc1);
-        len2 >>= 1;
-    } while (len2 != 0);
-    return crc1 ^ crc2;
+    static uint32_t x2n[64]; /* x^(2^k) mod P */
+    if (!x2n[0]) { uint32_t p = (uint32_t)1 << 30; for (int k = 0; k < 64; k++) { x2n[k] = p; p = hz_multmodp(p, p); } }
+    uint32_t p = (uint32_t)1 << 31; /* x^0 */
+    for (unsigned k = 3; len2; len2 >>= 1, k++) if (len2 & 1) p = hz_multmodp(x2n[k & 63], p);
+    return hz_multmodp(p, crc1) ^ crc2;
 }
 
 #if defined(__ARM_FEATURE_CRC32)
