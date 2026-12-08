@@ -400,11 +400,9 @@ static int eval_modes(imgbuf *B, size_t m, unsigned w, unsigned maxv, uint16_t *
             imgbuf_free(&T);
         }
         double rawbits; hist_of(sym, cx, tm, h, &rawbits);
-        if (getenv("HZ_DEBUG2")) { double mb = 1e300; for (unsigned cs = 0; cs < 3; cs++) for (unsigned u = 0; u < 2; u++) { double b = est_bits(h, rawbits, cs, u); if (b < mb) mb = b; } fprintf(stderr, "hz:   mode %u est %.0f\n", mode, mb / 8); }
         for (unsigned cs = 0; cs < 3; cs++)
             for (unsigned u = 0; u < 2; u++) {
                 double b = est_bits(h, rawbits, cs, u) * (mode == 4 ? 1.015 : mode == 3 ? 1.004 : 1.0);
-                if (getenv("HZ_FORCEMODE") && (unsigned)atoi(getenv("HZ_FORCEMODE")) != mode) b *= 10;
                 if (b < *bbits) { *bbits = b; *bmode = mode; *bcs = cs; *bic = u; }
             }
     }
