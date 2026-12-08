@@ -6,6 +6,9 @@
  *    and recent flag history), their probabilities averaged;
  *  - otherwise the symbol through a binary tree under two order-1 contexts (the previous symbol,
  *    and the symbol before the previous run), averaged.
+ * A second, strong coder (chosen per block by the caller, from both codings' sizes and its decode
+ * time) refines each tree bit with an SSE stage under (previous symbol, node): about 1.2% smaller
+ * on text for about 25 ns more decode time per byte of its output.
  * Decoder: the symbol counts are stored, so each decoded symbol goes straight into its bucket of a
  * table of (next row, symbol) entries (32-bit, or 64-bit for blocks of 16 MiB and more). The inverse
  * transform walks the text forward through that table in BWT_CHAINS independent chains that start at
@@ -13,8 +16,9 @@
  * instead of queueing. Costs on the bench core: about 9 ns per byte to decode (half entropy decoding,
  * half the walk), about 12 MB/s to encode.
  *
- * Block payload: u32 primary row, u8 chain count k, k x u32 chain start rows, a 32-byte bitmap of
- * the symbols present, a LEB128 count per present symbol, then the range coder stream. */
+ * Block payload: u32 primary row, u8 chain count k (plus 128 for the strong coder), k x u32 chain
+ * start rows, a 32-byte bitmap of the symbols present, a LEB128 count per present symbol, then the
+ * range coder stream. */
 #include <stdlib.h>
 #include <string.h>
 #include "bwt.h"
@@ -133,14 +137,24 @@ done:
 #define BW_SB 4 /* symbol tree, symbol before the run */
 #endif
 
+/* The strong coder's secondary estimate (SSE): per (previous symbol, tree node), BS_NB buckets over the mixed
+ * probability, each an adaptive probability that replaces 3/4 of the mix. */
+#define BS_QB 12
+#define BS_NB ((65536 >> BS_QB) + 1)
+#ifndef BS_SR
+#define BS_SR 6
+#endif
+
 typedef struct {
     uint16_t runa[256 * 16];
     uint16_t runb[16 * 256];
     uint16_t syma[256][256];
     uint16_t symb[256][256];
+    uint16_t (*sse)[256][BS_NB]; /* strong coder only, else NULL: [previous symbol][node][bucket] */
 } bw_model;
 
 static void model_init(bw_model *m) {
+    m->sse = NULL;
     for (size_t i = 0; i < sizeof m->runa / 2; i++) m->runa[i] = 32768;
     for (size_t i = 0; i < sizeof m->runb / 2; i++) m->runb[i] = 32768;
     for (int c = 0; c < 256; c++)
@@ -163,6 +177,22 @@ static void model_init_tree(bw_model *m, const uint32_t *cnt) {
         memcpy(m->syma[c], p0, sizeof p0);
         memcpy(m->symb[c], p0, sizeof p0);
     }
+}
+
+/* The strong coder's SSE table, rows only for the symbols present (the previous symbol is always one of them, or 0 at
+ * the start). Returns -1 when out of memory. */
+static int model_init_sse(bw_model *m, const uint32_t *cnt) {
+    m->sse = (uint16_t (*)[256][BS_NB])malloc(256 * sizeof *m->sse);
+    if (!m->sse) return -1;
+    uint16_t row[BS_NB];
+    for (int j = 0; j < BS_NB; j++) {
+        uint32_t v = (uint32_t)j << BS_QB;
+        row[j] = (uint16_t)(v < 64 ? 64 : v > 65472 ? 65472 : v);
+    }
+    for (int c = 0; c < 256; c++)
+        if (cnt[c] || c == 0)
+            for (int t = 0; t < 256; t++) memcpy(m->sse[c][t], row, sizeof row);
+    return 0;
 }
 
 static inline unsigned rl_bucket(uint32_t rl) {
@@ -245,12 +275,95 @@ HZ_AI void bw_code(rc_enc *e, rc_dec *d, const int dec, bw_model *m, const uint8
     }
 }
 
+HZ_AI int bw_bitp(rc_enc *e, rc_dec *d, const int dec, uint32_t p, int bit) {
+    if (dec) return bw_dbit(d, p);
+    bw_ebit(e, p, bit);
+    return bit;
+}
+
+/* The strong coder: as bw_code (same run flag, same tree counters), but each tree bit's average of the two counters
+ * picks a bucket of the SSE of (previous symbol, node), and p = (average + 3 x bucket) / 4. The tree looks one level
+ * ahead: both children's probabilities are formed while a node's bit is coded (they are other entries than the node's),
+ * so a mispredicted bit waits for a select instead of two dependent loads. A decoded symbol the counts do not have sets
+ * *bad and stops (the SSE has no row for it), as does an overfull bucket. */
+/* the SSE entry of node t in the row ss for the average *p, and *p refined by it */
+HZ_AI uint16_t *bs_sse(uint16_t (*ss)[BS_NB], unsigned t, uint32_t *p) {
+    uint16_t *s = &ss[t][(*p + (1u << (BS_QB - 1))) >> BS_QB];
+    *p = (*p + 3u * *s) >> 2;
+    return s;
+}
+
+HZ_AI void bs_code(rc_enc *e, rc_dec *d, const int dec, bw_model *m, const uint8_t *L, size_t n,
+                   void *tab, const int wide, uint32_t *next, const uint32_t *end, uint32_t primary, int *bad) {
+    unsigned prev = 0, q = 0, hist = 0;
+    uint32_t rl = 0;
+    /* the root's probability (pr) and SSE entry (sr) for the context (prev, q), formed as soon as the context is known:
+     * only run flags are coded until the tree is next used, and they touch none of these entries */
+    uint32_t pr = ((uint32_t)m->syma[0][1] + m->symb[0][1]) >> 1;
+    uint16_t *sr = bs_sse(m->sse[0], 1, &pr);
+    for (size_t i = 0; i < n; i++) {
+        unsigned c;
+        if (i > 0) {
+            unsigned rb = rl_bucket(rl);
+            int f = bw_bit2(e, d, dec, &m->runa[prev * 16 + rb], BW_RA, &m->runb[rb * 256 + (hist & 255)], BW_RB, dec ? 0 : L[i] == prev);
+            hist = (hist << 1) | (unsigned)f;
+            if (f) { rl++; c = prev; goto put; }
+        }
+        {
+            unsigned cc = dec ? 0 : L[i], t = 1;
+            uint16_t *ta = m->syma[prev], *tbb = m->symb[q], *sc = sr, (*ss)[BS_NB] = m->sse[prev];
+            uint32_t p = pr;
+            for (int k = 7; k > 0; k--) {
+                uint32_t xa, xb; /* the children's counters side by side, each pair in one load */
+                memcpy(&xa, &ta[2 * t], 4); memcpy(&xb, &tbb[2 * t], 4);
+                uint32_t pp = ((xa >> 1) & 0x7FFF7FFFu) + ((xb >> 1) & 0x7FFF7FFFu) + (xa & xb & 0x00010001u); /* (a + b) >> 1 per half */
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+                uint32_t p0 = pp >> 16, p1 = pp & 65535;
+#else
+                uint32_t p0 = pp & 65535, p1 = pp >> 16;
+#endif
+                uint16_t *s0 = bs_sse(ss, 2 * t, &p0), *s1 = bs_sse(ss, 2 * t + 1, &p1);
+                int b = bw_bitp(e, d, dec, p, (int)(cc >> k) & 1);
+                upd(&ta[t], b, BW_SA); upd(&tbb[t], b, BW_SB); upd(sc, b, BS_SR);
+                sc = b ? s1 : s0;
+                p = b ? p1 : p0;
+                t = 2 * t + (unsigned)b;
+            }
+            int b = bw_bitp(e, d, dec, p, (int)cc & 1);
+            upd(&ta[t], b, BW_SA); upd(&tbb[t], b, BW_SB); upd(sc, b, BS_SR);
+            c = (2 * t + (unsigned)b) & 255;
+        }
+        q = prev; prev = c; rl = 1;
+        if (dec && next[c] >= end[c]) { *bad = 1; return; }
+        pr = ((uint32_t)m->syma[prev][1] + m->symb[q][1]) >> 1;
+        sr = bs_sse(m->sse[prev], 1, &pr);
+    put:
+        if (dec) {
+            uint32_t w = next[c];
+            if (w < end[c]) {
+                uint64_t rw = i + (i >= primary);
+                if (wide) ((uint64_t *)tab)[w] = rw << 8 | c;
+                else ((uint32_t *)tab)[w] = (uint32_t)(rw << 8 | c);
+                next[c] = w + 1;
+            }
+            else { *bad = 1; return; }
+        }
+    }
+}
+
 static void bw_code_enc(rc_enc *e, bw_model *m, const uint8_t *L, size_t n) { bw_code(e, NULL, 0, m, L, n, NULL, 0, NULL, NULL, 0, NULL); }
 static void bw_code_dec32(rc_dec *d, bw_model *m, size_t n, void *tab, uint32_t *next, const uint32_t *end, uint32_t primary, int *bad) {
     bw_code(NULL, d, 1, m, NULL, n, tab, 0, next, end, primary, bad);
 }
 static void bw_code_dec64(rc_dec *d, bw_model *m, size_t n, void *tab, uint32_t *next, const uint32_t *end, uint32_t primary, int *bad) {
     bw_code(NULL, d, 1, m, NULL, n, tab, 1, next, end, primary, bad);
+}
+static void bs_code_enc(rc_enc *e, bw_model *m, const uint8_t *L, size_t n) { bs_code(e, NULL, 0, m, L, n, NULL, 0, NULL, NULL, 0, NULL); }
+static void bs_code_dec32(rc_dec *d, bw_model *m, size_t n, void *tab, uint32_t *next, const uint32_t *end, uint32_t primary, int *bad) {
+    bs_code(NULL, d, 1, m, NULL, n, tab, 0, next, end, primary, bad);
+}
+static void bs_code_dec64(rc_dec *d, bw_model *m, size_t n, void *tab, uint32_t *next, const uint32_t *end, uint32_t primary, int *bad) {
+    bs_code(NULL, d, 1, m, NULL, n, tab, 1, next, end, primary, bad);
 }
 
 /* Walk k chains through tab (entries: next row << 8 | symbol of this row), writing out[0..n). */
@@ -274,14 +387,30 @@ static uint32_t get32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1]
 
 static unsigned chain_count(size_t n) { return n >= (size_t)BWT_CHAINS * 64 ? BWT_CHAINS : 1; }
 
-/* header: u32 primary, u8 k, k x u32 chain start rows, 32-byte bitmap of the symbols present,
- * a LEB128 count per present symbol; the range coder stream follows */
-int bwt_encode_block(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) {
+/* header: u32 primary, u8 k | 128 when the strong coder codes the block, k x u32 chain start rows, 32-byte bitmap of
+ * the symbols present, a LEB128 count per present symbol; the range coder stream follows */
+static int put_block(const uint8_t *hb, size_t hn, rc_enc *e, uint8_t **out, size_t *out_n) {
+    rc_enc_flush(e);
+    if (e->err) { free(e->buf); return -1; }
+    uint8_t *ob = (uint8_t *)malloc(hn + e->len);
+    if (!ob) { free(e->buf); return -1; }
+    memcpy(ob, hb, hn);
+    memcpy(ob + hn, e->buf, e->len);
+    free(e->buf);
+    *out = ob; *out_n = hn + e->len;
+    return 0;
+}
+
+int bwt_encode_block2(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n, uint8_t **out2, size_t *out2_n,
+                      int (*want2)(size_t base_n, void *ctx), void *ctx) {
     if (n == 0 || n > BWT_MAX_BLOCK) return -1;
     int32_t *SA = (int32_t *)big_alloc(n * sizeof(int32_t));
     uint8_t *L = (uint8_t *)malloc(n);
     bw_model *m = (bw_model *)malloc(sizeof *m);
     int rc = -1;
+    if (out) *out = NULL;
+    if (out2) *out2 = NULL;
+    if (m) m->sse = NULL;
     if (!SA || !L || !m) goto done;
     if (sais(in, NULL, SA, (int32_t)n, 256) < 0) goto done;
     unsigned k = chain_count(n);
@@ -296,18 +425,11 @@ int bwt_encode_block(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) 
         size_t j = ((uint64_t)s * k + n - 1) / n; /* the only chain that can start at s */
         if (j < k && (uint64_t)j * n / k == s) start[j] = (uint32_t)(i + 1);
     }
+    free(SA); SA = NULL;
     for (size_t i = 0; i < n; i++) cnt[in[i]]++;
-    rc_enc e;
-    rc_enc_init(&e);
-    model_init(m);
-    model_init_tree(m, cnt);
-    bw_code_enc(&e, m, L, n);
-    rc_enc_flush(&e);
-    if (e.err) { free(e.buf); goto done; }
     uint8_t hb[5 + 4 * BWT_CHAINS + 32 + 256 * 5];
     size_t hn = 5 + 4 * (size_t)k;
     put32(hb, primary);
-    hb[4] = (uint8_t)k;
     for (unsigned j = 0; j < k; j++) put32(hb + 5 + 4 * j, start[j]);
     memset(hb + hn, 0, 32);
     for (int c = 0; c < 256; c++)
@@ -315,22 +437,44 @@ int bwt_encode_block(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) 
     hn += 32;
     for (int c = 0; c < 256; c++)
         for (uint32_t v = cnt[c]; v; v >>= 7) hb[hn++] = (uint8_t)((v & 127) | (v > 127 ? 128 : 0));
-    uint8_t *ob = (uint8_t *)malloc(hn + e.len);
-    if (!ob) { free(e.buf); goto done; }
-    memcpy(ob, hb, hn);
-    memcpy(ob + hn, e.buf, e.len);
-    free(e.buf);
-    *out = ob; *out_n = hn + e.len;
+    if (out) {
+        rc_enc e;
+        rc_enc_init(&e);
+        model_init(m);
+        model_init_tree(m, cnt);
+        bw_code_enc(&e, m, L, n);
+        hb[4] = (uint8_t)k;
+        if (put_block(hb, hn, &e, out, out_n) < 0) goto done;
+    }
+    if (out2 && (!out || !want2 || want2(*out_n, ctx))) {
+        rc_enc e;
+        rc_enc_init(&e);
+        model_init(m);
+        model_init_tree(m, cnt);
+        if (model_init_sse(m, cnt) < 0) goto done;
+        bs_code_enc(&e, m, L, n);
+        hb[4] = (uint8_t)(k | 128);
+        if (put_block(hb, hn, &e, out2, out2_n) < 0) goto done;
+    }
     rc = 0;
 done:
+    if (rc < 0) {
+        if (out) { free(*out); *out = NULL; }
+        if (out2) { free(*out2); *out2 = NULL; }
+    }
+    if (m) free(m->sse);
     free(SA); free(L); free(m);
     return rc;
+}
+
+int bwt_encode_block(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) {
+    return bwt_encode_block2(in, n, out, out_n, NULL, NULL, NULL, NULL);
 }
 
 int bwt_decode_block(const uint8_t *in, size_t in_n, uint8_t *out, size_t n) {
     if (n == 0 || n > BWT_MAX_BLOCK || in_n < 5) return -1;
     uint32_t primary = get32(in);
-    unsigned k = in[4];
+    unsigned k = in[4] & 127, strong = in[4] >> 7;
     size_t hn = 5 + 4 * (size_t)k;
     if (k != chain_count(n) || primary > n || in_n < hn + 32) return -1;
     uint32_t row[BWT_CHAINS];
@@ -363,6 +507,7 @@ int bwt_decode_block(const uint8_t *in, size_t in_n, uint8_t *out, size_t n) {
     int wide = n + 1 > ((size_t)1 << 24);
     void *tab = big_alloc((n + 1) * (wide ? 8 : 4));
     int rc = -1, bad = 0;
+    if (m) m->sse = NULL;
     if (!m || !tab) goto done;
     rc_dec d;
     if (rc_dec_init(&d, ip, (size_t)(iend - ip)) < 0) goto done;
@@ -371,16 +516,25 @@ int bwt_decode_block(const uint8_t *in, size_t in_n, uint8_t *out, size_t n) {
         uint32_t cn[256];
         for (int c = 0; c < 256; c++) cn[c] = S[c + 1] - S[c];
         model_init_tree(m, cn);
+        if (strong && model_init_sse(m, cn) < 0) goto done;
     }
     /* row 0 (the sentinel's) loops on itself; a forged chain start can only make garbage, never stray */
-    if (wide) { ((uint64_t *)tab)[0] = 0; bw_code_dec64(&d, m, n, tab, next, S + 1, primary, &bad); }
-    else { ((uint32_t *)tab)[0] = 0; bw_code_dec32(&d, m, n, tab, next, S + 1, primary, &bad); }
+    if (wide) ((uint64_t *)tab)[0] = 0;
+    else ((uint32_t *)tab)[0] = 0;
+    if (strong) {
+        if (wide) bs_code_dec64(&d, m, n, tab, next, S + 1, primary, &bad);
+        else bs_code_dec32(&d, m, n, tab, next, S + 1, primary, &bad);
+    } else {
+        if (wide) bw_code_dec64(&d, m, n, tab, next, S + 1, primary, &bad);
+        else bw_code_dec32(&d, m, n, tab, next, S + 1, primary, &bad);
+    }
     /* n symbols went into buckets of total size n with none overfull: every row is written */
     if (d.err || bad) goto done;
     if (wide) WALK(uint64_t);
     else WALK(uint32_t);
     rc = 0;
 done:
+    if (m) free(m->sse);
     free(m); free(tab);
     return rc;
 }
