@@ -514,6 +514,22 @@ static size_t trial_sz(const uint8_t *s, size_t n) {
     return on + 12;
 }
 static size_t bsz(const bufw *b) { return b->n ? trial_sz(b->p, b->n) : 0; }
+/* the cheaper of a quick LZ pass and the order-0 cost of each of the planes (what the static back end would pay) */
+static size_t pcost(const bufw *b, unsigned planes) {
+    if (!b->n) return 0;
+    size_t lz = trial_sz(b->p, b->n);
+    if (!planes || b->n % planes) return lz;
+    size_t m = b->n / planes;
+    uint32_t h[256];
+    double bits = 0;
+    for (unsigned p = 0; p < planes; p++) {
+        memset(h, 0, sizeof h);
+        for (size_t i = 0; i < m; i++) h[b->p[p * m + i]]++;
+        for (unsigned s = 0; s < 256; s++) if (h[s]) bits -= h[s] * log2((double)h[s] / (double)m);
+    }
+    size_t est = (size_t)(bits / 8.0) + 24 * planes + 12;
+    return est < lz ? est : lz;
+}
 
 #define SAMPLE_BYTES 16384
 static size_t sample_rows(const cview *v) {
@@ -643,18 +659,20 @@ static int choose_form(const cview *v, col_t *c, const keyring *kr, int allow_ke
     d->cost = d->tcost = tt;
     if (fm == 3) return 0;
     if (isnum) {
+        /* candidates: absolute, delta, delta to the earlier numeric column that suits best by the planes' order-0 cost */
         size_t m = 0;
         unsigned w;
         uint64_t *z = num_values(c, R, M_ABS, NULL, &m);
         if (!z) return -1;
-        double best = planes_bits(z, m, &w);
+        double hbest = planes_bits(z, m, &w);
         free(z);
         z = num_values(c, R, M_DELTA, NULL, &m);
         if (!z) return -1;
-        double bd = planes_bits(z, m, &w);
+        double hd = planes_bits(z, m, &w);
         free(z);
-        int mode = M_ABS, keyslot = -1;
-        if (bd < best * 0.97) { best = bd; mode = M_DELTA; }
+        if (hd < hbest) hbest = hd;
+        int keyslot = -1;
+        double hk = hbest * 0.9;
         for (unsigned q = 1; allow_key && q <= 7 && q <= kr->ncol; q++) {
             unsigned s = (kr->ncol - q) & 7;
             if (kr->colid[s] == 255 || kr->ring[s].S != c->S || kr->ring[s].dt != c->dt) continue;
@@ -662,23 +680,29 @@ static int choose_form(const cview *v, col_t *c, const keyring *kr, int allow_ke
             if (!z) return -1;
             double bk = planes_bits(z, m, &w);
             free(z);
-            if (bk < best * 0.9) { best = bk; mode = M_KEY; keyslot = (int)s; }
+            if (bk < hk) { hk = bk; keyslot = (int)s; }
         }
-        numst ns; memset(&ns, 0, sizeof ns);
-        if (num_build(v, c, rs, mode, keyslot >= 0 ? &kr->ring[keyslot] : NULL, &ns) < 0) { numst_free(&ns); return -1; }
-        size_t st = bsz(&ns.val) + bsz(&ns.cls) + bsz(&ns.scl) + bsz(&ns.strs);
-        numst_free(&ns);
+        int cm[3] = { M_ABS, M_DELTA, keyslot >= 0 ? M_KEY : -1 };
+        size_t bestst = (size_t)-1; int bestmode = M_ABS;
+        for (int q = 0; q < 3; q++) {
+            if (cm[q] < 0) continue;
+            numst ns; memset(&ns, 0, sizeof ns);
+            if (num_build(v, c, rs, cm[q], cm[q] == M_KEY ? &kr->ring[keyslot] : NULL, &ns) < 0) { numst_free(&ns); return -1; }
+            size_t st = pcost(&ns.val, ns.w) + pcost(&ns.cls, 1) + pcost(&ns.scl, 1) + bsz(&ns.strs);
+            numst_free(&ns);
 #ifdef CSVT_DEBUG
-        if (getenv("HZ_CSVT_V")) fprintf(stderr, "col %u num mode %d S %u nnum %zu/%zu sample typed %zu text %zu\n", v->j, mode, c->S, c->nnum, R, st, tt);
+            if (getenv("HZ_CSVT_V")) fprintf(stderr, "col %u num mode %d S %u nnum %zu/%zu sample typed %zu text %zu\n", v->j, cm[q], c->S, c->nnum, R, st, tt);
 #endif
-        if (fm == 1 || st < tt) { d->form = F_NUM; d->mode = mode; d->keyslot = keyslot; d->cost = st; }
+            if (st < bestst) { bestst = st; bestmode = cm[q]; }
+        }
+        if (fm == 1 || bestst < tt) { d->form = F_NUM; d->mode = bestmode; d->keyslot = bestmode == M_KEY ? keyslot : -1; d->cost = bestst; }
         return 0;
     }
     dictst ds; memset(&ds, 0, sizeof ds);
     int dr = dict_build(v, rs, &ds);
     if (dr < 0) { dictst_free(&ds); return -1; }
     if (dr == 1 && (fm == 1 || ds.card * 2 <= rs)) {
-        size_t st = bsz(&ds.dict) + bsz(&ds.idx);
+        size_t st = bsz(&ds.dict) + pcost(&ds.idx, ds.w);
 #ifdef CSVT_DEBUG
         if (getenv("HZ_CSVT_V")) fprintf(stderr, "col %u dict card %u sample typed %zu text %zu\n", v->j, ds.card, st, tt);
 #endif
