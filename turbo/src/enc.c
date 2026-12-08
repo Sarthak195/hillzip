@@ -30,7 +30,7 @@ static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONI
 #define T_SS 7 /* step grows by one every 2^T_SS literals since the last match */
 #endif
 #ifndef T_SB
-#define T_SB 14 /* a match shorter than 8 must save more than T_SB + log2(distance) bits over coding its bytes as literals (lower accepts more short matches: faster to find, slower to decode) */
+#define T_SB 15 /* a match shorter than 8 must save more than T_SB + log2(distance) bits over coding its bytes as literals (lower accepts more short matches: faster to find, slower to decode) */
 #endif
 #ifndef T_RJ
 #define T_RJ 1 /* extra bytes skipped after a short match was rejected (the next position mostly finds the same match again, shifted) */
