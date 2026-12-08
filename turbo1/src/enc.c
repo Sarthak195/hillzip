@@ -92,30 +92,43 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint8_t *lit
     while (ip < ilimit) {
         const uint8_t *mp;
         uint32_t mlen, ofv;
-        for (;;) {
+        for (;;) { /* two positions per round: ip and ip + 1 */
             PCNT(cn_it);
             const uint32_t pos = (uint32_t)(ip - base);
-            const uint64_t v = rd64(ip);
-            const uint32_t t6 = TAG6(v), h = hashF(v);
-            const uint32_t ent = T[h];
-            T[h] = (pos & PMASK) | t6 << 26;
-            if (pos + 1 >= rep0 && rd32(ip + 1) == rd32(ip + 1 - rep0)) { /* repeat offset at the next byte */
+            const uint64_t v0 = rd64(ip), v1 = rd64(ip + 1);
+            const uint32_t h0 = hashF(v0), h1 = hashF(v1), g0 = TAG6(v0), g1 = TAG6(v1);
+            const uint32_t e0 = T[h0];
+            T[h0] = (pos & PMASK) | g0 << 26;
+            const uint32_t e1 = T[h1];
+            T[h1] = ((pos + 1) & PMASK) | g1 << 26;
+            if (pos + 1 >= rep0 && (uint32_t)v1 == rd32(ip + 1 - rep0)) { /* repeat offset at the next byte */
                 ip++;
                 mlen = 4 + count(ip + 4, ip + 4 - rep0, iend);
                 ofv = 0;
                 goto emit;
             }
-            if ((ent >> 26) == t6) {
-                const uint32_t d = (pos - ent) & PMASK;
-                if (d - 1u < pos && rd32(ip - d) == (uint32_t)v) { mp = ip - d; mlen = 4 + count(ip + 4, mp + 4, iend); break; }
+            if ((e0 >> 26) == g0) {
+                const uint32_t d = (pos - e0) & PMASK;
+                if (d - 1u < pos && rd32(ip - d) == (uint32_t)v0) { mp = ip - d; break; }
             }
-            ip += 1 + ((size_t)(ip - anchor) >> T_SS);
+            if ((e1 >> 26) == g1) {
+                const uint32_t d = (pos + 1 - e1) & PMASK;
+                if (d - 1u < pos + 1 && rd32(ip + 1 - d) == (uint32_t)v1) { ip++; mp = ip - d; break; }
+            }
+            ip += 2 + ((size_t)(ip - anchor) >> T_SS);
             if (ip >= ilimit) goto done;
         }
+        mlen = 4 + count(ip + 4, mp + 4, iend);
         if (anchor < ip) { /* extend backwards over the literals before the match */
             size_t maxb = (size_t)(ip - anchor), mb = (size_t)(mp - base);
             maxb = maxb < mb ? maxb : mb;
-            while (maxb && ip[-1] == mp[-1]) { ip--; mp--; mlen++; maxb--; }
+            if (mb >= 8) {
+                const uint64_t x = rd64(ip - 8) ^ rd64(mp - 8);
+                size_t k = x ? (size_t)(__builtin_clzll(x) >> 3) : 8;
+                k = k < maxb ? k : maxb;
+                ip -= k; mp -= k; mlen += (uint32_t)k; maxb -= k;
+                if (k == 8) while (maxb && ip[-1] == mp[-1]) { ip--; mp--; mlen++; maxb--; }
+            } else while (maxb && ip[-1] == mp[-1]) { ip--; mp--; mlen++; maxb--; }
         }
         {
             const uint32_t dist = (uint32_t)(ip - mp);
