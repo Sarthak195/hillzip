@@ -143,49 +143,87 @@ static void civil_from_days(int64_t z, int64_t *y, unsigned *m, unsigned *d) {
     *m = mp < 10 ? mp + 3 : mp - 9;
     *y = y0 + (*m <= 2);
 }
-static const unsigned DT_LEN[5] = { 0, 10, 19, 19, 20 };
+/* Formats of the date kinds: Y year (4 digits), M month, D day, h hour, m minute, s second (2 digits each); other characters
+ * are literals. The value is the day number (dates), the seconds since 1970-01-01 (date and time), or the seconds of the
+ * day (times). Years 1 to 9999, valid dates and times only. */
+#define DT_NKIND 14
+static const char *const DT_FMT[DT_NKIND + 1] = { "", "YYYY-MM-DD", "YYYY-MM-DD hh:mm:ss", "YYYY-MM-DDThh:mm:ss", "YYYY-MM-DDThh:mm:ssZ",
+    "YYYY-MM-DD hh:mm", "MM/DD/YYYY", "DD/MM/YYYY", "YYYY/MM/DD", "DD-MM-YYYY", "YYYYMMDD", "hh:mm:ss", "hh:mm", "MM/DD/YYYY hh:mm:ss", "DD/MM/YYYY hh:mm:ss" };
+static unsigned DT_LEN[DT_NKIND + 1];
+static int dt_init_done;
+static void dt_init(void) {
+    if (dt_init_done) return;
+    for (unsigned k = 1; k <= DT_NKIND; k++) DT_LEN[k] = (unsigned)strlen(DT_FMT[k]);
+    dt_init_done = 1;
+}
 static int dig2(const uint8_t *p, unsigned *v) { if (p[0] < '0' || p[0] > '9' || p[1] < '0' || p[1] > '9') return 0; *v = (unsigned)(p[0] - '0') * 10 + (unsigned)(p[1] - '0'); return 1; }
 static int classify_dt(const uint8_t *p, size_t len, unsigned kind, int64_t *val) {
     if (!len) return CL_EMPTY;
+    dt_init();
     if (len != DT_LEN[kind]) return CL_STR;
-    unsigned y1, y2, mo, d, hh = 0, mi = 0, ss = 0;
-    if (!dig2(p, &y1) || !dig2(p + 2, &y2) || p[4] != '-' || !dig2(p + 5, &mo) || p[7] != '-' || !dig2(p + 8, &d)) return CL_STR;
-    unsigned y = y1 * 100 + y2;
-    if (y < 1 || mo < 1 || mo > 12 || d < 1) return CL_STR;
-    static const unsigned dim[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
-    unsigned md = dim[mo - 1] + (mo == 2 && (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)));
-    if (d > md) return CL_STR;
-    int64_t days = days_from_civil(y, mo, d);
-    if (kind == 1) { *val = days; return CL_NUM; }
-    if (p[10] != (kind == 2 ? ' ' : 'T') || !dig2(p + 11, &hh) || p[13] != ':' || !dig2(p + 14, &mi) || p[16] != ':' || !dig2(p + 17, &ss)) return CL_STR;
-    if (kind == 4 && p[19] != 'Z') return CL_STR;
+    const char *f = DT_FMT[kind];
+    unsigned y = 0, mo = 1, d = 1, hh = 0, mi = 0, ss = 0, t;
+    int hasd = 0, hast = 0;
+    for (size_t i = 0; i < len;) {
+        switch (f[i]) {
+        case 'Y': { unsigned a, b; if (!dig2(p + i, &a) || !dig2(p + i + 2, &b)) return CL_STR; y = a * 100 + b; i += 4; hasd = 1; break; }
+        case 'M': if (!dig2(p + i, &mo)) return CL_STR; i += 2; break;
+        case 'D': if (!dig2(p + i, &d)) return CL_STR; i += 2; break;
+        case 'h': if (!dig2(p + i, &hh)) return CL_STR; i += 2; hast = 1; break;
+        case 'm': if (!dig2(p + i, &mi)) return CL_STR; i += 2; break;
+        case 's': if (!dig2(p + i, &ss)) return CL_STR; i += 2; break;
+        default: if (p[i] != (uint8_t)f[i]) return CL_STR; i++; break;
+        }
+    }
+    (void)t;
     if (hh > 23 || mi > 59 || ss > 59) return CL_STR;
-    *val = days * 86400 + (int64_t)(hh * 3600 + mi * 60 + ss);
+    if (hasd) {
+        static const unsigned dim[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+        if (y < 1 || mo < 1 || mo > 12 || d < 1) return CL_STR;
+        unsigned md = dim[mo - 1] + (mo == 2 && (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)));
+        if (d > md) return CL_STR;
+        int64_t days = days_from_civil(y, mo, d);
+        *val = hast ? days * 86400 + (int64_t)(hh * 3600 + mi * 60 + ss) : days;
+    } else *val = (int64_t)(hh * 3600 + mi * 60 + ss);
     return CL_NUM;
 }
-/* writes the field of value v; returns its length, or 0 when v is not a valid date of that kind */
+/* writes the field of value v; returns its length, or 0 when v is not a valid value of that kind */
 static size_t fmt_dt(uint8_t *out, int64_t v, unsigned kind) {
-    int64_t days = v, y;
-    unsigned sod = 0, m, d;
-    if (kind != 1) { days = v >= 0 ? v / 86400 : -((-v + 86399) / 86400); sod = (unsigned)(v - days * 86400); }
-    if (days < -719162 || days > 2932896) return 0; /* years 1 to 9999 */
-    civil_from_days(days, &y, &m, &d);
-    if (y < 1 || y > 9999) return 0;
-    out[0] = (uint8_t)('0' + y / 1000); out[1] = (uint8_t)('0' + y / 100 % 10); out[2] = (uint8_t)('0' + y / 10 % 10); out[3] = (uint8_t)('0' + y % 10);
-    out[4] = '-'; out[5] = (uint8_t)('0' + m / 10); out[6] = (uint8_t)('0' + m % 10); out[7] = '-'; out[8] = (uint8_t)('0' + d / 10); out[9] = (uint8_t)('0' + d % 10);
-    if (kind == 1) return 10;
+    dt_init();
+    const char *f = DT_FMT[kind];
+    int hasd = 0, hast = 0;
+    for (const char *q = f; *q; q++) { hasd |= *q == 'Y'; hast |= *q == 'h'; }
+    int64_t days = 0, y = 0;
+    unsigned sod = 0, m = 1, d = 1;
+    if (hasd) {
+        days = v;
+        if (hast) { days = v >= 0 ? v / 86400 : -((-v + 86399) / 86400); sod = (unsigned)(v - days * 86400); }
+        if (days < -719162 || days > 2932896) return 0; /* years 1 to 9999 */
+        civil_from_days(days, &y, &m, &d);
+        if (y < 1 || y > 9999) return 0;
+    } else {
+        if (v < 0 || v > 86399) return 0;
+        sod = (unsigned)v;
+    }
     unsigned hh = sod / 3600, mi = sod / 60 % 60, ss = sod % 60;
-    out[10] = kind == 2 ? ' ' : 'T';
-    out[11] = (uint8_t)('0' + hh / 10); out[12] = (uint8_t)('0' + hh % 10); out[13] = ':';
-    out[14] = (uint8_t)('0' + mi / 10); out[15] = (uint8_t)('0' + mi % 10); out[16] = ':';
-    out[17] = (uint8_t)('0' + ss / 10); out[18] = (uint8_t)('0' + ss % 10);
-    if (kind == 4) { out[19] = 'Z'; return 20; }
-    return 19;
+    size_t o = 0;
+    for (const char *q = f; *q;) {
+        switch (*q) {
+        case 'Y': out[o] = (uint8_t)('0' + y / 1000); out[o + 1] = (uint8_t)('0' + y / 100 % 10); out[o + 2] = (uint8_t)('0' + y / 10 % 10); out[o + 3] = (uint8_t)('0' + y % 10); o += 4; q += 4; break;
+        case 'M': out[o] = (uint8_t)('0' + m / 10); out[o + 1] = (uint8_t)('0' + m % 10); o += 2; q += 2; break;
+        case 'D': out[o] = (uint8_t)('0' + d / 10); out[o + 1] = (uint8_t)('0' + d % 10); o += 2; q += 2; break;
+        case 'h': out[o] = (uint8_t)('0' + hh / 10); out[o + 1] = (uint8_t)('0' + hh % 10); o += 2; q += 2; break;
+        case 'm': out[o] = (uint8_t)('0' + mi / 10); out[o + 1] = (uint8_t)('0' + mi % 10); o += 2; q += 2; break;
+        case 's': out[o] = (uint8_t)('0' + ss / 10); out[o + 1] = (uint8_t)('0' + ss % 10); o += 2; q += 2; break;
+        default: out[o++] = (uint8_t)*q++; break;
+        }
+    }
+    return o;
 }
 
-/* ---- numbers with a fixed prefix and suffix (kind 5): prefix, digits (zero padded to at least W), suffix ---- */
+/* ---- numbers with a fixed prefix and suffix (kind 15): prefix, digits (zero padded to at least W), suffix ---- */
 typedef struct { uint8_t pre[24], suf[24]; unsigned prel, sufl, W; } affix;
-#define KIND_AFFIX 5
+#define KIND_AFFIX 15
 static unsigned ndigits(uint64_t v) { unsigned n = 1; while (v >= 10) { v /= 10; n++; } return n; }
 static int classify_af(const uint8_t *p, size_t len, const affix *af, int64_t *val) {
     if (!len) return CL_EMPTY;
@@ -331,7 +369,7 @@ static int parse_text(cx_t *cx) {
     }
     if (!bestd) return 0;
     cx->delim = bestd; cx->C = bestc;
-    if ((double)L * (bestc + 1) * 4.0 > 1.5e9) return 0;
+    if (L > 4000000 || (double)L * (bestc + 1) * 4.0 > 8e8) return 0; /* memory: the field offsets and the column analyses */
     cx->fst = (uint32_t *)malloc(L * (bestc + 1) * sizeof(uint32_t));
     cx->eo = (size_t *)malloc(L * sizeof(size_t)); cx->el = (size_t *)malloc(L * sizeof(size_t)); cx->eg = (size_t *)malloc(L * sizeof(size_t));
     if (!cx->fst || !cx->eo || !cx->el || !cx->eg) return -1;
@@ -731,17 +769,23 @@ static int choose_form(const cview *v, col_t *c, const keyring *kr, int allow_ke
     size_t R = v->n, rs = sample_rows(v);
     int fm = force_mode();
     int isnum = c->nnum >= 8 && c->nnum * 10 >= 9 * (R - c->nempty);
-    if (!isnum) { /* dates: the kind of the first non-empty field */
-        for (size_t i = 0; i < R; i++) {
-            size_t len = ve(v, i) - vs(v, i);
-            if (!len) continue;
-            unsigned kind = 0;
-            for (unsigned k = 1; k <= 4 && !kind; k++) { int64_t x; if (len == DT_LEN[k] && classify_dt(v->cx->in + vs(v, i), len, k, &x) == CL_NUM) kind = k; }
-            if (kind) {
-                col_analyse(v, c, kind);
-                isnum = c->nnum >= 8 && c->nnum * 10 >= 9 * (R - c->nempty);
+    if (!isnum) { /* dates: the kind that fits most of the first fields */
+        dt_init();
+        unsigned bestk = 0, bestn = 0;
+        for (unsigned k = 1; k <= DT_NKIND; k++) {
+            unsigned okn = 0, seen = 0;
+            for (size_t i = 0; i < R && seen < 32; i++) {
+                size_t len = ve(v, i) - vs(v, i);
+                if (!len) continue;
+                seen++;
+                int64_t x;
+                okn += len == DT_LEN[k] && classify_dt(v->cx->in + vs(v, i), len, k, &x) == CL_NUM;
             }
-            break;
+            if (okn > bestn) { bestn = okn; bestk = k; }
+        }
+        if (bestk && bestn >= 4) {
+            col_analyse(v, c, bestk);
+            isnum = c->nnum >= 8 && c->nnum * 10 >= 9 * (R - c->nempty);
         }
     }
     if ((!isnum || (c->dt == 0 && c->S == 0 && c->nnum * 100 < 99 * (R - c->nempty))) && R >= 8) { /* numbers with a prefix, suffix or zero padding */
@@ -1230,7 +1274,7 @@ int csvt_decode(const uint8_t *meta, size_t meta_n, const uint8_t *const *st, co
             if (mode == M_ABS) base = zz_dec(rd_var(&r), 0);
             uint64_t rn = rd_var(&r);
             unsigned w = rd_byte(&r);
-            if (r.bad || flags > 7 || S > 9 || dt > KIND_AFFIX || (dt && S) || mode > M_DIFF || s1 > 9 || s2 > 9 || w < 1 || w > 8 || rn > Rr) goto done;
+            if (r.bad || flags > 7 || S > 9 || (dt > DT_NKIND && dt != KIND_AFFIX) || (dt && S) || mode > M_DIFF || s1 > 9 || s2 > 9 || w < 1 || w > 8 || rn > Rr) goto done;
             if (mode >= M_KEY && (keyed || key >= j || !keyv[key])) goto done;
             if (mode >= M_PROD && (dt || key2 >= j || !keyv[key2])) goto done;
             if (si >= nst) goto done;
@@ -1295,7 +1339,7 @@ int csvt_decode(const uint8_t *meta, size_t meta_n, const uint8_t *const *st, co
             memset(&hf, 0, sizeof hf);
             if (r.bad || flags > 5 || (flags & 2) || L < 1 || L > 64) goto done;
             hf.L = L;
-            for (unsigned q = 0; q < L; q++) { hf.t[q] = (uint8_t)rd_byte(&r); if (hf.t[q] == '\n') goto done; hf.H += hf.t[q] == 0; }
+            for (unsigned q = 0; q < L && q < sizeof hf.t; q++) { hf.t[q] = (uint8_t)rd_byte(&r); if (hf.t[q] == '\n') goto done; hf.H += hf.t[q] == 0; }
             hf.upper = rd_byte(&r);
             uint64_t rn = rd_var(&r);
             hf.K = (hf.H + 1) / 2;
