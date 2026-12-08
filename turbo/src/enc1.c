@@ -1,6 +1,8 @@
-/* enc.c: turbo -1 encoder (turbo's format). Per block: a one-pass greedy parser (one small tagged hash table searched two positions
- * per round, repeat offset checks, step-ahead on stretches without matches), then literals (one Huffman table) and sequences (FSE)
- * are coded. */
+/* enc1.c: level 1 encoder (`hz c -1`, aimed at zstd -1; same format and decoder as the default level in enc.c). Per block: a one-pass
+ * greedy parser (one small tagged hash table searched two positions per round, repeat offset checks, step-ahead on stretches without
+ * matches), then literals (one Huffman table, lits_encode1) and sequences (FSE, seqs_encode1) are coded, and the output is handed to
+ * put() in pieces. Its knobs are F_* so they never clash with enc.c's T_*. */
+#undef _FORTIFY_SOURCE /* plain memcpy (the level 1 build had no fortified libc calls) */
 #include <stdio.h>
 #include <stdlib.h>
 #ifdef __linux__
@@ -10,10 +12,7 @@
 #ifdef T_PROF
 #include <time.h>
 static double tt[6]; static size_t cn_seq, cn_lit, cn_it, cn_lb, cn_sb, cn_raw;
-double tp[16], tp_t;
-double tnow(void);
 static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + (double)t.tv_nsec * 1e-9; }
-double tnow(void) { return now(); }
 #define TM(k, x) do { double t0_ = now(); x; tt[k] += now() - t0_; } while (0)
 #define PCNT(x) (x)++
 #else
@@ -33,14 +32,14 @@ double tnow(void) { return now(); }
 #ifndef F_KS
 #define F_KS 2 /* the position indexed after a match start */
 #endif
-#ifndef T_SS
-#define T_SS 6 /* step grows by one every 2^T_SS literals since the last match */
+#ifndef F_SS
+#define F_SS 6 /* step grows by one every 2^F_SS literals since the last match */
 #endif
-#ifndef T_SB
-#define T_SB 16 /* a match shorter than 8 must save more than T_SB + log2(distance) bits over coding its bytes as literals */
+#ifndef F_SB
+#define F_SB 16 /* a match shorter than 8 must save more than F_SB + log2(distance) bits over coding its bytes as literals */
 #endif
-#ifndef T_SBR
-#define T_SBR 8 /* the same at a repeat offset's distance: T_SBR bits */
+#ifndef F_SBR
+#define F_SBR 8 /* the same at a repeat offset's distance: F_SBR bits */
 #endif
 #ifndef F_PB
 #define F_PB 22 /* table entries: position modulo 2^F_PB (the window searched), and a tag in the other 32 - F_PB bits */
@@ -103,7 +102,7 @@ static inline void wild_copy(uint8_t *d, const uint8_t *s, size_t n) {
 
 /* A sequence and its value codes; fq counts the codes. */
 #define PUTSEQ(LL, ML, OFV) do { \
-        th_seq *const q_ = &seqs[nseq++]; \
+        th_seq1 *const q_ = &seqs[nseq++]; \
         const uint32_t l_ = (LL), m_ = (ML), o_ = (OFV), lc_ = vcode(l_), mc_ = vcode(m_), oc_ = of_code(o_); \
         q_->ll = l_; q_->ml = m_; q_->ofv = o_; q_->cl = (uint8_t)lc_; q_->cm = (uint8_t)mc_; q_->co = (uint8_t)oc_; \
         fq[0][lc_]++; fq[1][mc_]++; fq[2][oc_]++; \
@@ -112,7 +111,7 @@ static inline void wild_copy(uint8_t *d, const uint8_t *s, size_t n) {
 /* Parses [bs, be) into sequences and literals (tail literals included in lits). One hash table of F_MLS-byte keys (2^F_HLOG
  * entries), each entry tagged with 10 bits of the first 4 bytes, so most false candidates cost no data access. Greedy: the first
  * candidate worth coding is taken; the step grows on stretches without matches. */
-static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint32_t fq[NS][FSE_MAXALPHA], uint8_t *lits, uint32_t *nlits_out) {
+static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq1 *seqs, uint32_t fq[NS][FSE_MAXALPHA], uint8_t *lits, uint32_t *nlits_out) {
     const uint8_t *const base = e->base;
     const uint8_t *ip = base + bs, *anchor = ip, *const iend = base + be;
     const uint8_t *const ilimit = be - bs >= 16 ? iend - 8 : ip;
@@ -126,8 +125,8 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint32_t fq[
     while (ip < ilimit) {
         const uint8_t *mp;
         uint32_t mlen, ofv;
-        size_t step = 2; /* grows by one every 2^T_SS bytes without a match; kept apart so ip's update is a single add */
-        const uint8_t *nextinc = ip + ((size_t)1 << T_SS);
+        size_t step = 2; /* grows by one every 2^F_SS bytes without a match; kept apart so ip's update is a single add */
+        const uint8_t *nextinc = ip + ((size_t)1 << F_SS);
         for (;;) { /* two positions per round: ip and ip + 1 */
             PCNT(cn_it);
             const uint32_t pos = (uint32_t)(ip - base);
@@ -145,10 +144,10 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint32_t fq[
                 ofv = 0;
                 goto emit;
             }
-            /* the bits a short match must save: few at a repeat offset's distance (it is coded as that repeat), else T_SB + log2(distance) */
-#define MTHR(d) (((d) == rep0) | ((d) == rep1) | ((d) == rep2) ? T_SBR * 16 : T_SB * 16 + 16 * (31u - (uint32_t)__builtin_clz(d)))
+            /* the bits a short match must save: few at a repeat offset's distance (it is coded as that repeat), else F_SB + log2(distance) */
+#define MTHR(d) (((d) == rep0) | ((d) == rep1) | ((d) == rep2) ? F_SBR * 16 : F_SB * 16 + 16 * (31u - (uint32_t)__builtin_clz(d)))
             /* a candidate is taken when its first 8 bytes already make a match worth coding: a match shorter than 8 must save more than
-             * T_SB + log2(distance) bits over its bytes as literals (lb16: literal cost of the previous block), so most short false hits
+             * F_SB + log2(distance) bits over its bytes as literals (lb16: literal cost of the previous block), so most short false hits
              * are dropped here without leaving the loop */
             if ((e0 >> F_PB) == g0) {
                 const uint32_t d = (pos - e0) & PMASK;
@@ -173,7 +172,7 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint32_t fq[
                 }
             }
             ip += step;
-            if (UNLIKELY(ip >= nextinc)) { step++; nextinc += (size_t)1 << T_SS; }
+            if (UNLIKELY(ip >= nextinc)) { step++; nextinc += (size_t)1 << F_SS; }
             if (ip >= ilimit) goto done;
         }
         if (mlen == 8) mlen += count(ip + 8, mp + 8, iend);
@@ -233,15 +232,15 @@ done:
     return nseq;
 }
 
-static int emit_block(buf_t *ob, const uint8_t *lits, uint32_t nlits, const th_seq *seqs, uint32_t nseq, const uint32_t fq[NS][FSE_MAXALPHA], size_t *litbytes) {
+static int emit_block(buf_t *ob, const uint8_t *lits, uint32_t nlits, const th_seq1 *seqs, uint32_t nseq, const uint32_t fq[NS][FSE_MAXALPHA], size_t *litbytes) {
     size_t h = ob->n;
     unsigned lm, sm = 0;
     int le; if (buf_byte(ob, 0) || buf_varint(ob, nlits)) return -1;
     size_t l0 = ob->n;
-    TM(2, le = lits_encode(ob, lits, nlits, &lm)); if (le) return -1;
+    TM(2, le = lits_encode1(ob, lits, nlits, &lm)); if (le) return -1;
     *litbytes = ob->n - l0;
     if (buf_varint(ob, nseq)) return -1;
-    int se = 0; if (nseq) TM(3, se = seqs_encode(ob, seqs, nseq, fq, &sm)); if (se) return -1;
+    int se = 0; if (nseq) TM(3, se = seqs_encode1(ob, seqs, nseq, fq, &sm)); if (se) return -1;
     ob->p[h] = (uint8_t)(lm | sm << 2);
     return 0;
 }
@@ -258,7 +257,7 @@ static int put_raw(int (*put)(const void *, size_t), const uint8_t *p, size_t le
 #define OB_FLUSH ((size_t)1 << 18) /* the output buffer is handed to put() once it holds this much: it stays small and cache-hot */
 #endif
 
-int th_compress(const uint8_t *in, size_t n, int (*put)(const void *, size_t)) {
+int th_compress1(const uint8_t *in, size_t n, int (*put)(const void *, size_t)) {
     buf_t ob = { 0, 0, 0, 0 };
     if (n == 0) return 0;
     if (n > 0xFFFFFFF0u) return -1;
@@ -267,15 +266,15 @@ int th_compress(const uint8_t *in, size_t n, int (*put)(const void *, size_t)) {
     /* one zeroed region: the hash table, the per-block scratch (sequences, literals, saved coder states), then the output buffer */
 #define AL64(x) (((size_t)(x) + 63) & ~(size_t)63)
     const size_t tbytes = (size_t)4 << F_HLOG, ocap = OB_FLUSH + (TH_BLOCK << 1) + (1u << 16);
-    const size_t seqb = AL64(sizeof(th_seq) * (TH_BLOCK / 3 + 16)), litb = AL64(TH_BLOCK + 64), lstb = AL64(lits_state_size()), sstb = AL64(seqs_state_size());
+    const size_t seqb = AL64(sizeof(th_seq1) * (TH_BLOCK / 3 + 16)), litb = AL64(TH_BLOCK + 64), lstb = AL64(lits1_state_size()), sstb = AL64(seqs_state_size());
     uint8_t *region = (uint8_t *)tbl_alloc(tbytes + seqb + litb + lstb + sstb + ocap);
     if (!region) return -1;
     uint32_t *t8 = (uint32_t *)region;
     e.t8 = t8;
-    th_seq *seqs = (th_seq *)(region + tbytes);
+    th_seq1 *seqs = (th_seq1 *)(region + tbytes);
     uint8_t *lits = (uint8_t *)seqs + seqb, *lst = lits + litb, *sst = lst + lstb;
     ob.p = sst + sstb; ob.cap = ocap; ob.fixed = 1;
-    seqs_reset(); lits_reset();
+    seqs_reset(); lits1_reset();
     size_t raw_at = 0, raw_n = 0;
     for (size_t bs = 0; bs < n;) {
         if (ob.n >= OB_FLUSH) { if (put(ob.p, ob.n)) goto fail; ob.n = 0; } /* a pending stored run comes after these bytes */
@@ -303,7 +302,7 @@ int th_compress(const uint8_t *in, size_t n, int (*put)(const void *, size_t)) {
         }
         { size_t tot = nlits; for (uint32_t q = 0; q < nseq; q++) tot += seqs[q].ml + TH_MINMATCH; if (tot != L) { fprintf(stderr, "parse mismatch %zu vs %u (nseq %u nlits %u)\n", tot, L, nseq, nlits); abort(); } }
 #endif
-        lits_state_get(lst); seqs_state_get(sst);
+        lits1_state_get(lst); seqs_state_get(sst);
         size_t h = ob.n;
         size_t litbytes = 0;
         int eb; TM(1, eb = emit_block(&ob, lits, nlits, seqs, nseq, (const uint32_t (*)[FSE_MAXALPHA])fq, &litbytes)); if (eb) goto fail;
@@ -319,7 +318,7 @@ int th_compress(const uint8_t *in, size_t n, int (*put)(const void *, size_t)) {
 #endif
         if (ob.n - h + 32 >= L) { /* coding saves next to nothing: store the block raw; tables and repeat offsets stay as they were */
             ob.n = h;
-            lits_state_set(lst); seqs_state_set(sst);
+            lits1_state_set(lst); seqs_state_set(sst);
             memcpy(e.rep, rep_save, sizeof rep_save);
             if (!raw_n) raw_at = bs;
             raw_n += L;
@@ -334,7 +333,6 @@ int th_compress(const uint8_t *in, size_t n, int (*put)(const void *, size_t)) {
     if (raw_n && put_raw(put, in + raw_at, raw_n)) goto fail;
 #ifdef T_PROF
     fprintf(stderr, "litbytes %zu seqbytes %zu raw %zu\n", cn_lb, cn_sb, cn_raw);
-    fprintf(stderr, "tp:"); for (int k = 0; k < 16; k++) if (tp[k] > 0) fprintf(stderr, " %d=%.4f", k, tp[k]); fputc('\n', stderr);
     fprintf(stderr, "parse %.3f emit %.3f (lits %.3f seqs %.3f) nseq %zu nlits %zu iters %zu\n", tt[0], tt[1], tt[2], tt[3], cn_seq, cn_lit, cn_it);
 #endif
     return 0; /* the buffers are left to the process exit (one stream per process): unmapping them costs more than it frees */

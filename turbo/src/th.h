@@ -178,6 +178,39 @@ void seqs_state_set(const void *s);
 
 /* *out is never freed by the caller (see enc.c). */
 int th_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n);
+
+/* ---- level 1 (`hz c -1`, enc1.c): a quicker encoder for the same format, decoded by the same decoder ---- */
+typedef struct { uint32_t ll, ml, ofv; uint8_t cl, cm, co, pad; } th_seq1; /* as th_seq, with the value codes (the parser makes them) */
+/* freq: the code counts of s (the parser makes them) */
+int seqs_encode1(buf_t *out, const th_seq1 *s, uint32_t n, const uint32_t freq[NS][FSE_MAXALPHA], unsigned *mode);
+int lits_encode1(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode);
+void lits1_reset(void);
+size_t lits1_state_size(void);
+void lits1_state_get(void *d);
+void lits1_state_set(const void *s);
+/* Writes the compressed blocks through put (returns 0 on success). */
+int th_compress1(const uint8_t *in, size_t n, int (*put)(const void *, size_t));
+
+/* Order-0 entropy of counts f[0..alpha) summing to n, in bits; log2 from the exponent and 6 mantissa bits (within 0.03 bit). */
+static inline float th_log2(uint32_t v) {
+    static const float lg[64] = {
+    0.0000000f, 0.0223678f, 0.0443941f, 0.0660892f, 0.0874628f, 0.1085245f, 0.1292830f, 0.1497471f,
+    0.1699250f, 0.1898246f, 0.2094534f, 0.2288187f, 0.2479275f, 0.2667865f, 0.2854022f, 0.3037807f,
+    0.3219281f, 0.3398500f, 0.3575520f, 0.3750394f, 0.3923174f, 0.4093909f, 0.4262648f, 0.4429435f,
+    0.4594316f, 0.4757334f, 0.4918531f, 0.5077946f, 0.5235620f, 0.5391588f, 0.5545889f, 0.5698556f,
+    0.5849625f, 0.5999128f, 0.6147098f, 0.6293566f, 0.6438562f, 0.6582115f, 0.6724253f, 0.6865005f,
+    0.7004397f, 0.7142455f, 0.7279205f, 0.7414670f, 0.7548875f, 0.7681843f, 0.7813597f, 0.7944159f,
+    0.8073549f, 0.8201790f, 0.8328900f, 0.8454901f, 0.8579810f, 0.8703647f, 0.8826430f, 0.8948178f,
+    0.9068906f, 0.9188632f, 0.9307373f, 0.9425145f, 0.9541963f, 0.9657843f, 0.9772799f, 0.9886847f
+    };
+    const int e = 31 - __builtin_clz(v);
+    return (float)e + lg[(e >= 6 ? v >> (e - 6) : v << (6 - e)) & 63];
+}
+static inline double th_ent_bits(const uint32_t *f, int alpha, uint32_t n) {
+    float sum = 0.f;
+    for (int s = 0; s < alpha; s++) if (f[s]) sum += (float)f[s] * th_log2(f[s]);
+    return (double)n * th_log2(n) - sum;
+}
 /* in must have TH_SLACK readable bytes after in_n, out TH_SLACK writable bytes after out_n. */
 int th_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n);
 
