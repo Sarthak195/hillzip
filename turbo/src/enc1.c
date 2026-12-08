@@ -51,7 +51,7 @@ static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONI
 #define F_KS2 4 /* and a second one this far on */
 #endif
 #ifndef F_SS
-#define F_SS 8 /* step grows by one every 2^F_SS literals since the last match */
+#define F_SS 6 /* step grows by one every 2^F_SS literals since the last match */
 #endif
 #ifndef F_SB
 #define F_SB 16 /* a match shorter than 8 must save more than F_SB + log2(distance) bits over coding its bytes as literals */
