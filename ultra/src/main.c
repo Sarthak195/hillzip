@@ -79,10 +79,10 @@
 
 /* a numeric region is tried in full when its coding of a slice is below this multiple of the generic coder's on the same slice */
 #ifndef NUM_TRIAL_RATIO
-#define NUM_TRIAL_RATIO 1.02
+#define NUM_TRIAL_RATIO 1.05
 #endif
 #ifndef NUM_SURE_RATIO
-#define NUM_SURE_RATIO 0.80
+#define NUM_SURE_RATIO 0.95
 #endif
 
 /* An LZ coding of a block: coded bytes and token counts (scaled from the sample when estimated). */

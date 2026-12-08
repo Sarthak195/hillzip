@@ -29,8 +29,9 @@
 #define IMG_SAMPLE_W 32768u  /* samples the width search looks at */
 #define IMG_COARSE 8192u
 #define IMG_NCAND 8
-#define IMG_TRIAL ((size_t)1 << 18)  /* samples of the caller's trial slice */
+#define IMG_TRIAL ((size_t)1 << 16)  /* samples of the caller's trial slice */
 #define IMG_MODESAMP ((size_t)1 << 19) /* the predictor mode is judged on at most this many samples */
+#define IMG_DICTMAX 8192 /* largest value dictionary */
 #define NTAP 14
 
 typedef struct { unsigned w, be, sg, shift, low, mode, cs; } ip_t;
@@ -93,6 +94,15 @@ static unsigned find_width(const int32_t *x, size_t cnt) {
     return bm < 1.5 * m1 ? bw : 0;
 }
 
+static unsigned distinct_count(const uint8_t *p, size_t cnt, unsigned be) {
+    uint8_t *seen = (uint8_t *)calloc(65536, 1);
+    unsigned d = 0;
+    if (!seen) return 65536;
+    for (size_t i = 0; i < cnt; i++) { unsigned v = rdx(p + 2 * i, be); d += !seen[v]; seen[v] = 1; }
+    free(seen);
+    return d;
+}
+
 /* Is in[0..n) (or a region of it) an array of 16-bit image samples? Fills the plan (not the mode and cs). */
 static int img_detect(const uint8_t *in, size_t n, struct num_plan *P) {
     if (n < 2 * (size_t)IMG_MINSAMP) return 0;
@@ -100,16 +110,29 @@ static int img_detect(const uint8_t *in, size_t n, struct num_plan *P) {
     size_t mid = (n / 2) & ~(size_t)1, cnt = 65536;
     if (mid < 2 * cnt + 4) cnt = (mid - 4) / 2;
     if (cnt < 4096) return 0;
-    double best = 1e30, second = 1e30; unsigned bph = 0, bbe = 0;
-    for (unsigned ph = 0; ph < 2; ph++)
-        for (unsigned be = 0; be < 2; be++) {
-            double l = l1_mean(in + mid - 2 * cnt / 2 + ph, cnt, be);
-            if (l < best) { second = best; best = l; bph = ph; bbe = be; } else if (l < second) second = l;
-        }
-    if (best > 3000.0 || best > 0.8 * second) return 0;
+    cnt &= ~(size_t)1;
+    double l1[4]; unsigned bi = 0;
+    for (unsigned k = 0; k < 4; k++) { l1[k] = l1_mean(in + mid - cnt + (k >> 1), cnt, k & 1); if (l1[k] < l1[bi]) bi = k; }
+    /* a nearly as smooth interpretation that uses far fewer distinct values (a scaled image) is the right one */
+    unsigned best_d = 0;
+    for (unsigned k = 0; k < 4; k++) {
+        if (k == bi || l1[k] > 1.1 * l1[bi]) continue;
+        if (!best_d) best_d = distinct_count(in + mid - cnt + (bi >> 1), cnt, bi & 1);
+        unsigned d = distinct_count(in + mid - cnt + (k >> 1), cnt, k & 1);
+        if (d * 2 < best_d) { bi = k; best_d = d; }
+    }
+    double best = l1[bi]; unsigned bph = bi >> 1, bbe = bi & 1;
+    if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: detect ph=%u be=%u l1=%.1f\n", bph, bbe, best);
+    /* image-like: neighbours are much closer than distant samples */
+    const uint8_t *bp = in + mid - cnt + bph;
+    size_t K = cnt > 3 * 4099 ? 4099 : cnt / 3; uint64_t fs = 0;
+    for (size_t i = 0; i + K < cnt; i++) fs += abs16(rdx(bp + 2 * i, bbe), rdx(bp + 2 * (i + K), bbe));
+    double far = (double)fs / (double)(cnt - K);
+    if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: detect far=%.1f\n", far);
+    if (!(best < 0.35 * far)) return 0;
     /* the region: the longest run of windows (gaps of up to two windows allowed) whose samples are close to each other */
     size_t total = (n - bph) / 2, nwin = total / IMG_WIN;
-    double T = 6.0 * best + 500.0; if (T < 1500) T = 1500; if (T > 8000) T = 8000;
+    double T = 8.0 * best + 64.0; if (T > 0.6 * far) T = 0.6 * far;
     size_t bs = 0, be_ = 0, bl = 0; /* best run: first window, last window (inclusive), length */
     size_t rs = 0, last = 0; int inrun = 0; unsigned gap = 0;
     for (size_t k = 0; k <= nwin; k++) {
@@ -290,74 +313,118 @@ static void hist_of(const uint16_t *sym, const uint8_t *cx, size_t m, uint32_t *
     *rawbits = (double)rb;
 }
 
-/* Codes samples s[0..m); chooses mode and cs (P->mode, P->cs are outputs). *out: [varint rANS length][rANS][raw bits]. */
-static int img_encode(const uint8_t *s, size_t m, ip_t *P, uint8_t **out, size_t *outn) {
-    imgbuf B;
-    if (imgbuf_new(&B, m, P->w) < 0) return -1;
-    if (img_read(s, m, P, B.x) < 0) { imgbuf_free(&B); return -1; }
-    unsigned maxv = 0xFFFFu >> P->shift;
-    uint16_t *sym = (uint16_t *)malloc(m * sizeof *sym);
-    uint8_t *cx = (uint8_t *)malloc(m), *rawp = (uint8_t *)malloc(2 * m + 16);
-    uint32_t *h = (uint32_t *)malloc(sizeof(uint32_t) * IMG_NCTX * IMG_NSYM);
-    int rc = -1;
-    if (!sym || !cx || !rawp || !h) goto done;
-    size_t rawn = 0;
-    /* the predictor: each mode on the region (or a stretch of its middle, rows aligned) */
-    size_t tm = m, to = 0;
-    if (m > IMG_MODESAMP) { tm = IMG_MODESAMP / P->w * P->w; to = (m - tm) / 2 / P->w * P->w; }
-    unsigned bmode = 0, bcs = 0; double bbits = 1e300;
+/* the predictor mode and context coarsening with the smallest estimated size for the samples in B (rows of w, the
+ * values at most maxv); the modes are judged on the whole of them, or on a stretch of the middle (rows aligned) */
+static int eval_modes(imgbuf *B, size_t m, unsigned w, unsigned maxv, uint16_t *sym, uint8_t *cx, uint8_t *rawp, uint32_t *h, unsigned *bmode, unsigned *bcs, double *bbits) {
+    size_t tm = m, to = 0, rawn = 0;
+    if (m > IMG_MODESAMP) { tm = IMG_MODESAMP / w * w; to = (m - tm) / 2 / w * w; }
+    *bbits = 1e300;
     for (unsigned mode = 0; mode < 3; mode++) {
-        if (tm == m) { memset(B.r - B.pad, 0, (m + 2 * B.pad) * sizeof(uint16_t)); img_run(0, mode, P->w, maxv, B.x, B.r, m, sym, cx, rawp, &rawn, NULL, NULL, 0); }
+        if (tm == m) { memset(B->r - B->pad, 0, (m + 2 * B->pad) * sizeof(uint16_t)); img_run(0, mode, w, maxv, B->x, B->r, m, sym, cx, rawp, &rawn, NULL, NULL, 0); }
         else {
-            imgbuf T; if (imgbuf_new(&T, tm, P->w) < 0) goto done;
-            memcpy(T.x, B.x + to, tm * sizeof(uint16_t));
-            img_run(0, mode, P->w, maxv, T.x, T.r, tm, sym, cx, rawp, &rawn, NULL, NULL, 0);
+            imgbuf T; if (imgbuf_new(&T, tm, w) < 0) return -1;
+            memcpy(T.x, B->x + to, tm * sizeof(uint16_t));
+            img_run(0, mode, w, maxv, T.x, T.r, tm, sym, cx, rawp, &rawn, NULL, NULL, 0);
             imgbuf_free(&T);
         }
         double rawbits; hist_of(sym, cx, tm, h, &rawbits);
-        for (unsigned cs = 0; cs < 3; cs++) { double b = est_bits(h, rawbits, cs); if (b < bbits) { bbits = b; bmode = mode; bcs = cs; } }
+        for (unsigned cs = 0; cs < 3; cs++) { double b = est_bits(h, rawbits, cs); if (b < *bbits) { *bbits = b; *bmode = mode; *bcs = cs; } }
     }
-    memset(B.r - B.pad, 0, (m + 2 * B.pad) * sizeof(uint16_t));
-    img_run(0, bmode, P->w, maxv, B.x, B.r, m, sym, cx, rawp, &rawn, NULL, NULL, 0);
+    if (tm != m) *bbits *= (double)m / (double)tm;
+    return 0;
+}
+
+/* Codes samples s[0..m); chooses the value dictionary, mode and cs (P->mode, P->cs are outputs).
+ * *out: [varint dictionary size D (0: none)][D values: the first, then the gaps minus one, varints][varint rANS length][rANS][raw bits]. */
+static int img_encode(const uint8_t *s, size_t m, ip_t *P, uint8_t **out, size_t *outn) {
+    imgbuf B, Bd; int hasbd = 0;
+    if (imgbuf_new(&B, m, P->w) < 0) return -1;
+    if (img_read(s, m, P, B.x) < 0) { imgbuf_free(&B); return -1; }
+    uint16_t *sym = (uint16_t *)malloc(m * sizeof *sym);
+    uint8_t *cx = (uint8_t *)malloc(m), *rawp = (uint8_t *)malloc(2 * m + 16);
+    uint32_t *h = (uint32_t *)malloc(sizeof(uint32_t) * IMG_NCTX * IMG_NSYM), *vc = (uint32_t *)calloc(65536, sizeof *vc);
+    uint16_t *rank = (uint16_t *)malloc(65536 * sizeof *rank);
+    int rc = -1;
+    if (!sym || !cx || !rawp || !h || !vc || !rank) goto done;
+    imgbuf *cur = &B; unsigned maxv = 0xFFFFu >> P->shift, bmode = 0, bcs = 0; double bbits;
+    if (eval_modes(&B, m, P->w, maxv, sym, cx, rawp, h, &bmode, &bcs, &bbits) < 0) goto done;
+    /* a sparse value set (a scaled or companded image) is better coded as ranks in the sorted list of the values present */
+    unsigned nd = 0, lo = 65535, hi = 0;
+    for (size_t i = 0; i < m; i++) vc[B.x[i]]++;
+    for (unsigned v = 0; v < 65536; v++) if (vc[v]) { nd++; if (v < lo) lo = v; hi = v; }
+    unsigned usedict = 0;
+    if (nd >= 2 && nd <= IMG_DICTMAX && (hi - lo + 1) >= 2 * nd && nd <= m / 8) {
+        unsigned k = 0; size_t hb = 0, prev = 0;
+        for (unsigned v = 0; v < 65536; v++) if (vc[v]) { rank[v] = (uint16_t)k++; hb += 1 + ((v - prev) >> 7 ? 1 : 0); prev = v + 1; }
+        if (imgbuf_new(&Bd, m, P->w) < 0) goto done;
+        hasbd = 1;
+        for (size_t i = 0; i < m; i++) Bd.x[i] = rank[B.x[i]];
+        unsigned dm, dcs; double dbits;
+        if (eval_modes(&Bd, m, P->w, nd - 1, sym, cx, rawp, h, &dm, &dcs, &dbits) < 0) goto done;
+        if (dbits + 8.0 * (double)hb < bbits) { usedict = 1; cur = &Bd; bmode = dm; bcs = dcs; bbits = dbits + 8.0 * (double)hb; maxv = nd - 1; }
+    }
+    size_t rawn = 0;
+    memset(cur->r - cur->pad, 0, (m + 2 * cur->pad) * sizeof(uint16_t));
+    img_run(0, bmode, P->w, maxv, cur->x, cur->r, m, sym, cx, rawp, &rawn, NULL, NULL, 0);
     P->mode = bmode; P->cs = bcs;
-    if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: image m=%zu w=%u be=%u sg=%u shift=%u mode=%u cs=%u est=%.0f bytes\n", m, P->w, P->be, P->sg, P->shift, bmode, bcs, bbits / 8);
+    if (getenv("HZ_DEBUG")) fprintf(stderr, "hz: image m=%zu w=%u be=%u sg=%u shift=%u dict=%u mode=%u cs=%u est=%.0f bytes\n", m, P->w, P->be, P->sg, P->shift, usedict ? nd : 0, bmode, bcs, bbits / 8);
     for (size_t i = 0; i < m; i++) cx[i] >>= bcs;
     unsigned nctx = ((IMG_NCTX - 1) >> bcs) + 1;
     size_t cap = sbe_mc_bound(m, IMG_NSYM, nctx), rn = 0;
     uint8_t *rs = (uint8_t *)malloc(cap);
     if (!rs) goto done;
     if (sbe_mc_encode(sym, cx, m, IMG_NSYM, nctx, rs, cap, &rn) < 0) { free(rs); goto done; }
-    uint8_t *o = (uint8_t *)malloc(rn + rawn + 16);
+    uint8_t *o = (uint8_t *)malloc(rn + rawn + 3 * (usedict ? nd : 0) + 32);
     if (!o) { free(rs); goto done; }
-    uint8_t *q = o; put_vi(&q, rn);
+    uint8_t *q = o;
+    if (usedict) {
+        put_vi(&q, nd);
+        size_t prev = 0;
+        for (unsigned v = 0; v < 65536; v++) if (vc[v]) { put_vi(&q, v - prev); prev = (size_t)v + 1; }
+    } else put_vi(&q, 0);
+    put_vi(&q, rn);
     memcpy(q, rs, rn); q += rn; memcpy(q, rawp, rawn); q += rawn;
     free(rs);
     *out = o; *outn = (size_t)(q - o);
     rc = 0;
 done:
-    free(sym); free(cx); free(rawp); free(h); imgbuf_free(&B);
+    free(sym); free(cx); free(rawp); free(h); free(vc); free(rank); imgbuf_free(&B);
+    if (hasbd) imgbuf_free(&Bd);
     return rc;
 }
 
 static int img_decode(const uint8_t *body, size_t bn, size_t m, const ip_t *P, uint8_t *dst) {
-    const uint8_t *q = body, *end = body + bn; uint64_t rl;
-    if (get_vi(&q, end, &rl) < 0 || rl > (uint64_t)(end - q)) return -1;
+    const uint8_t *q = body, *end = body + bn; uint64_t rl, nd;
+    if (get_vi(&q, end, &nd) < 0 || nd > IMG_DICTMAX) return -1;
+    uint16_t *dv = NULL; /* rank to value; zero beyond the dictionary, so that no decoded rank can index out of it */
+    if (nd) {
+        dv = (uint16_t *)calloc(65536, sizeof *dv);
+        if (!dv) return -1;
+        uint64_t prev = 0;
+        for (uint64_t k = 0; k < nd; k++) {
+            uint64_t g;
+            if (get_vi(&q, end, &g) < 0 || g > 65535 || prev + g > 65535) { free(dv); return -1; }
+            dv[k] = (uint16_t)(prev + g); prev += g + 1;
+        }
+    }
+    if (get_vi(&q, end, &rl) < 0 || rl > (uint64_t)(end - q)) { free(dv); return -1; }
     imgbuf B;
-    if (imgbuf_new(&B, m, P->w) < 0) return -1;
+    if (imgbuf_new(&B, m, P->w) < 0) { free(dv); return -1; }
     sbe_mc mc; unsigned nctx = ((IMG_NCTX - 1) >> P->cs) + 1;
-    if (sbe_mc_open(&mc, q, (size_t)rl, IMG_NSYM, nctx) < 0) { imgbuf_free(&B); return -1; }
+    if (sbe_mc_open(&mc, q, (size_t)rl, IMG_NSYM, nctx) < 0) { imgbuf_free(&B); free(dv); return -1; }
     rbits rb = { q + rl, (size_t)(end - q) - (size_t)rl, 0, 0, 0, 0 };
-    img_run(1, P->mode, P->w, 0xFFFFu >> P->shift, B.x, B.r, m, NULL, NULL, NULL, NULL, &mc, &rb, P->cs);
+    img_run(1, P->mode, P->w, nd ? (unsigned)nd - 1 : 0xFFFFu >> P->shift, B.x, B.r, m, NULL, NULL, NULL, NULL, &mc, &rb, P->cs);
     size_t used; int ok = sbe_mc_finish(&mc, q, &used) == 0 && !rb.err && used == rl;
     sbe_mc_close(&mc);
     if (ok) {
         unsigned flip = P->sg ? 0x8000u : 0;
         for (size_t i = 0; i < m; i++) {
-            unsigned v = ((((unsigned)B.x[i] << P->shift) | P->low) ^ flip) & 0xFFFFu;
+            unsigned x = dv ? dv[B.x[i]] : B.x[i];
+            unsigned v = (((x << P->shift) | P->low) ^ flip) & 0xFFFFu;
             if (P->be) { dst[2 * i] = (uint8_t)(v >> 8); dst[2 * i + 1] = (uint8_t)v; } else { dst[2 * i] = (uint8_t)v; dst[2 * i + 1] = (uint8_t)(v >> 8); }
         }
     }
-    imgbuf_free(&B);
+    imgbuf_free(&B); free(dv);
     return ok ? 0 : -1;
 }
 
