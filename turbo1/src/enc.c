@@ -24,10 +24,6 @@ double tnow(void) { return now(); }
 #ifndef F_MLS
 #define F_MLS 7 /* bytes hashed (4..8) */
 #endif
-#ifndef F_WLOG
-#define F_WLOG 26 /* longest distance searched: 2^F_WLOG - 1 */
-#endif
-#define F_WMAX ((1u << F_WLOG) - 1u)
 #ifndef F_REP2
 #define F_REP2 2 /* the repeat offset is checked at ip + 1 and, 2: also at ip + 2 before the candidate of ip + 1, 1: at ip */
 #endif
@@ -46,15 +42,18 @@ double tnow(void) { return now(); }
 #ifndef T_SB
 #define T_SB 16 /* a match shorter than 8 must save more than T_SB + log2(distance) bits over coding its bytes as literals */
 #endif
-#define PMASK ((1u << TH_WINDOW_LOG) - 1) /* table entries hold the position modulo the window */
+#ifndef F_PB
+#define F_PB 22 /* table entries: position modulo 2^F_PB (the window searched), and a tag in the other 32 - F_PB bits */
+#endif
+#define PMASK ((1u << F_PB) - 1)
 
 static inline uint64_t rd64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
 static inline uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 /* hash of the low bytes of v; sh = 64 - 8 * (bytes hashed) */
 static inline uint32_t hashF(uint64_t v, unsigned sh) { return (uint32_t)(((v << sh) * 0xCF1BBCDCB7A56463ull) >> (64 - F_HLOG)); }
-/* entry: position (26 bits) | 6-bit tag of the first 4 bytes at that position, so most false candidates cost no data access */
-#define TAG6(v) (((uint32_t)(v) * 0x9E3779B1u) >> 26)
-#define TPUT(pos, v) (T[hashF(v, hsh)] = ((uint32_t)(pos) & PMASK) | TAG6(v) << 26)
+/* entry: position (F_PB bits) | tag of the first 4 bytes at that position, so most false candidates cost no data access */
+#define TAG6(v) (((uint32_t)(v) * 0x9E3779B1u) >> F_PB)
+#define TPUT(pos, v) (T[hashF(v, hsh)] = ((uint32_t)(pos) & PMASK) | TAG6(v) << F_PB)
 
 /* number of equal bytes at a and b, a stopping at alimit (a + 8 <= alimit on entry) */
 static inline uint32_t count(const uint8_t *a, const uint8_t *b, const uint8_t *alimit) {
@@ -85,14 +84,6 @@ static inline void wild_copy(uint8_t *d, const uint8_t *s, size_t n) {
     }
 }
 
-/* Length of the match of the data at ip with the data one distance d back, 0 when the entry e (tag 't6') is not a usable candidate. */
-#define CAND(ent, t6, ipp, posv, lenv, dv) do { \
-        (lenv) = 0; \
-        if (((ent) >> 26) == (t6)) { \
-            (dv) = ((posv) - (ent)) & PMASK; \
-            if ((dv) - 1u < (posv)) { (lenv) = count((ipp), (ipp) - (dv), iend); if ((lenv) < 4) (lenv) = 0; } \
-        } \
-    } while (0)
 
 /* Parses [bs, be) into sequences and literals (tail literals included in lits). One small hash table of F_MLS-byte keys
  * (L1-resident), each entry tagged with 6 bits of the first 4 bytes, so most false candidates cost no data access. Greedy:
@@ -117,9 +108,9 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint8_t *lit
             const uint64_t v0 = rd64(ip), v1 = rd64(ip + 1);
             const uint32_t h0 = hashF(v0, hsh), h1 = hashF(v1, hsh), g0 = TAG6(v0), g1 = TAG6(v1);
             const uint32_t e0 = T[h0];
-            T[h0] = (pos & PMASK) | g0 << 26;
+            T[h0] = (pos & PMASK) | g0 << F_PB;
             const uint32_t e1 = T[h1];
-            T[h1] = ((pos + 1) & PMASK) | g1 << 26;
+            T[h1] = ((pos + 1) & PMASK) | g1 << F_PB;
 #if F_REP2 == 1
             if (pos >= rep0 && (uint32_t)v0 == rd32(ip - rep0)) { mlen = 4 + count(ip + 4, ip + 4 - rep0, iend); ofv = 0; goto emit; }
 #endif
@@ -134,9 +125,9 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint8_t *lit
             /* a candidate is taken when its first 8 bytes already make a match worth coding: a match shorter than 8 must save more than
              * T_SB + log2(distance) bits over its bytes as literals (lb16: literal cost of the previous block), so most short false hits
              * are dropped here without leaving the loop */
-            if ((e0 >> 26) == g0) {
+            if ((e0 >> F_PB) == g0) {
                 const uint32_t d = (pos - e0) & PMASK;
-                if (d - 1u < (pos < F_WMAX ? pos : F_WMAX)) {
+                if (d - 1u < pos) {
                     const uint64_t x = v0 ^ rd64(ip - d);
                     const uint32_t m8 = x ? (uint32_t)__builtin_ctzll(x) >> 3 : 8;
                     if (m8 >= 4 && m8 * lb16 + (m8 >> 3) * 4096 >= MTHR(d)) { mp = ip - d; mlen = m8; break; }
@@ -150,9 +141,9 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq *seqs, uint8_t *lit
                 goto emit;
             }
 #endif
-            if ((e1 >> 26) == g1) {
+            if ((e1 >> F_PB) == g1) {
                 const uint32_t d = (pos + 1 - e1) & PMASK;
-                if (d - 1u < (pos + 1 < F_WMAX ? pos + 1 : F_WMAX)) {
+                if (d - 1u < pos + 1) {
                     const uint64_t x = v1 ^ rd64(ip + 1 - d);
                     const uint32_t m8 = x ? (uint32_t)__builtin_ctzll(x) >> 3 : 8;
                     if (m8 >= 4 && m8 * lb16 + (m8 >> 3) * 4096 >= MTHR(d)) { ip++; mp = ip - d; mlen = m8; break; }
