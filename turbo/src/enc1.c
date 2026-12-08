@@ -21,22 +21,16 @@ static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONI
 #endif
 
 #ifndef F_HLOG
-#define F_HLOG 16 /* hash table, log2 entries of 4 bytes */
+#define F_HLOG 17 /* hash table, log2 entries of 4 bytes */
 #endif
 #ifndef F_MLS
-#define F_MLS 7 /* bytes hashed (4..8) */
+#define F_MLS 8 /* bytes hashed (4..8) */
 #endif
 #ifndef F_M8B
 #define F_M8B 4096 /* bonus (1/16 bit) for a candidate of 8 or more bytes */
 #endif
 #ifndef F_LBMIN
 #define F_LBMIN 32 /* floor of the literal cost estimate (1/16 bit per byte) */
-#endif
-#ifndef F_LH
-#define F_LH 999 /* literal cost (1/16 bit) from which F_MLH bytes are hashed */
-#endif
-#ifndef F_MLH
-#define F_MLH 6
 #endif
 #ifndef F_ML0
 #define F_ML0 4 /* bytes hashed when literals are cheap (below F_L8) */
@@ -47,8 +41,11 @@ static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONI
 #ifndef F_KS
 #define F_KS 2 /* the position indexed after a match start */
 #endif
+#ifndef F_KS2
+#define F_KS2 4 /* and a second one this far on */
+#endif
 #ifndef F_SS
-#define F_SS 6 /* step grows by one every 2^F_SS literals since the last match */
+#define F_SS 10 /* step grows by one every 2^F_SS literals since the last match */
 #endif
 #ifndef F_SB
 #define F_SB 16 /* a match shorter than 8 must save more than F_SB + log2(distance) bits over coding its bytes as literals */
@@ -138,7 +135,7 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq1 *seqs, uint32_t fq
     uint32_t nseq = 0;
     const uint32_t lb16 = e->lb16;
     /* cheap literals: a match shorter than 8 bytes never pays, so the table keys on 8 bytes */
-    const unsigned hsh = lb16 < F_L8 ? 64 - 8 * F_ML0 : lb16 >= F_LH ? 64 - 8 * F_MLH : 64 - 8 * F_MLS;
+    const unsigned hsh = lb16 < F_L8 ? 64 - 8 * F_ML0 : 64 - 8 * F_MLS;
     uint8_t *lp = lits;
     while (ip < ilimit) {
         const uint8_t *mp;
@@ -160,6 +157,12 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq1 *seqs, uint32_t fq
                 ip++;
                 mlen = 4 + count(ip + 4, ip + 4 - rep0, iend);
                 ofv = 0;
+                goto emit;
+            }
+            if (pos + 1 >= rep1 && (uint32_t)v1 == rd32(ip + 1 - rep1)) { /* the second repeat offset at ip + 1 */
+                ip++;
+                mlen = 4 + count(ip + 4, ip + 4 - rep1, iend);
+                ofv = 1;
                 goto emit;
             }
             /* the bits a short match must save: few at a repeat offset's distance (it is coded as that repeat), else F_SB + log2(distance) */
@@ -227,6 +230,7 @@ static uint32_t parse(enc_t *e, size_t bs, size_t be, th_seq1 *seqs, uint32_t fq
             if (ip < ilimit) { /* index a position near the start and one near the end of the match */
                 if (mlen > F_KS) { const uint32_t pp = (uint32_t)(ms - base) + F_KS; TPUT(pp, rd64(base + pp)); }
                 { const uint8_t *q = ip - 2; const uint32_t pp = (uint32_t)(q - base); TPUT(pp, rd64(q)); }
+                if (mlen > F_KS2) { const uint32_t pp = (uint32_t)(ms - base) + F_KS2; TPUT(pp, rd64(base + pp)); }
             }
             /* immediate matches at the second repeat offset */
             while (ip < ilimit && (uint32_t)(ip - base) >= rep1 && rd32(ip) == rd32(ip - rep1)) {
