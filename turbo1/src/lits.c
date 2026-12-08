@@ -103,6 +103,7 @@ static uint8_t *enc_tail(uint8_t *op, uint64_t bits, unsigned nb, const uint8_t 
 int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode) {
     *mode = LM_RAW;
     if (n == 0) return 0;
+    TPS();
     uint32_t f8[8][TH_LIT_ALPHA];
     memset(f8, 0, sizeof f8);
     uint32_t i = 0;
@@ -120,6 +121,7 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode) {
     }
     if (mx == n) { *mode = LM_RLE; return buf_byte(out, lit[0]); }
     if (n < 64) return buf_put(out, lit, n);
+    TPE(4);
     uint8_t lens[TH_LIT_ALPHA];
     huff_build(freq, TH_LIT_ALPHA, TH_HLOG, lens);
     uint64_t bits = 0;
@@ -138,6 +140,7 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode) {
     if (reuse) hb.n = 0; /* no table header */
     uint64_t cost = reuse ? cost_prev : cost_new;
     if (cost + 16 >= n) { free(hb.p); return buf_put(out, lit, n); }
+    TPE(5);
     const uint8_t *use = reuse ? g_prev.lens : lens;
     uint16_t codes[TH_LIT_ALPHA];
     uint32_t ct[TH_LIT_ALPHA];
@@ -169,6 +172,7 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode) {
         sz[k] = (uint32_t)(so[k] - sp[k]);
     }
     /* header, sizes, streams (the streams move down: memmove, since the regions can overlap only forward) */
+    TPE(6);
     uint8_t *w = base;
     memcpy(w, hb.p, hb.n); w += hb.n;
     for (int k = 0; k < 4; k++) { uint32_t v = sz[k]; while (v >= 128) { *w++ = (uint8_t)(v | 128); v >>= 7; } *w++ = (uint8_t)v; }

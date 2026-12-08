@@ -183,6 +183,7 @@ static inline uint32_t enc_state(const fct_t *ct, uint32_t x, uint32_t s, uint32
 #endif
 
 int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, unsigned *mode) {
+    TPS();
     log2_init();
     uint32_t freq[NS][FSE_MAXALPHA];
     memset(freq, 0, sizeof freq);
@@ -193,6 +194,7 @@ int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, unsigned *mode) {
         qcl[i] = (uint8_t)lc; qcm[i] = (uint8_t)mc; qco[i] = (uint8_t)oc;
         freq[0][lc]++; freq[1][mc]++; freq[2][oc]++;
     }
+    TPE(0);
     tab_t cur[NS];
     int kind[NS], slog[NS];
     uint8_t hdr[1024];
@@ -241,6 +243,7 @@ int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, unsigned *mode) {
     fw_flush(&hw);
     size_t hn = (size_t)(hw.op - hdr);
     /* stream */
+    TPE(1);
     size_t cap = (size_t)n * 12 + 64;
     if (buf_reserve(out, hn + 5 + cap + 8)) return -1;
     uint8_t *sbuf = out->p + out->n + hn + 5; /* room for the varint size (<= 5 bytes), then the stream; moved down below */
@@ -287,6 +290,7 @@ int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, unsigned *mode) {
     if (nb) *op++ = (uint8_t)bits;
 #undef PUT
 #undef FLUSH
+    TPE(2);
     size_t sn = (size_t)(op - sbuf);
     size_t hsize = hn + 5 + sn;
     uint8_t *dst = out->p + out->n;

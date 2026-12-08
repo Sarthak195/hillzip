@@ -17,6 +17,16 @@
 #define LIKELY(x) __builtin_expect(!!(x), 1)
 #define UNLIKELY(x) __builtin_expect(!!(x), 0)
 
+#ifdef T_PROF
+extern double tp[16], tp_t;
+double tnow(void);
+#define TPS() (tp_t = tnow())
+#define TPE(k) do { double t_ = tnow(); tp[k] += t_ - tp_t; tp_t = t_; } while (0)
+#else
+#define TPS() ((void)0)
+#define TPE(k) ((void)0)
+#endif
+
 #define TH_MAGIC0 'H'
 #define TH_MAGIC1 'T'
 #define TH_VERSION 1

@@ -105,6 +105,7 @@ static int do_compress(void) {
     uint8_t *body; size_t bn;
     if (n >= 0xFFFFFFF0u) { fprintf(stderr, "hz: input too large (limit is just under 4 GiB)\n"); return 1; } /* positions are 32-bit */
     uint32_t crc = hz_crc32c(in, n);
+    TPE(9);
     if (th_compress(in, n, &body, &bn) < 0) { fprintf(stderr, "hz: compression failed (input too large or out of memory)\n"); return 1; }
     uint8_t hdr[TH_HEADER_SIZE] = { TH_MAGIC0, TH_MAGIC1, TH_VERSION };
     for (int i = 0; i < 8; i++) hdr[3 + i] = (uint8_t)((uint64_t)n >> (8 * i));
