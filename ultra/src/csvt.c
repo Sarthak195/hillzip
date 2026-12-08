@@ -721,7 +721,7 @@ static int hex_build(const cview *v, const hexfmt *hf, size_t rs, hexst *o) {
     return o->data.fail | o->cls.fail | o->strs.fail ? -1 : 0;
 }
 
-typedef struct { int form, mode, keyslot, keyslot2; size_t cost, tcost, rows; hexfmt hf; } fdec; /* cost: trial bytes of the sample of `rows` rows */
+typedef struct { int form, mode, keyslot, keyslot2, isnum; size_t cost, tcost, rows; hexfmt hf; } fdec; /* cost: trial bytes of the sample of `rows` rows */
 
 typedef struct { col_t ring[8]; unsigned colid[8], ncol; } keyring; /* the last numeric columns: delta keys */
 
@@ -759,7 +759,7 @@ static int choose_form(const cview *v, col_t *c, const keyring *kr, int allow_ke
             if (!isnum) { save.af = af; *c = save; }
         }
     }
-    d->form = F_TEXT; d->mode = M_ABS; d->keyslot = d->keyslot2 = -1; d->rows = rs;
+    d->form = F_TEXT; d->mode = M_ABS; d->keyslot = d->keyslot2 = -1; d->rows = rs; d->isnum = isnum;
     bufw tx; memset(&tx, 0, sizeof tx);
     text_build(v, rs, &tx);
     size_t tt = bsz(&tx);
@@ -1030,7 +1030,7 @@ int csvt_encode(const uint8_t *in, size_t n, csvt_out *o) {
         est_text += (double)d0.tcost / (double)d0.rows * (double)R;
         est_typed += (keyed ? kper : (double)d0.cost / (double)d0.rows) * (double)R;
         bw_var(&mt, tl);
-        int isnum = 0;
+        int isnum = 0, regring = 0;
         if (keyed) {
             bufw fb; memset(&fb, 0, sizeof fb);
             bw_put(&fb, flags, R);
@@ -1038,13 +1038,14 @@ int csvt_encode(const uint8_t *in, size_t n, csvt_out *o) {
             slist ssl; memset(&ssl, 0, sizeof ssl);
             if (emit_form(&vm, &tmpc, &dm, &kr, &sub, &ssl, &isnum) < 0) { free(fb.p); free(sub.p); goto done; }
             /* meta: form byte | 0x80, key, rows, reduced text length, then the form's parameters */
-            bw_byte(&mt, sub.p[0] | 0x80); bw_var(&mt, (uint64_t)key); bw_var(&mt, rj); bw_var(&mt, rtl);
+            regring = d0.isnum && c->dt == 0; /* a numeric column keeps its values for the columns after it, also when its fields are predicted */
+            bw_byte(&mt, sub.p[0] | 0x80); bw_var(&mt, (uint64_t)key); bw_var(&mt, rj); bw_var(&mt, rtl); bw_byte(&mt, regring ? 1 + c->S : 0);
             bw_put(&mt, sub.p + 1, sub.n - 1);
             free(sub.p);
             sl_add(&sl, &fb, 1);
             for (unsigned i = 0; i < ssl.n; i++) { bufw t; t.p = ssl.v[i].p; t.n = t.cap = ssl.v[i].n; t.fail = 0; sl_add(&sl, &t, ssl.v[i].bin); }
             free(ssl.v);
-            isnum = 0; /* values of a keyed column are not kept for delta keys */
+            isnum = regring;
         } else {
             if (emit_form(&v0, c, &d0, &kr, &mt, &sl, &isnum) < 0) goto done;
         }
@@ -1156,10 +1157,11 @@ int csvt_decode(const uint8_t *meta, size_t meta_n, const uint8_t *const *st, co
         int keyed = (form & 0x80) != 0;
         form &= 0x7F;
         uint64_t Rr = R, tlr = tlen, kcol = 0;
+        unsigned kf = 0; /* 1 + the scale of a predicted column's values that later columns use */
         const uint8_t *flg = NULL;
         if (keyed) {
-            kcol = rd_var(&r); Rr = rd_var(&r); tlr = rd_var(&r);
-            if (r.bad || kcol >= j || Rr < 1 || Rr > R || tlr > tlen || si >= nst || stn[si] != R) goto done;
+            kcol = rd_var(&r); Rr = rd_var(&r); tlr = rd_var(&r); kf = rd_byte(&r);
+            if (r.bad || kf > 10 || kcol >= j || Rr < 1 || Rr > R || tlr > tlen || si >= nst || stn[si] != R) goto done;
             flg = st[si++];
             size_t zeros = 0;
             for (size_t i = 0; i < R; i++) { if (flg[i] > 1) goto done; zeros += flg[i] == 0; }
@@ -1360,6 +1362,32 @@ int csvt_decode(const uint8_t *meta, size_t meta_n, const uint8_t *const *st, co
             if (bown) free(buf);
             if (bad || o2 != tlen || ro != Rr || rp != buf + tlr) { free(fb); goto done; }
             col[j].p = fb; own[j] = 1; col[j].n = (size_t)tlen;
+            if (kf) { /* the values of the numbers, for the columns that predict from this one */
+                unsigned SF = kf - 1;
+                int64_t *kv = (int64_t *)malloc(R * sizeof(int64_t));
+                uint8_t *kc = (uint8_t *)malloc(R);
+                if (!kv || !kc) { free(kv); free(kc); goto done; }
+                const uint8_t *q = fb;
+                for (size_t i = 0; i < R; i++) {
+                    const uint8_t *e = memchr(q, '\n', (size_t)(fb + tlen - q));
+                    int64_t m = 0; unsigned sc = 0;
+                    int k = classify(q, (size_t)(e - q), &m, &sc);
+                    q = e + 1;
+                    kc[i] = (uint8_t)k; kv[i] = 0;
+                    if (k != CL_NUM) continue;
+                    if (sc > SF) { free(kv); free(kc); goto done; }
+                    if (sc < SF) {
+                        unsigned dd = SF - sc;
+                        uint64_t a = m < 0 ? 0 - (uint64_t)m : (uint64_t)m;
+                        if (a > 999999999999999999ull / P10[dd]) { kc[i] = CL_STR; continue; }
+                        m *= (int64_t)P10[dd];
+                    }
+                    kv[i] = m;
+                }
+                keyv[j] = kv; keyc[j] = kc;
+                unsigned cnt = 0;
+                for (unsigned qq = j + 1; qq-- > 0;) if (keyv[qq]) { if (++cnt > 8) { free(keyv[qq]); free(keyc[qq]); keyv[qq] = NULL; keyc[qq] = NULL; } }
+            }
         }
     }
     if (si != nst) goto done;
