@@ -110,6 +110,50 @@ static double t_lz(size_t n, const lz_est *e, int wrt) { return (double)n * (T_L
 static double t_bwt(size_t n, double out) { return (double)n * (T_BWT_N + (n >= BWT_BIG ? T_BWT_BIG : 0.0)) + T_BWT_OUT * out; }
 static double cost(double bytes, double secs, double lam) { return bytes + lam * secs; }
 
+/* Mixed content. A sample of one window cannot stand for a block made of unlike parts (a tar of different files: sources,
+ * documents, data), and sees no repeat of one part in another; the LZ estimate extrapolated from it can be tens of percent
+ * off either way. HET_WINS windows of HET_WIN bytes spread over the block are compared: when both the greedy match cost
+ * (one 6-byte hash entry, a match counts 3 bytes) and the order-0 entropy vary a lot from window to window, the block
+ * is mixed. Cheap: HET_WINS * HET_WIN bytes. */
+#define HET_WINS 32
+#define HET_WIN 32768
+#ifndef HET_CV
+#define HET_CV 0.2   /* coefficient of variation of the match cost over the windows */
+#endif
+#ifndef HET_SD
+#define HET_SD 0.35  /* standard deviation of the order-0 entropy (bits per byte) over the windows */
+#endif
+static int mixed_block(const uint8_t *in, size_t n) {
+    if (n < (size_t)HET_WINS * HET_WIN) return 0;
+    uint32_t *tab = (uint32_t *)malloc(sizeof(uint32_t) << 16);
+    if (!tab) return 0;
+    double sp = 0, sp2 = 0, se = 0, se2 = 0;
+    for (int w = 0; w < HET_WINS; w++) {
+        const uint8_t *d = in + (size_t)w * (n / HET_WINS) + (n / HET_WINS - HET_WIN) / 2;
+        uint32_t cnt[256] = { 0 };
+        for (size_t i = 0; i < HET_WIN; i++) cnt[d[i]]++;
+        double e = 0;
+        for (int i = 0; i < 256; i++) if (cnt[i]) { double q = (double)cnt[i] / HET_WIN; e -= q * log2(q); }
+        memset(tab, 0, sizeof(uint32_t) << 16);
+        size_t i = 0; double lit = 0, mat = 0;
+        while (i + 8 <= HET_WIN) {
+            uint64_t v; memcpy(&v, d + i, 8); v &= 0xFFFFFFFFFFFFull;
+            uint32_t h = (uint32_t)((v * 0x9E3779B97F4A7C15ull) >> 48), c = tab[h];
+            tab[h] = (uint32_t)i + 1;
+            if (c) {
+                const uint8_t *q = d + c - 1; uint64_t u; memcpy(&u, q, 8); u &= 0xFFFFFFFFFFFFull;
+                if (u == v) { size_t l = 6; while (i + l < HET_WIN && q[l] == d[i + l]) l++; mat++; i += l; continue; }
+            }
+            lit++; i++;
+        }
+        double p = (lit + (double)(HET_WIN - i) + 3 * mat) / HET_WIN;
+        sp += p; sp2 += p * p; se += e; se2 += e * e;
+    }
+    free(tab);
+    double mp = sp / HET_WINS, me = se / HET_WINS, vp = sp2 / HET_WINS - mp * mp, ve = se2 / HET_WINS - me * me;
+    return vp > 0 && ve > 0 && sqrt(vp) > HET_CV * mp && sqrt(ve) > HET_SD;
+}
+
 /* A block's coding: type 0 LZ (buf NULL: not coded yet) or 1 BWT; tl, tb: modelled decode seconds as LZ and as
  * BWT; save: bytes BWT saves over LZ (estimated unless LZ was coded). */
 typedef struct { int type; uint8_t *buf; size_t len; double tl, tb, save; } blk_out;
@@ -145,6 +189,13 @@ static int choose_block(const uint8_t *in, size_t n, const uint8_t *lin, size_t 
             double g = bfin / best;
             le.out *= g; le.lit *= g; le.mat *= g;
         }
+    }
+    if (text && !lexact && ln <= BWT_BAND_MAX && cost(bfin, t_bwt(n, bfin), lam) < cost(le.out, t_lz(n, &le, wrt), lam) && mixed_block(in, n)) {
+        /* BWT is ahead on estimates but the block is mixed: price LZ over the whole block with the quick pass instead */
+        free(lb); lb = NULL;
+        if (lz_compress(lin, ln, &q, &lb, &ls) < 0) { free(bb); return -1; }
+        lz_last_counts(&lits, &mats); act |= 4;
+        le.out = (double)ls * LZ_QUICK_SCALE; le.lit = (double)lits; le.mat = (double)mats;
     }
     if (!lexact) { /* close: code LZ in full and compare exactly (it is the output when it wins, so the band is wider on its side) */
         double d = cost(bfin, t_bwt(n, bfin), lam) - cost(le.out, t_lz(n, &le, wrt), lam); /* > 0: LZ ahead */
