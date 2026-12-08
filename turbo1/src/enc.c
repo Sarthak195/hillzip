@@ -310,7 +310,7 @@ int th_compress(const uint8_t *in, size_t n, int (*put)(const void *, size_t)) {
 #ifdef T_PROF
     fprintf(stderr, "litbytes %zu seqbytes %zu raw %zu\n", cn_lb, cn_sb, cn_raw);
     fprintf(stderr, "tp:"); for (int k = 0; k < 16; k++) if (tp[k] > 0) fprintf(stderr, " %d=%.4f", k, tp[k]); fputc('\n', stderr);
-    fprintf(stderr, "parse %.3f emit %.3f (lits %.3f seqs %.3f) nseq %zu nlits %zu iters %zu rej %zu\n", tt[0], tt[1], tt[2], tt[3], cn_seq, cn_lit, cn_it);
+    fprintf(stderr, "parse %.3f emit %.3f (lits %.3f seqs %.3f) nseq %zu nlits %zu iters %zu\n", tt[0], tt[1], tt[2], tt[3], cn_seq, cn_lit, cn_it);
 #endif
     return 0; /* the buffers are left to the process exit (one stream per process): unmapping them costs more than it frees */
 fail:
