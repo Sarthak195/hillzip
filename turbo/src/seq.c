@@ -173,9 +173,10 @@ enum { TK_NEW, TK_REUSE, TK_RLE, TK_NONE };
 #define SYMBITS 7
 
 static inline uint32_t enc_state(const fct_t *ct, uint32_t x, uint32_t s, uint32_t *nbo) {
-    uint32_t nb = (uint32_t)((int32_t)x + ct->dnb[s]) >> 16;
+    const fcd_t d = ct->d[s];
+    uint32_t nb = (uint32_t)((int32_t)x + d.nb) >> 16;
     *nbo = nb;
-    return ct->st[(int32_t)(x >> nb) + ct->dfs[s]];
+    return ct->st[(int32_t)(x >> nb) + d.fs];
 }
 
 #ifndef SQ_MAXLOG
@@ -184,14 +185,26 @@ static inline uint32_t enc_state(const fct_t *ct, uint32_t x, uint32_t s, uint32
 
 int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, unsigned *mode) {
     log2_init();
-    uint32_t freq[NS][FSE_MAXALPHA];
-    memset(freq, 0, sizeof freq);
+    uint32_t freq[NS][FSE_MAXALPHA], fq1[NS][FSE_MAXALPHA];
+    memset(freq, 0, sizeof freq); memset(fq1, 0, sizeof fq1);
     static uint8_t qcl[TH_BLOCK / 3 + 16], qcm[TH_BLOCK / 3 + 16], qco[TH_BLOCK / 3 + 16];
     if (n > TH_BLOCK / 3 + 16) return -1;
-    for (uint32_t i = 0; i < n; i++) {
-        uint32_t lc = vcode(s[i].ll), mc = vcode(s[i].ml), oc = of_code(s[i].ofv);
-        qcl[i] = (uint8_t)lc; qcm[i] = (uint8_t)mc; qco[i] = (uint8_t)oc;
-        freq[0][lc]++; freq[1][mc]++; freq[2][oc]++;
+    { /* two interleaved histogram sets: a repeated symbol does not wait on the previous increment's store */
+        uint32_t i = 0;
+        for (; i + 2 <= n; i += 2) {
+            const uint32_t lc = vcode(s[i].ll), mc = vcode(s[i].ml), oc = of_code(s[i].ofv);
+            const uint32_t ld = vcode(s[i + 1].ll), md = vcode(s[i + 1].ml), od = of_code(s[i + 1].ofv);
+            qcl[i] = (uint8_t)lc; qcm[i] = (uint8_t)mc; qco[i] = (uint8_t)oc;
+            qcl[i + 1] = (uint8_t)ld; qcm[i + 1] = (uint8_t)md; qco[i + 1] = (uint8_t)od;
+            freq[0][lc]++; freq[1][mc]++; freq[2][oc]++;
+            fq1[0][ld]++; fq1[1][md]++; fq1[2][od]++;
+        }
+        if (i < n) {
+            const uint32_t lc = vcode(s[i].ll), mc = vcode(s[i].ml), oc = of_code(s[i].ofv);
+            qcl[i] = (uint8_t)lc; qcm[i] = (uint8_t)mc; qco[i] = (uint8_t)oc;
+            freq[0][lc]++; freq[1][mc]++; freq[2][oc]++;
+        }
+        for (int k = 0; k < NS; k++) for (int a = 0; a < FSE_MAXALPHA; a++) freq[k][a] += fq1[k][a];
     }
     tab_t cur[NS];
     int kind[NS], slog[NS];
@@ -233,10 +246,14 @@ int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, unsigned *mode) {
     for (int k = 0; k < NS; k++) fw_put(&hw, (uint32_t)kind[k], 2);
     for (int k = 0; k < NS; k++) fw_put(&hw, (uint32_t)slog[k], 4);
     static fct_t ct[NS];
+    static tab_t ct_src[NS]; /* the table each ct was built from: an unchanged table (a reused one, or the same RLE symbol) is not rebuilt */
     for (int k = 0; k < NS; k++) {
         if (kind[k] == TK_NEW) write_norm(&hw, cur[k].norm, fse_alpha(k), slog[k]);
         else if (kind[k] == TK_RLE) { int sym = 0; while (!cur[k].norm[sym]) sym++; fw_put(&hw, (uint32_t)sym, SYMBITS); }
-        fse_build_ct(cur[k].norm, fse_alpha(k), slog[k], &ct[k]);
+        if (!ct_src[k].valid || ct_src[k].tlog != slog[k] || memcmp(ct_src[k].norm, cur[k].norm, sizeof cur[k].norm)) {
+            fse_build_ct(cur[k].norm, fse_alpha(k), slog[k], &ct[k]);
+            ct_src[k] = cur[k];
+        }
     }
     fw_flush(&hw);
     size_t hn = (size_t)(hw.op - hdr);
@@ -260,9 +277,9 @@ int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, unsigned *mode) {
         const uint32_t i = n - 1, cl = qcl[i], cm = qcm[i], co = qco[i];
         PUT(s[i].ofv - obs[co], oxb[co]); PUT(s[i].ml - vbs[cm], vxb[cm]); FLUSH();
         PUT(s[i].ll - vbs[cl], vxb[cl]); FLUSH();
-        { uint32_t nb2 = (uint32_t)(t0->dnb[cl] + (1 << 15)) >> 16, value = (nb2 << 16) - (uint32_t)t0->dnb[cl]; x[0] = t0->st[(int32_t)(value >> nb2) + t0->dfs[cl]]; }
-        { uint32_t nb2 = (uint32_t)(t1->dnb[cm] + (1 << 15)) >> 16, value = (nb2 << 16) - (uint32_t)t1->dnb[cm]; x[1] = t1->st[(int32_t)(value >> nb2) + t1->dfs[cm]]; }
-        { uint32_t nb2 = (uint32_t)(t2->dnb[co] + (1 << 15)) >> 16, value = (nb2 << 16) - (uint32_t)t2->dnb[co]; x[2] = t2->st[(int32_t)(value >> nb2) + t2->dfs[co]]; }
+        { uint32_t nb2 = (uint32_t)(t0->d[cl].nb + (1 << 15)) >> 16, value = (nb2 << 16) - (uint32_t)t0->d[cl].nb; x[0] = t0->st[(int32_t)(value >> nb2) + t0->d[cl].fs]; }
+        { uint32_t nb2 = (uint32_t)(t1->d[cm].nb + (1 << 15)) >> 16, value = (nb2 << 16) - (uint32_t)t1->d[cm].nb; x[1] = t1->st[(int32_t)(value >> nb2) + t1->d[cm].fs]; }
+        { uint32_t nb2 = (uint32_t)(t2->d[co].nb + (1 << 15)) >> 16, value = (nb2 << 16) - (uint32_t)t2->d[co].nb; x[2] = t2->st[(int32_t)(value >> nb2) + t2->d[co].fs]; }
     }
     uint32_t x0 = x[0], x1 = x[1], x2 = x[2];
     for (uint32_t i = n - 1; i-- > 0;) {
@@ -276,8 +293,8 @@ int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, unsigned *mode) {
         const uint64_t b1 = (uint64_t)(s[i].ll - vbs[cl]) | b0 << vxb[cl];
         const unsigned nbb = vxb[cl] + nbo + nbm;
         const uint64_t b2 = b1 | (uint64_t)(x0 & ((1u << nbl) - 1)) << nbb;
-        PUT(a1, na1); FLUSH();
-        PUT(b2, nbb + nbl); FLUSH();
+        if (LIKELY(na1 + nbb + nbl <= 56)) { PUT(a1 | b2 << na1, na1 + nbb + nbl); FLUSH(); } /* nb < 8 here: all of it fits one 64-bit put */
+        else { PUT(a1, na1); FLUSH(); PUT(b2, nbb + nbl); FLUSH(); }
         x0 = sl; x1 = sm; x2 = so;
     }
     x[0] = x0; x[1] = x1; x[2] = x2;

@@ -27,35 +27,53 @@ int buf_varint(buf_t *b, uint32_t v) {
 typedef struct { uint32_t f; uint16_t s; } fs_t;
 int huff_build(const uint32_t *freq, int nsym, int maxlen, uint8_t *lens) {
     fs_t it[TH_LIT_ALPHA];
-    uint64_t key[TH_LIT_ALPHA];
     int n = 0;
+    uint32_t orf = 0;
     memset(lens, 0, (size_t)nsym);
-    for (int s = 0; s < nsym; s++) if (freq[s]) key[n++] = (uint64_t)freq[s] << 8 | (uint64_t)s;
-    if (n == 0) return 0;
-    if (n == 1) { lens[key[0] & 255] = 1; return 1; }
-    /* shell sort by (frequency, symbol) */
-    for (int gap = n >> 1; gap > 0; gap = gap > 1 ? (gap * 4 + 2) / 9 : 0) { /* shrinking gaps, ends at 1 */
-        for (int i = gap; i < n; i++) {
-            uint64_t v = key[i];
-            int j = i;
-            while (j >= gap && key[j - gap] > v) { key[j] = key[j - gap]; j -= gap; }
-            key[j] = v;
+    for (int s = 0; s < nsym; s++) if (freq[s]) { it[n].f = freq[s]; it[n].s = (uint16_t)s; n++; orf |= freq[s]; }
+    if (n < 2) { if (n) lens[it[0].s] = 1; return n; }
+    /* sort by (frequency, symbol). The items are in symbol order, so a stable sort on the frequency alone does it: two radix passes
+     * (no data-dependent branches, unlike a comparison sort); larger frequencies fall back to a shell sort of (frequency, symbol) keys. */
+    if (orf < (1u << 18)) {
+        uint16_t c0[512], c1[512];
+        fs_t tmp[TH_LIT_ALPHA];
+        memset(c0, 0, sizeof c0); memset(c1, 0, sizeof c1);
+        for (int i = 0; i < n; i++) { c0[it[i].f & 511]++; c1[it[i].f >> 9]++; }
+        { unsigned a0 = 0, a1 = 0; for (int i = 0; i < 512; i++) { unsigned t0 = c0[i], t1 = c1[i]; c0[i] = (uint16_t)a0; c1[i] = (uint16_t)a1; a0 += t0; a1 += t1; } }
+        for (int i = 0; i < n; i++) tmp[c0[it[i].f & 511]++] = it[i];
+        for (int i = 0; i < n; i++) it[c1[tmp[i].f >> 9]++] = tmp[i];
+    } else {
+        uint64_t key[TH_LIT_ALPHA];
+        for (int i = 0; i < n; i++) key[i] = (uint64_t)it[i].f << 8 | (uint64_t)it[i].s;
+        /* shell sort by (frequency, symbol) */
+        for (int gap = n >> 1; gap > 0; gap = gap > 1 ? (gap * 4 + 2) / 9 : 0) { /* shrinking gaps, ends at 1 */
+            for (int i = gap; i < n; i++) {
+                uint64_t v = key[i];
+                int j = i;
+                while (j >= gap && key[j - gap] > v) { key[j] = key[j - gap]; j -= gap; }
+                key[j] = v;
+            }
         }
+        for (int i = 0; i < n; i++) { it[i].f = (uint32_t)(key[i] >> 8); it[i].s = (uint16_t)(key[i] & 255); }
     }
-    for (int i = 0; i < n; i++) { it[i].f = (uint32_t)(key[i] >> 8); it[i].s = (uint16_t)(key[i] & 255); }
-    uint32_t w[2 * TH_LIT_ALPHA];
+    /* two-queue Huffman merge: sorted leaves, and the internal nodes (created in nondecreasing weight); ties take the leaf */
+    uint32_t wl[TH_LIT_ALPHA + 1], wi[TH_LIT_ALPHA];
     uint16_t par[2 * TH_LIT_ALPHA];
     uint8_t dep[2 * TH_LIT_ALPHA];
-    for (int i = 0; i < n; i++) w[i] = it[i].f;
-    int li = 0, ii = n, ni = n;
+    for (int i = 0; i < n; i++) wl[i] = it[i].f;
+    wl[n] = UINT32_MAX; wi[0] = UINT32_MAX;
+    int li = 0, ii = 0;
     for (int k = 0; k < n - 1; k++) {
         uint32_t sum = 0;
         for (int t = 0; t < 2; t++) {
-            int idx;
-            if (li < n && (ii >= ni || w[li] <= w[ii])) idx = li++; else idx = ii++;
-            par[idx] = (uint16_t)ni; sum += w[idx];
+            const uint32_t a = wl[li], b = wi[ii];
+            const int pl = a <= b;
+            const int id = pl ? li : n + ii;
+            sum += pl ? a : b;
+            li += pl; ii += !pl;
+            par[id] = (uint16_t)(n + k);
         }
-        w[ni++] = sum;
+        wi[k] = sum; wi[k + 1] = UINT32_MAX;
     }
     dep[2 * n - 2] = 0;
     for (int i = 2 * n - 3; i >= 0; i--) dep[i] = (uint8_t)(dep[par[i]] + 1);
