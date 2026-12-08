@@ -268,22 +268,17 @@ static int compress_plain(uint8_t *in, size_t n, uint8_t **cout, size_t *coutn) 
     return 0;
 }
 
-/* a stream of bytes that need no transform or block choice (planes, class bytes): one LZ stream. HZ_LIGHT picks the variant (experiment). */
+/* a stream of bytes that need no transform or block choice (planes, class bytes): one LZ stream with the literal
+ * context fixed to the top 3 bits of the previous byte, which the menu picks for nearly every such stream. */
 static int compress_light(uint8_t *in, size_t n, uint8_t **cout, size_t *coutn) {
     hz_params p = hz_params_default();
-    const char *e = getenv("HZ_LIGHT");
-    int v = e ? atoi(e) : 4;
-    p.tune = v == 1 || v == 3;
-    p.no_litctx = v == 2 || v == 4;
-    if (v == 4) { p.lc = 3; p.lp = 0; }
-    if (getenv("HZ_LD")) { p.chain_depth = atoi(getenv("HZ_LD")); p.nice_len = atoi(getenv("HZ_LN")); }
+    p.no_litctx = 1; p.lc = 3; p.lp = 0;
     uint8_t *body; size_t bn;
     if (lz_compress(in, n, &p, &body, &bn) < 0) return -1;
     uint8_t *c = (uint8_t *)malloc(9 + bn);
     if (!c) return -1;
     memset(c, 0, 8); c[8] = 0;
     memcpy(c + 9, body, bn);
-    if (getenv("HZ_DEBUG") && bn > 3) fprintf(stderr, "light %zu -> %zu lc %d lp %d pb %d mode %d sh %d%d%d%d\n", n, bn, body[0] & 15, body[0] >> 4, body[1] & 15, body[2], body[3], body[4], body[5], body[6]);
     free(body);
     *cout = c; *coutn = 9 + bn;
     return 0;
@@ -337,7 +332,7 @@ static size_t csv_slice(const uint8_t *in, size_t n, size_t *len) {
 
 static int compress_container(uint8_t *in, size_t n, int allow_rec, uint8_t **cout, size_t *coutn) {
     uint8_t *rc = NULL; size_t rcn = 0; int sure = 0;
-    if (allow_rec && n >= 4096 && !getenv("HZ_NOCSV")) {
+    if (allow_rec && n >= 4096) {
         csvt_out co;
         clock_t t0 = clock();
         int tr = csvt_encode(in, n, &co);
