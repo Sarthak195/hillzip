@@ -75,9 +75,14 @@ typedef struct {
     uint32_t lb16; /* literal cost in 1/16 bit per byte, from the previous block */
 } enc_t;
 
+/* Copies n bytes in 16-byte pieces (up to 15 bytes beyond n are written). The first 32 bytes are straight-line code: as a plain loop
+ * the compiler turns the copy into a memcpy call, which costs more than the copy for the short runs between matches. */
 static inline void wild_copy(uint8_t *d, const uint8_t *s, size_t n) {
-    uint8_t *e = d + n;
-    do { memcpy(d, s, 16); d += 16; s += 16; } while (d < e);
+    memcpy(d, s, 16);
+    if (UNLIKELY(n > 16)) {
+        memcpy(d + 16, s + 16, 16);
+        if (n > 32) memcpy(d + 32, s + 32, n - 32);
+    }
 }
 
 /* Length of the match of the data at ip with the data one distance d back, 0 when the entry e (tag 't6') is not a usable candidate. */
