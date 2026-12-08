@@ -1,7 +1,11 @@
 /* lits.c: literals section. One Huffman table per block (or the previous block's), 4 interleaved streams. */
 #include <stdlib.h>
+#include <math.h>
 #include "th.h"
 
+#ifndef L_REUSE
+#define L_REUSE 6 /* the previous table is kept without a look at a new one while it codes within 1/2^L_REUSE of the entropy */
+#endif
 #ifndef TH_HLOG
 #define TH_HLOG 11 /* longest literal code */
 #endif
@@ -74,7 +78,19 @@ int lits_decode(const uint8_t **pp, const uint8_t *end, unsigned mode, uint32_t 
 }
 
 /* ---- encoder ---- */
-static struct { int valid; uint8_t lens[TH_LIT_ALPHA]; } g_prev;
+/* the last table sent: lengths and encoder codes */
+static struct { int valid; uint8_t lens[TH_LIT_ALPHA]; uint32_t ct[TH_LIT_ALPHA]; } g_prev;
+
+/* Order-0 entropy of the counts in bits (log2 from the exponent and 6 mantissa bits: within 0.03 bit per symbol). */
+static double ent_bits(const uint32_t *freq, uint32_t n) {
+    static float lg[64];
+    if (lg[1] == 0.f) for (int i = 0; i < 64; i++) lg[i] = (float)log2(1.0 + i / 64.0);
+#define FLOG2(v) ({ const uint32_t v_ = (v); const int e_ = 31 - __builtin_clz(v_); (float)e_ + lg[(e_ >= 6 ? v_ >> (e_ - 6) : v_ << (6 - e_)) & 63]; })
+    float sum = 0.f;
+    for (int s = 0; s < TH_LIT_ALPHA; s++) if (freq[s]) sum += (float)freq[s] * FLOG2(freq[s]);
+    return (double)n * FLOG2(n) - sum;
+#undef FLOG2
+}
 void lits_reset(void) { g_prev.valid = 0; }
 size_t lits_state_size(void) { return sizeof g_prev; }
 void lits_state_get(void *d) { memcpy(d, &g_prev, sizeof g_prev); }
@@ -122,30 +138,37 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode) {
     if (mx == n) { *mode = LM_RLE; return buf_byte(out, lit[0]); }
     if (n < 64) return buf_put(out, lit, n);
     TPE(4);
-    uint8_t lens[TH_LIT_ALPHA];
-    huff_build(freq, TH_LIT_ALPHA, TH_HLOG, lens);
-    uint64_t bits = 0;
-    for (int s = 0; s < TH_LIT_ALPHA; s++) bits += (uint64_t)freq[s] * lens[s];
-    buf_t hb = { 0, 0, 0 };
-    if (huff_write_lens(&hb, lens, TH_LIT_ALPHA)) { free(hb.p); return -1; }
-    uint64_t cost_new = bits / 8 + hb.n + 24, cost_prev = UINT64_MAX;
+    uint64_t pb = UINT64_MAX; /* bits with the previous table, if it codes every symbol present */
     if (g_prev.valid) {
-        uint64_t pb = 0;
+        pb = 0;
         for (int s = 0; s < TH_LIT_ALPHA && pb != UINT64_MAX; s++) {
             if (freq[s] && !g_prev.lens[s]) pb = UINT64_MAX; else pb += (uint64_t)freq[s] * g_prev.lens[s];
         }
-        if (pb != UINT64_MAX) cost_prev = pb / 8 + 24;
     }
-    int reuse = cost_prev <= cost_new;
-    if (reuse) hb.n = 0; /* no table header */
-    uint64_t cost = reuse ? cost_prev : cost_new;
+    uint8_t lens[TH_LIT_ALPHA];
+    buf_t hb = { 0, 0, 0 };
+    int reuse;
+    uint64_t cost, bits = 0;
+    if (pb != UINT64_MAX && (double)pb <= ent_bits(freq, n) * (1.0 + 1.0 / (1 << L_REUSE))) { reuse = 1; cost = pb / 8 + 24; } /* within a hair of the entropy: no new table is built */
+    else {
+        huff_build(freq, TH_LIT_ALPHA, TH_HLOG, lens);
+        for (int s = 0; s < TH_LIT_ALPHA; s++) bits += (uint64_t)freq[s] * lens[s];
+        if (huff_write_lens(&hb, lens, TH_LIT_ALPHA)) { free(hb.p); return -1; }
+        uint64_t cost_new = bits / 8 + hb.n + 24, cost_prev = pb == UINT64_MAX ? UINT64_MAX : pb / 8 + 24;
+        reuse = cost_prev <= cost_new;
+        if (reuse) hb.n = 0; /* no table header */
+        cost = reuse ? cost_prev : cost_new;
+    }
     if (cost + 16 >= n) { free(hb.p); return buf_put(out, lit, n); }
     TPE(5);
-    const uint8_t *use = reuse ? g_prev.lens : lens;
-    uint16_t codes[TH_LIT_ALPHA];
-    uint32_t ct[TH_LIT_ALPHA];
-    huff_codes(use, TH_LIT_ALPHA, codes);
-    for (int s = 0; s < TH_LIT_ALPHA; s++) ct[s] = codes[s] | (uint32_t)use[s] << 16;
+    uint32_t ctn[TH_LIT_ALPHA];
+    const uint32_t *ct = g_prev.ct;
+    if (!reuse) {
+        uint16_t codes[TH_LIT_ALPHA];
+        huff_codes(lens, TH_LIT_ALPHA, codes);
+        for (int s = 0; s < TH_LIT_ALPHA; s++) ctn[s] = codes[s] | (uint32_t)lens[s] << 16;
+        ct = ctn;
+    }
     uint32_t seg = (n + 3) / 4, cnt3 = n - 3 * seg;
     size_t stride = (size_t)seg * TH_HLOG / 8 + 32;
     if (buf_reserve(out, hb.n + 4 * 5 + 4 * stride + 16)) { free(hb.p); return -1; }
@@ -184,12 +207,14 @@ int lits_encode(buf_t *out, const uint8_t *lit, uint32_t n, unsigned *mode) {
     /* header, sizes, streams (the streams move down: memmove, since the regions can overlap only forward) */
     TPE(6);
     uint8_t *w = base;
-    memcpy(w, hb.p, hb.n); w += hb.n;
+    if (hb.n) { memcpy(w, hb.p, hb.n); w += hb.n; }
     for (int k = 0; k < 4; k++) { uint32_t v = sz[k]; while (v >= 128) { *w++ = (uint8_t)(v | 128); v >>= 7; } *w++ = (uint8_t)v; }
     for (int k = 0; k < 4; k++) { memmove(w, sp[k], sz[k]); w += sz[k]; }
     out->n = (size_t)(w - out->p);
     free(hb.p);
     *mode = reuse ? LM_REUSE : LM_HUFF;
-    if (!reuse) { g_prev.valid = 1; memcpy(g_prev.lens, lens, sizeof lens); }
+    if (!reuse) {
+        g_prev.valid = 1; memcpy(g_prev.lens, lens, sizeof lens); memcpy(g_prev.ct, ctn, sizeof ctn);
+    }
     return 0;
 }
