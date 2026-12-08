@@ -243,19 +243,20 @@ int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, const uint32_t freq[NS]
     uint8_t *op = sbuf;
     uint64_t bits = 0; unsigned nb = 0;
     uint32_t x[NS] = { 0, 0, 0 };
-    static uint8_t vxb[TH_ML_ALPHA], oxb[OF_ALPHA];
-    static uint32_t vbs[TH_ML_ALPHA], obs[OF_ALPHA];
-    if (!vxb[29]) { /* tables for the value codes (built once) */
-        for (uint32_t c = 0; c < TH_ML_ALPHA; c++) { vxb[c] = (uint8_t)vcode_xbits(c); vbs[c] = vcode_base(c); }
-        for (uint32_t c = 0; c < OF_ALPHA; c++) { oxb[c] = (uint8_t)of_xbits(c); obs[c] = of_base(c); }
+    static uint64_t vtb[TH_ML_ALPHA], otb[OF_ALPHA]; /* per value code: base | extra bit count << 32 (built once) */
+    if (!vtb[29]) {
+        for (uint32_t c = 0; c < TH_ML_ALPHA; c++) vtb[c] = vcode_base(c) | (uint64_t)vcode_xbits(c) << 32;
+        for (uint32_t c = 0; c < OF_ALPHA; c++) otb[c] = of_base(c) | (uint64_t)of_xbits(c) << 32;
     }
+#define VB(t) ((uint32_t)(t))
+#define XB(t) ((unsigned)((t) >> 32))
 #define PUT(v, nbits) do { bits |= (uint64_t)(v) << nb; nb += (nbits); } while (0)
 #define FLUSH() do { memcpy(op, &bits, 8); op += nb >> 3; bits >>= (nb & ~7u); nb &= 7; } while (0)
     const fct_t *const t0 = &ct[0], *const t1 = &ct[1], *const t2 = &ct[2];
     {   /* the last sequence: only its extra bits and the initial states are written */
         const uint32_t i = n - 1, cl = s[i].cl, cm = s[i].cm, co = s[i].co;
-        PUT(s[i].ofv - obs[co], oxb[co]); PUT(s[i].ml - vbs[cm], vxb[cm]); FLUSH();
-        PUT(s[i].ll - vbs[cl], vxb[cl]); FLUSH();
+        PUT(s[i].ofv - VB(otb[co]), XB(otb[co])); PUT(s[i].ml - VB(vtb[cm]), XB(vtb[cm])); FLUSH();
+        PUT(s[i].ll - VB(vtb[cl]), XB(vtb[cl])); FLUSH();
         { uint32_t nb2 = (uint32_t)(t0->sy[cl].dnb + (1 << 15)) >> 16, value = (nb2 << 16) - (uint32_t)t0->sy[cl].dnb; x[0] = t0->st[(int32_t)(value >> nb2) + t0->sy[cl].dfs]; }
         { uint32_t nb2 = (uint32_t)(t1->sy[cm].dnb + (1 << 15)) >> 16, value = (nb2 << 16) - (uint32_t)t1->sy[cm].dnb; x[1] = t1->st[(int32_t)(value >> nb2) + t1->sy[cm].dfs]; }
         { uint32_t nb2 = (uint32_t)(t2->sy[co].dnb + (1 << 15)) >> 16, value = (nb2 << 16) - (uint32_t)t2->sy[co].dnb; x[2] = t2->st[(int32_t)(value >> nb2) + t2->sy[co].dfs]; }
@@ -264,13 +265,14 @@ int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, const uint32_t freq[NS]
     for (uint32_t i = n - 1; i-- > 0;) {
         const uint32_t cl = s[i].cl, cm = s[i].cm, co = s[i].co;
         /* extra bits of the offset and match length, then the literal length's and the three state transitions: two puts of one value each */
-        const uint64_t a1 = (uint64_t)(s[i].ofv - obs[co]) | (uint64_t)(s[i].ml - vbs[cm]) << oxb[co];
-        const unsigned na1 = oxb[co] + vxb[cm];
+        const uint64_t to = otb[co], tm = vtb[cm], tl = vtb[cl];
+        const uint64_t a1 = (uint64_t)(s[i].ofv - VB(to)) | (uint64_t)(s[i].ml - VB(tm)) << XB(to);
+        const unsigned na1 = XB(to) + XB(tm);
         uint32_t nbo, nbm, nbl;
         const uint32_t so = enc_state(t2, x2, co, &nbo), sm = enc_state(t1, x1, cm, &nbm), sl = enc_state(t0, x0, cl, &nbl);
         const uint64_t b0 = (uint64_t)(x2 & ((1u << nbo) - 1)) | (uint64_t)(x1 & ((1u << nbm) - 1)) << nbo;
-        const uint64_t b1 = (uint64_t)(s[i].ll - vbs[cl]) | b0 << vxb[cl];
-        const unsigned nbb = vxb[cl] + nbo + nbm;
+        const uint64_t b1 = (uint64_t)(s[i].ll - VB(tl)) | b0 << XB(tl);
+        const unsigned nbb = XB(tl) + nbo + nbm;
         const uint64_t b2 = b1 | (uint64_t)(x0 & ((1u << nbl) - 1)) << nbb;
         if (LIKELY(na1 + nbb + nbl <= 56)) { PUT(a1 | b2 << na1, na1 + nbb + nbl); FLUSH(); } /* one flush when it all fits */
         else { PUT(a1, na1); FLUSH(); PUT(b2, nbb + nbl); FLUSH(); }
@@ -283,6 +285,8 @@ int seqs_encode(buf_t *out, const th_seq *s, uint32_t n, const uint32_t freq[NS]
     if (nb) *op++ = (uint8_t)bits;
 #undef PUT
 #undef FLUSH
+#undef VB
+#undef XB
     TPE(2);
     size_t sn = (size_t)(op - sbuf);
     size_t hsize = hn + 5 + sn;
