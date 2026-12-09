@@ -850,29 +850,42 @@ HZ_AI uint32_t dec_dist_fast(rc_dec *d, lz_model *m, uint32_t len, const uint8_t
     return base + rem;
 }
 
-/* Fast matched literal: same coding as dec_matched_lit, branch-free (the bit
- * is nearly random once the match byte stops agreeing). */
+/* Fast matched literal: same coding as dec_matched_lit. While the decoded bits
+ * agree with the match byte they are cheap to predict, so that part branches;
+ * after the first disagreement the remaining bits are close to random and go
+ * through a branch-free tree walk with the next probability fetched ahead. */
 HZ_AI uint32_t rcf_matched_lit(rc_dec *d, prob_t *probs, unsigned mb, const uint8_t *sh) {
-    uint32_t m = 1, offs = 0x100, range = d->range, code = d->code;
-    mb <<= 1;
-    uint32_t mbit = mb & offs, ix = offs + mbit + m, p = probs[ix];
-#pragma GCC unroll 8
+    uint32_t m = 1, range = d->range, code = d->code;
     for (int i = 0; i < 8; i++) {
-        uint32_t lo = 0, hi = 0, ix0 = 0, ix1 = 0, offs0 = offs ^ mbit, offs1 = mbit, mb2 = mb << 1;
-        if (i < 7) {
-            ix0 = offs0 + (mb2 & offs0) + 2 * m; ix1 = offs1 + (mb2 & offs1) + 2 * m + 1;
-            lo = probs[ix0]; hi = probs[ix1];
-        }
-        uint32_t bound = (range >> RC_PROB_BITS) * p;
-        uint32_t bit = code >= bound;
-        range = bit ? range - bound : bound;
-        code = bit ? code - bound : code;
-        probs[ix] = (prob_t)rc_upd(p, bit ? RC_T1 : RC_T0, sh);
-        p = bit ? hi : lo; ix = bit ? ix1 : ix0;
-        m = (m << 1) | bit;
-        offs = bit ? offs1 : offs0;
-        mb = mb2; mbit = mb & offs;
+        mb <<= 1;
+        uint32_t mbit = (mb >> 8) & 1;
+        prob_t *pp = &probs[0x100 + (mbit << 8) + m];
+        uint32_t bound = (range >> RC_PROB_BITS) * rc_pr(pp), bit;
+        if (code < bound) { range = bound; *pp = rc_upd(*pp, RC_T0, sh); bit = 0; }
+        else { code -= bound; range -= bound; *pp = rc_upd(*pp, RC_T1, sh); bit = 1; }
         if (range < RC_TOP) { range <<= 8; code = (code << 8) | *d->p++; }
+        m = (m << 1) | bit;
+        if (bit != mbit) break;
+    }
+    if (m < 0x100) {
+        uint32_t p = rc_pr(&probs[m]);
+        do {
+            uint32_t lo = rc_pr(&probs[2 * m]), hi = rc_pr(&probs[2 * m + 1]); /* in the 0x300-entry row for every m < 0x100 */
+            uint32_t bound = (range >> RC_PROB_BITS) * p;
+#if defined(__aarch64__)
+            uint32_t nr, nc, pu, pn, mn;
+            __asm__(HZ_TREE_CSEL : HZ_TREE_OUT : HZ_TREE_IN : "cc");
+            range = nr; code = nc; probs[m] = (prob_t)rc_upd(p, pu, sh); p = pn; m = mn;
+#else
+            uint32_t bit = code >= bound, mask = 0u - bit;
+            range = bound ^ ((bound ^ (range - bound)) & mask);
+            code -= bound & mask;
+            probs[m] = (prob_t)rc_upd(p, RC_T0 ^ ((RC_T0 ^ RC_T1) & mask), sh);
+            p = lo ^ ((lo ^ hi) & mask);
+            m = (m << 1) | bit;
+#endif
+            if (range < RC_TOP) { range <<= 8; code = (code << 8) | *d->p++; }
+        } while (m < 0x100);
     }
     d->range = range; d->code = code;
     return m & 0xFF;
