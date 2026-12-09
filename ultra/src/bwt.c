@@ -303,25 +303,30 @@ HZ_AI void bw_dec(rc_dec *d, bw_model *m, size_t n, void *tab, const int wide, b
  * known, so the walk is not limited by what the core's window can reach over the k chains. */
 HZ_AI void bw_walk(const void *tab, const int wide, uint8_t *out, size_t n, unsigned k, const uint32_t *row) {
 #define TB(r) (wide ? (uint64_t)((const uint64_t *)tab)[r] : (uint64_t)((const uint32_t *)tab)[r])
-    size_t base[BWT_CHAINS], r[BWT_CHAINS], len[BWT_CHAINS], mn = n;
+/* prefetch into L2 (locality 2): measured faster than L1 (3) or L3 (1) hints on the bench core */
+#define PF(r) do { if (wide) __builtin_prefetch((const uint64_t *)tab + (r), 0, 2); else __builtin_prefetch((const uint32_t *)tab + (r), 0, 2); } while (0)
+    struct { size_t r; uint8_t *o; } ch[BWT_CHAINS];
+    size_t len[BWT_CHAINS], mn = n;
     for (unsigned j = 0; j < k; j++) {
-        base[j] = j * n / k; len[j] = (j + 1) * n / k - base[j]; r[j] = row[j];
+        size_t b0 = j * n / k;
+        len[j] = (j + 1) * n / k - b0; ch[j].r = row[j]; ch[j].o = out + b0;
         if (len[j] < mn) mn = len[j];
     }
     for (size_t s = 0; s < mn; s++)
         for (unsigned j = 0; j < k; j++) {
-            uint64_t v = TB(r[j]);
-            out[base[j] + s] = (uint8_t)v;
-            r[j] = (size_t)(v >> 8);
-            if (wide) __builtin_prefetch((const uint64_t *)tab + r[j]); else __builtin_prefetch((const uint32_t *)tab + r[j]);
+            uint64_t v = TB(ch[j].r);
+            ch[j].o[s] = (uint8_t)v;
+            ch[j].r = (size_t)(v >> 8);
+            PF(ch[j].r);
         }
     for (unsigned j = 0; j < k; j++)
         for (size_t s = mn; s < len[j]; s++) {
-            uint64_t v = TB(r[j]);
-            out[base[j] + s] = (uint8_t)v;
-            r[j] = (size_t)(v >> 8);
+            uint64_t v = TB(ch[j].r);
+            ch[j].o[s] = (uint8_t)v;
+            ch[j].r = (size_t)(v >> 8);
         }
 #undef TB
+#undef PF
 }
 
 /* ---------------- block coder ---------------- */
@@ -447,8 +452,9 @@ int bwt_decode_block(const uint8_t *in, size_t in_n, uint8_t *out, size_t n) {
     bw_bk bks[256];
     for (int c = 0; c < 256; c++) { bks[c].next = next[c]; bks[c].end = S[c + 1]; }
     /* row 0 (the sentinel's) loops on itself; a forged chain start can only make garbage, never stray */
-    if (wide) { ((uint64_t *)tab)[0] = 0; bw_dec(&d, m, n, tab, 1, bks, primary, &bad); }
-    else { ((uint32_t *)tab)[0] = 0; bw_dec(&d, m, n, tab, 0, bks, primary, &bad); }
+    if (wide) ((uint64_t *)tab)[0] = 0; else ((uint32_t *)tab)[0] = 0;
+    if (wide) bw_dec(&d, m, n, tab, 1, bks, primary, &bad);
+    else bw_dec(&d, m, n, tab, 0, bks, primary, &bad);
     /* n symbols went into buckets of total size n with none overfull: every row is written */
     if (d.err || bad) goto done;
     if (wide) bw_walk(tab, 1, out, n, k, row);
