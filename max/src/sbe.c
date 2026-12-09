@@ -315,12 +315,17 @@ int sbe_mc_open(sbe_mc *d, const uint8_t *in, size_t in_n, unsigned nsym, unsign
     unsigned r = MC_RMIN + br_get(&br, 2);
     if (br.err || r > MC_RMAX) return -1;
     const unsigned TOT = 1u << r;
-    sbe_de *de = (sbe_de *)malloc((size_t)nctx * TOT * sizeof *de);
+    const unsigned pk = nsym <= 64;
+    void *de = malloc((size_t)nctx * TOT * (pk ? sizeof(uint32_t) : sizeof(sbe_de)));
     if (!de) return -1;
     for (unsigned c = 0; c < nctx; c++) {
-        sbe_de *dc = de + ((size_t)c << r);
+        sbe_de *dc = (sbe_de *)de + ((size_t)c << r);
+        uint32_t *dp = (uint32_t *)de + ((size_t)c << r);
         if (!br_get(&br, 1)) { /* an unused context: any symbol, never selected by a valid stream */
-            for (unsigned j = 0; j < TOT; j++) { dc[j].sym = 0; dc[j].f = (uint16_t)TOT; dc[j].bias = (uint16_t)j; dc[j].pad = 0; }
+            for (unsigned j = 0; j < TOT; j++) {
+                if (pk) dp[j] = (TOT << 13) | j;
+                else { dc[j].sym = 0; dc[j].f = (uint16_t)TOT; dc[j].bias = (uint16_t)j; dc[j].pad = 0; }
+            }
             continue;
         }
         int k = (int)br_get(&br, 4);
@@ -330,7 +335,8 @@ int sbe_mc_open(sbe_mc *d, const uint8_t *in, size_t in_n, unsigned nsym, unsign
             if (br.err || s >= nsym) { br.err = 1; break; }
             unsigned fs = get_eg(&br, k) + 1;
             if (br.err || fs > TOT - sum) { br.err = 1; break; }
-            for (unsigned j = 0; j < fs; j++) { dc[sum + j].sym = (uint16_t)s; dc[sum + j].f = (uint16_t)fs; dc[sum + j].bias = (uint16_t)j; dc[sum + j].pad = 0; }
+            if (pk) for (unsigned j = 0; j < fs; j++) dp[sum + j] = (s << 26) | (fs << 13) | j;
+            else for (unsigned j = 0; j < fs; j++) { dc[sum + j].sym = (uint16_t)s; dc[sum + j].f = (uint16_t)fs; dc[sum + j].bias = (uint16_t)j; dc[sum + j].pad = 0; }
             sum += fs; s++;
         }
         if (br.err || sum != TOT) { free(de); return -1; }
@@ -339,7 +345,7 @@ int sbe_mc_open(sbe_mc *d, const uint8_t *in, size_t in_n, unsigned nsym, unsign
     const uint8_t *p = in + br.pos, *end = in + in_n;
     if (end - p < 8) { free(de); return -1; }
     d->x = (uint64_t)ld_le32(p) | (uint64_t)ld_le32(p + 4) << 32;
-    d->p = p + 8; d->end = end; d->de = de; d->r = r;
+    d->p = p + 8; d->end = end; d->de = de; d->r = r; d->pk = pk;
     return 0;
 }
 
