@@ -5,7 +5,7 @@
 # on its own (cputime with REPS=1), so the summary can take the average, minimum and maximum over runs and VMs.
 # A compression that fails or runs past TMO seconds marks that codec and file "stopped" and is not retried.
 # usage: bash stats-inner.sh <data_dir>   (data_dir holds one sub-folder per data set)
-#   env: CODECS (hz-<tree name under ./trees> | xz-<0..9>[e] | brotli-<0..11> | zstd-<1..22> | zstdf-<n> (--fast=n) |
+#   env: CODECS (hz-<tree name under ./trees>[@<level>] | xz-<0..9>[e] | brotli-<0..11> | zstd-<1..22> | zstdf-<n> (--fast=n) |
 #        lz4-<1..12> | lz4f-<n> (--fast=n) | gzip-<1..9> (distro build) | pv4-<1..10>), PASSES, RD, TMO, VM, TAG
 set -uo pipefail
 DATA=$1; CT=/opt/hzbench/cputime; X=/opt/base/bin
@@ -15,9 +15,12 @@ declare -A C D STOP; ORDER=()
 for spec in $CODECS; do
   who=$spec
   case $spec in
-    hz-*)      tree=trees/${spec#hz-}
+    hz-*)      t=${spec#hz-}; lvl=""
+               # hz-<tree>@<level> compresses with `hz c -<level>` (turbo -1 is turbo's level 1 since round 9a: hz-turbo@1)
+               case $t in *@*) lvl=" -${t#*@}"; t=${t%@*} ;; esac
+               tree=trees/$t
                (cd "$tree" && make -s clean >/dev/null 2>&1; make -s) >&2 || { echo "build of $who failed" >&2; exit 1; }
-               cp "$tree/build/hz" "$W/$who"; C[$who]="$W/$who c"; D[$who]="$W/$who d" ;;
+               cp "$tree/build/hz" "$W/$who"; C[$who]="$W/$who c$lvl"; D[$who]="$W/$who d" ;;
     xz-[0-9]|xz-[0-9]e) C[$who]="$X/xz -${spec#xz-} -T1 -c"; D[$who]="$X/xz -d -T1 -c" ;;
     brotli-[0-9]|brotli-1[01]) C[$who]="$X/brotli -q ${spec#brotli-} -c"; D[$who]="$X/brotli -d -c" ;;
     zstd-[1-9]|zstd-1[0-9]) C[$who]="$X/zstd -${spec#zstd-} --single-thread -q -c"; D[$who]="$X/zstd -d -q -c" ;;
