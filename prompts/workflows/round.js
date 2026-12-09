@@ -111,7 +111,8 @@ const DEFAULT_RULE = `Acceptance rule (apply it exactly). A verified result V im
 If X.ok is false, or X is none, any ok V improves on it.
 `
 
-function integratorPrompt(track, cands) {
+function integratorPrompt(track, cands, tag = 'merge') {
+  // tag: the merge branch suffix; a port into a track whose own integrator ran in this round uses 'port' (round 10 on)
   const b = A.best[track]
   const host = A.refHost && (typeof A.refHost === 'object' ? A.refHost[track] : A.refHost)
   // this integrator's scorer: every VM at once with averages (A.scoreAll, round 5 on), else one fixed VM, else any free VM
@@ -131,11 +132,11 @@ ${A.integratorTimeLimit ? A.integratorTimeLimit + '\n' : ''}${A.scoreAll ? `Meas
 ` : ''}${JSON.stringify(cands, null, 1)}
 ${rule ? 'Acceptance rule for this round, set by the main agent for the goal the owner approved (apply it exactly). ' + rule + '\n' : DEFAULT_RULE}Steps:
 1. For each candidate that claims to improve on the current best, re-score its branch tip yourself: \`${SC} ${track} <its worktree path>\`. The worktree path is ${WT}/r${RT}-<id>. If it is missing, create a fresh worktree from the branch.
-2. Combine. Create a worktree ${WT}/r${RT}-${track}-merge on a new branch climb/r${RT}-${track}-merge, starting at the best verified improver's tip. Try adding each other verified improver with git merge or cherry-pick, resolving conflicts so that both ideas work. Re-score after each addition (\`${SC} ${track} ${WT}/r${RT}-${track}-merge\`). Keep it only if the combined result improves on the running candidate by the rule; otherwise \`git reset --hard\` back. When it is cheap, also try a non-improving candidate that complements an accepted one, for example a decoder speed-up that lets a model gain fit under the decode gate. Use at most ${A.integratorRuns || 6} score runs in this step.
+2. Combine. Create a worktree ${WT}/r${RT}-${track}-${tag} on a new branch climb/r${RT}-${track}-${tag}, starting at the best verified improver's tip. Try adding each other verified improver with git merge or cherry-pick, resolving conflicts so that both ideas work. Re-score after each addition (\`${SC} ${track} ${WT}/r${RT}-${track}-${tag}\`). Keep it only if the combined result improves on the running candidate by the rule; otherwise \`git reset --hard\` back. When it is cheap, also try a non-improving candidate that complements an accepted one, for example a decoder speed-up that lets a model gain fit under the decode gate. Use at most ${A.integratorRuns || 6} score runs in this step.
 Candidates with kind "feature" are owner-approved features, not size improvements. Apply each one last, on top of the combined candidate; if no candidate improved, start the merge branch at main and apply the feature alone. Keep it if the re-score is ok and total_out grew by at most the feature's maxGrowth (in its candidate entry; 48 bytes if absent) over the candidate it was applied to. A feature that fixes code another job also changed or ported (for example a fix in max/src/filter.c when fast gained a port of that file) should be applied to that port too: that counts as porting an approved job. A kept feature counts as an improvement for step 3, so it is merged even when it is the only change. A feature whose track is "both" changed max/ and fast/ on one branch: take only your track's half, as a patch: \`git diff $(git merge-base HEAD <branch>) <branch> -- ${track}/ | git apply --3way\`, resolve any conflicts so that the feature and the merged jobs both work, then commit. Never use \`git checkout <branch> -- <dir>\`: it replaces the whole directory with the branch's older files and silently drops the merged jobs.
 ${(A.integratorNotes || {})[track] ? 'Merge order and speed budget for this round, from the main agent: ' + A.integratorNotes[track] : ''}
 Scope: combine only the approved jobs above. Porting an approved job's idea onto the merged base counts as combining when a plain merge does not apply. Do not add ideas of your own, however small; list them in notes as suggestions for the owner's next plan.
-3. If the final candidate improves on the current best, merge it into main from ${REPO} (the main worktree): \`git merge --no-ff climb/r${RT}-${track}-merge -m "climb(${track}): round ${RT}: <short summary>"\`. The other track's integrator works at the same time and also merges into main from ${REPO}; main may have moved. That is fine: the tracks touch different directories. If a git command in ${REPO} reports index.lock or a merge in progress, wait 10 s and retry. Never force, and never rewrite history.
+3. If the final candidate improves on the current best, merge it into main from ${REPO} (the main worktree): \`git merge --no-ff climb/r${RT}-${track}-${tag} -m "climb(${track}): round ${RT}: <short summary>"\`. The other track's integrator works at the same time and also merges into main from ${REPO}; main may have moved. That is fine: the tracks touch different directories. If a git command in ${REPO} reports index.lock or a merge in progress, wait 10 s and retry. Never force, and never rewrite history.
 4. Append one JSON line per candidate to ${REPO}/climb/${track}.jsonl: {"round":${R},${A.roundTag ? `"wave":"${A.roundTag}",` : ''}"id":...,"branch":...,"commit":...,"idea":...,"claimed_total_out":...,"verified_total_out":<number or null>,"c_mbps":...,"d_mbps":...,"ok":...,"kept":<bool>,"note":"<one line>"}. Then add one line {"round":${R},${A.roundTag ? `"wave":"${A.roundTag}",` : ''}"id":"merge","commit":"<sha of the merged code>","total_out":...,"c_mbps":...,"d_mbps":...,"ok":...,"merged":[ids]}. Create the file if it is missing. Commit it on main with \`git add climb/${track}.jsonl && git commit -m "journal(${track}): round ${RT}" -- climb/${track}.jsonl\`, so the commit holds only your journal.
 5. Remove this round's worktrees for your track's own jobs and your merge worktree: \`git -C ${REPO} worktree remove --force <path>\`. Leave the worktrees of jobs whose track is "both": the other integrator may still use them, and the main agent removes them. The branches stay.
 Return:
@@ -176,9 +177,14 @@ await parallel((A.tracks || ['max', 'fast']).map(track => async () => {
 
 // Round 5 on: A.port = {from, to}. The ideas accepted on track "from" (ultra, a copy of max at the round's start) are
 // ported to track "to" (max) by one more integrator, which keeps each only if "to"'s own gates and rule still pass.
-const P = A.port, src = P && integration[P.from]
-if (src && src.improved && src.accepted.length && A.baseCommit) {
-  phase('Port')
+// Round 10 on: A.ports = [{from, to, only, relation, note}, ...]: several ports (for example max to ultra and ultra to
+// max) run at the same time, one integrator each; each target must be a different track (they touch different directories).
+const PORTS = A.ports || (A.port ? [A.port] : [])
+if (new Set(PORTS.map(p => p.to)).size !== PORTS.length) throw new Error('args.ports: each port needs its own target track')
+const livePorts = PORTS.filter(P => { const s = integration[P.from]; return s && s.improved && s.accepted.length && A.baseCommit })
+if (livePorts.length) phase('Port')
+await parallel(livePorts.map(P => async () => {
+  const src = integration[P.from]
   // P.only (round 6 on): port only these accepted jobs; the others stay on track "from"
   const ids = src.accepted.filter(id => (results.find(r => r.id === id) || {}).track === P.from && (!P.only || P.only.includes(id)))
   const cands = ids.map(id => { const r = results.find(x => x.id === id); const j = A.jobs.find(x => x.id === id) || {}
@@ -186,13 +192,14 @@ if (src && src.improved && src.accepted.length && A.baseCommit) {
   // if the target track also integrated in this run, the port starts from its new main code
   const t = integration[P.to]
   if (t && t.improved) A.best[P.to] = { commit: t.main_commit, total_out: t.total_out, c_mbps: t.c_mbps, d_mbps: t.d_mbps, ok: t.ok }
+  const tag = integration[P.to] ? 'port' : 'merge'
   const rw = `sed -e 's#^diff --git a/${P.from}/\\(.*\\) b/${P.from}/#diff --git a/${P.to}/\\1 b/${P.to}/#' -e 's#^\\(---\\|+++\\) \\([ab]\\)/${P.from}/#\\1 \\2/${P.to}/#'`
-  const portNote = `This step ports, it does not propose. ${P.relation || `Track "${P.from}" started round ${RT} as a copy of "${P.to}" (main ${A.baseCommit})`}; its integrator accepted these jobs and merged them into main: ${ids.join(', ')} (final merge branch climb/r${RT}-${P.from}-merge, which shows how their conflicts were resolved). Each candidate below is one of those jobs; it has no worktree for your track, so instead of step 1's re-score of a worktree, build each port yourself: in your merge worktree, apply the job's change to ${P.to}/ as a patch, \`git diff --no-renames --binary ${A.baseCommit} <its commit> -- ${P.from}/ | ${rw} | git apply --3way\`, resolve any conflict so the idea works in ${P.to}/, keep ${P.to}'s own stream magic and header, then score it. Steps 1 and 2 become: start climb/r${RT}-${P.to}-merge at main, port the candidates one at a time in the order ${ids.join(', ')}, and keep each port only if the result improves on the running candidate by the rule below; otherwise \`git reset --hard\` back. ${P.note || ''}`
+  const portNote = `This step ports, it does not propose. ${P.relation || `Track "${P.from}" started round ${RT} as a copy of "${P.to}" (main ${A.baseCommit})`}; its integrator accepted these jobs and merged them into main: ${ids.join(', ')} (final merge branch climb/r${RT}-${P.from}-merge, which shows how their conflicts were resolved). Each candidate below is one of those jobs; it has no worktree for your track, so instead of step 1's re-score of a worktree, build each port yourself: in your merge worktree, apply the job's change to ${P.to}/ as a patch, \`git diff --no-renames --binary ${A.baseCommit} <its commit> -- ${P.from}/ | ${rw} | git apply --3way\`, resolve any conflict so the idea works in ${P.to}/, keep ${P.to}'s own stream magic and header, then score it. Steps 1 and 2 become: start climb/r${RT}-${P.to}-${tag} at main, port the candidates one at a time in the order ${ids.join(', ')}, and keep each port only if the result improves on the running candidate by the rule below; otherwise \`git reset --hard\` back. ${P.note || ''}`
   // the port result is kept apart, so an integrator that ran for the target track in this round keeps its report
   const portKey = integration[P.to] ? `${P.to}_port` : P.to
-  if (ids.length) integration[portKey] = await agent(integratorPrompt(P.to, cands).replace('Steps:\n', () => `${portNote}\nSteps:\n`),
+  if (ids.length) integration[portKey] = await agent(integratorPrompt(P.to, cands, tag).replace('Steps:\n', () => `${portNote}\nSteps:\n`),
     { ...((A.integratorTier || {})[P.to] === 'hard' ? HARD : STANDARD), label: `r${RT}:port-${P.from}-to-${P.to}`, phase: 'Port', schema: INTEG })
   const it = integration[portKey]
   if (it) log(`${P.to} (ported from ${P.from}): improved=${it.improved} total_out=${it.total_out} c=${it.c_mbps} d=${it.d_mbps} accepted=[${it.accepted.join(',')}]`)
-}
+}))
 return { round: R, results, dropped, integration }
