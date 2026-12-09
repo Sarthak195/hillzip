@@ -847,18 +847,24 @@ HZ_AI uint32_t dec_dist_fast(rc_dec *d, lz_model *m, uint32_t len, const uint8_t
  * is nearly random once the match byte stops agreeing). */
 HZ_AI uint32_t rcf_matched_lit(rc_dec *d, prob_t *probs, unsigned mb, const uint8_t *sh) {
     uint32_t m = 1, offs = 0x100, range = d->range, code = d->code;
+    mb <<= 1;
+    uint32_t mbit = mb & offs, ix = offs + mbit + m, p = probs[ix];
 #pragma GCC unroll 8
     for (int i = 0; i < 8; i++) {
-        mb <<= 1;
-        uint32_t mbit = mb & offs;
-        prob_t *pp = &probs[offs + mbit + m];
-        uint32_t bound = (range >> RC_PROB_BITS) * rc_pr(pp);
-        uint32_t bit = code >= bound, mask = 0u - bit;
-        range = bound ^ ((bound ^ (range - bound)) & mask);
-        code -= bound & mask;
-        *pp = (prob_t)rc_upd(*pp, RC_T0 ^ ((RC_T0 ^ RC_T1) & mask), sh);
+        uint32_t lo = 0, hi = 0, ix0 = 0, ix1 = 0, offs0 = offs ^ mbit, offs1 = mbit, mb2 = mb << 1;
+        if (i < 7) {
+            ix0 = offs0 + (mb2 & offs0) + 2 * m; ix1 = offs1 + (mb2 & offs1) + 2 * m + 1;
+            lo = probs[ix0]; hi = probs[ix1];
+        }
+        uint32_t bound = (range >> RC_PROB_BITS) * p;
+        uint32_t bit = code >= bound;
+        range = bit ? range - bound : bound;
+        code = bit ? code - bound : code;
+        probs[ix] = (prob_t)rc_upd(p, bit ? RC_T1 : RC_T0, sh);
+        p = bit ? hi : lo; ix = bit ? ix1 : ix0;
         m = (m << 1) | bit;
-        offs &= mbit ^ ~mask;
+        offs = bit ? offs1 : offs0;
+        mb = mb2; mbit = mb & offs;
         if (range < RC_TOP) { range <<= 8; code = (code << 8) | *d->p++; }
     }
     d->range = range; d->code = code;
