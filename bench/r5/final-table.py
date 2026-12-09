@@ -33,10 +33,10 @@ SETS = [  # set, label
 ]
 NAMES = {'hz-ultra': 'hz ultra', 'hz-max': 'hz max', 'hz-fast': 'hz fast', 'hz-turbo': 'hz turbo', 'pv4-10': 'paca -10',
          'pv4-9': 'paca -9', 'pv4-8': 'paca -8', 'xz-9e': 'xz -9e', 'brotli-11': 'brotli -11', 'zstd-19': 'zstd -19',
-         'zstd-3': 'zstd -3'}
+         'zstd-3': 'zstd -3', 'hz-turbo@1': 'hz turbo -1', 'zstd-1': 'zstd -1'}
 ORDER = list(NAMES)
 PAIRS = [('hz-ultra', 'pv4-10'), ('hz-fast', 'pv4-9'), ('hz-fast', 'pv4-8'), ('hz-max', 'xz-9e'), ('hz-fast', 'brotli-11'),
-         ('hz-turbo', 'zstd-3')]
+         ('hz-turbo', 'zstd-3'), ('hz-turbo@1', 'zstd-1')]
 
 with tempfile.NamedTemporaryFile('w', suffix='.jsonl', delete=False) as t:
     t.write(''.join(json.dumps(r) + '\n' for r in rows))
