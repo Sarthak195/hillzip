@@ -11,10 +11,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#include <sys/stat.h>
 #include "hz.h"
 #include "filter.h"
 #include "wrt.h"
 #include "crc.h"
+#include "hzmem.h"
 #include "csvt.h"
 #include "sbe.h"
 #include "num.h"
@@ -22,6 +25,8 @@
 
 static int read_all(FILE *f, uint8_t **buf, size_t *len) {
     size_t cap = (size_t)1 << 20, n = 0;
+    struct stat st;
+    if (fstat(fileno(f), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && (uint64_t)st.st_size < (uint64_t)SIZE_MAX / 4) cap = (size_t)st.st_size + 1;
     uint8_t *b = (uint8_t *)malloc(cap);
     if (!b) return -1;
     for (;;) {
@@ -310,7 +315,7 @@ static int decode_csv(const uint8_t *in, size_t in_n, uint8_t *out, size_t n, in
             if (!(c & 128)) break;
         }
         if (len > in_n - ip) goto done;
-        sb[i] = (uint8_t *)malloc(rawlen[i] ? rawlen[i] : 1);
+        sb[i] = (uint8_t *)hz_big_alloc(rawlen[i]);
         if (!sb[i]) goto done;
         if (rawlen[i] == 0) { if (len) goto done; }
         else if (decode_container(in + ip, len, sb[i], rawlen[i], depth + 1) < 0) goto done;
@@ -319,7 +324,7 @@ static int decode_csv(const uint8_t *in, size_t in_n, uint8_t *out, size_t n, in
     if (ip != in_n) goto done;
     rc = csvt_decode(meta, mn, (const uint8_t *const *)sb, rawlen, out, n);
 done:
-    for (unsigned i = 0; i < nst; i++) free(sb[i]);
+    for (unsigned i = 0; i < nst; i++) hz_big_free(sb[i], rawlen[i]);
     free(sb);
     return rc;
 }
@@ -330,7 +335,7 @@ static int decode_planes(const uint8_t *in, size_t in_n, uint8_t *out, size_t n)
     size_t np = in[0], ip = 1;
     if (np < 1 || np > 8 || n % np) return -1;
     size_t m = n / np;
-    uint16_t *sym = (uint16_t *)malloc(m * sizeof *sym);
+    uint16_t *sym = (uint16_t *)hz_big_alloc(m * sizeof *sym);
     if (!sym) return -1;
     int rc = -1;
     for (size_t k = 0; k < np; k++) {
@@ -341,7 +346,7 @@ static int decode_planes(const uint8_t *in, size_t in_n, uint8_t *out, size_t n)
     }
     rc = ip == in_n ? 0 : -1;
 done:
-    free(sym);
+    hz_big_free(sym, m * sizeof *sym);
     return rc;
 }
 
@@ -354,11 +359,11 @@ static int decode_num(const uint8_t *in, size_t in_n, uint8_t *out, size_t n, in
     const uint8_t *pay = in + 4, *ic = pay + pn;
     size_t icn = in_n - 4 - pn, rn = num_rest_size(pay, pn, n);
     if (rn == (size_t)-1 || rn > n || (rn == 0) != (icn == 0)) return -1;
-    uint8_t *rest = (uint8_t *)malloc(rn ? rn : 1);
+    uint8_t *rest = (uint8_t *)hz_big_alloc(rn);
     if (!rest) return -1;
     int rc = -1;
     if (rn == 0 || decode_container(ic, icn, rest, rn, depth + 1) == 0) rc = num_decode(pay, pn, rest, rn, out, n);
-    free(rest);
+    hz_big_free(rest, rn);
     return rc;
 }
 
@@ -395,10 +400,10 @@ static int decode_container(const uint8_t *in, size_t n, uint8_t *out, size_t si
     if (in[used] != 0) return -1;
     if (wsn == 0) return lz_decompress(in + used + 1, n - used - 1, out, size, &p) < 0 || filter_decode(out, size, side, sn) < 0 ? -1 : 0;
     size_t tn = wrt_side_tlen(wside, wsn);
-    uint8_t *tb = tn >= 1 && tn <= size + size / 4 + 4096 ? (uint8_t *)malloc(tn) : NULL; /* the encoder never expands by more */
+    uint8_t *tb = tn >= 1 && tn <= size + size / 4 + 4096 ? (uint8_t *)hz_big_alloc(tn) : NULL; /* the encoder never expands by more */
     if (!tb) return -1;
     int rc = lz_decompress(in + used + 1, n - used - 1, tb, tn, &p) < 0 || filter_decode(tb, tn, side, sn) < 0 || wrt_decode(tb, tn, wside, wsn, out, size) < 0 ? -1 : 0;
-    free(tb);
+    hz_big_free(tb, tn);
     return rc;
 }
 
@@ -421,14 +426,14 @@ static int do_decompress(void) {
         free(in);
         return fflush(stdout) != 0;
     }
-    uint8_t *out = (uint8_t *)malloc((size_t)size);
+    uint8_t *out = (uint8_t *)hz_big_alloc((size_t)size);
     if (!out) { fprintf(stderr, "hz: cannot allocate %llu bytes\n", (unsigned long long)size); return 1; }
     if (decode_container(in + HZ_HEADER_SIZE, n - HZ_HEADER_SIZE, out, (size_t)size, 0) < 0) {
         fprintf(stderr, "hz: corrupt or truncated stream\n"); return 1;
     }
     if (hz_crc32c(out, (size_t)size) != want) { fprintf(stderr, "hz: checksum mismatch (data corrupt)\n"); return 1; }
     if (write_all(out, (size_t)size) < 0 || fflush(stdout) != 0) { fprintf(stderr, "hz: write error\n"); return 1; }
-    free(out); free(in);
+    hz_big_free(out, (size_t)size); free(in);
     return 0;
 }
 
