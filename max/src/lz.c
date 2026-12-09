@@ -835,7 +835,14 @@ HZ_AI uint32_t dec_dist_fast(rc_dec *d, lz_model *m, uint32_t len, const uint8_t
     int nb = (int)(slot >> 1) - 1;
     uint32_t base = (2u | (slot & 1)) << nb, rem;
     if (slot < LZ_SPEC_SLOTS) {
-        rem = rcf_rtree_bl(d, m->dist_spec[slot], nb, sh);
+        prob_t *ds = m->dist_spec[slot];
+        switch (nb) { /* constant tree depth per case, so the loop unrolls */
+        case 1: rem = rcf_rtree_bl(d, ds, 1, sh); break;
+        case 2: rem = rcf_rtree_bl(d, ds, 2, sh); break;
+        case 3: rem = rcf_rtree_bl(d, ds, 3, sh); break;
+        case 4: rem = rcf_rtree_bl(d, ds, 4, sh); break;
+        default: rem = rcf_rtree_bl(d, ds, 5, sh); break; /* nb <= 5 for slot < LZ_SPEC_SLOTS */
+        }
     } else {
         rem = rcf_direct(d, nb - LZ_ALIGN_BITS) << LZ_ALIGN_BITS;
         rem |= rcf_rtree_bl(d, m->dist_align, LZ_ALIGN_BITS, sh);
@@ -913,8 +920,9 @@ HZ_AI int dec_fast_impl(lz_ctx *c, rc_dec *dp, uint8_t *out, size_t *ppos, size_
     unsigned p1 = pos ? out[pos - 1] : 0, p2 = pos > 1 ? out[pos - 2] : 0;
     while (pos < out_n && (size_t)(d.end - d.p) >= HZ_FAST_MARGIN) {
         unsigned pctx = (unsigned)pos & pmask;
+        prob_t *lp = m->lit[0] + ((unsigned)pos & lmask) * lstep + (plain ? (p1 >> lcshift) * LZ_LIT_SIZE : la[p1] + lb[p2]);
+        __builtin_prefetch(lp); __builtin_prefetch(lp + 32);
         if (!rcf_flag(&d, &m->is_match[st][pctx], shf)) {
-            prob_t *lp = m->lit[0] + ((unsigned)pos & lmask) * lstep + (plain ? (p1 >> lcshift) * LZ_LIT_SIZE : la[p1] + lb[p2]);
             unsigned sym;
             if (st % 3 != K_LIT) sym = rcf_matched_lit(&d, lp, out[pos - rep0 - 1], shl);
             else sym = rcf_tree_bl(&d, lp, 8, shl);
@@ -954,7 +962,7 @@ HZ_AI int dec_fast_impl(lz_ctx *c, rc_dec *dp, uint8_t *out, size_t *ppos, size_
         if (out_n - pos - len >= 16) copy_match_wild(dst, dist + 1, len);
         else { const uint8_t *s = dst - dist - 1; for (uint32_t i = 0; i < len; i++) dst[i] = s[i]; }
         pos += len;
-        p1 = out[pos - 1]; p2 = pos > 1 ? out[pos - 2] : 0;
+        p2 = out[pos - 2]; p1 = out[pos - 1]; /* pos >= 2: dist < pos and len >= 2 */
     }
     c->st = st; c->rep[0] = rep0; c->rep[1] = rep1; c->rep[2] = rep2; c->rep[3] = rep3;
     *dp = d; *ppos = pos;
