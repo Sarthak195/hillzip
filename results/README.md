@@ -52,7 +52,7 @@ After the first publish I asked for one more round aimed at paca -9, Runable's o
 
 ### More data sets, after round 4
 
-After round 4 I asked for more data sets and a re-test (decisions 48 to 52 in [`prompts.md`](../prompts.md)). No code changed. Each VM ran every codec file by file as `hzext` under the scoring lock, with one compress run and three decompress runs per file, so sizes are exact and speeds are rougher. The data:
+After round 4 I asked for more data sets and a re-test (decisions 48 to 51 in [`prompts.md`](../prompts.md)). No code changed. Each VM ran every codec file by file as `hzext` under the scoring lock, with one compress run and three decompress runs per file, so sizes are exact and speeds are rougher. The data:
 - paca's own benchmark data: Silesia (in the tables above; here only paca's newest commit ran on it), enwik8, and the corpus its `corpora/build_corpus.py` builds. On Linux that is CSV, float tensors, source code, prose and JSON: its binaries domain needs macOS, and its HTML domain came out empty.
 - The held-out folder, now head to head.
 - Three new 50 MB slices, cut like the blind set at other offsets: Wikipedia at 900 MB, the Linux tar at 1,000 MB and the MinGW tar at 100 MB.

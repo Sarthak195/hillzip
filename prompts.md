@@ -1,11 +1,12 @@
 # How this was built with AI (prompt log)
 
-This file is the faithful record of how I (Sarthak) worked with an AI coding agent on this take-home.
+This file records how I (Sarthak) worked with an AI coding agent on this take-home. It is a selection, not every prompt: status checks, housekeeping and some other requests are left out.
 
 - **My prompts** are copied verbatim, typos included.
-- **Questions the agent asked me**, and my answers, are verbatim.
+- **Questions the agent asked me**, and my answers, are verbatim. From round 5 on (section 3c), the options are shown by their labels only. Every round's full plan is in [`prompts/workflows/`](prompts/workflows/).
 - **Briefs the agent wrote for its sub-agents** are included in full and marked as agent-written. They are not my words.
 - **Decisions** list who made each one: me, the agent, or the agent after a review step.
+- **`/btw` side questions** are answered beside the main conversation, so they are not in the session transcript. They come from Claude Code's prompt history, and only the questions are logged.
 
 Setup: Claude Code in a Windows terminal. The main agent is Claude Opus. Sub-agents are mostly the Sonnet tier, with Opus reserved for the hardest stages; that follows the tiering rules in my global agent instructions. "Ultracode" mode was on, which lets the main agent run multi-agent workflows. Builds and benchmarks run on a Google Cloud ARM VM.
 
@@ -73,11 +74,6 @@ The agent created this repo (`hillzip`), opened a terminal tab in it, and moved 
 | How do you want to steer the climb? | After every round / At milestones only / Approve each plan first | **Approve each plan first**: before each round the agent shows me the planned ideas and I edit or approve them |
 | Add Gemini 4 Neon as a proposer next to Claude? | Later, if time / Yes, add it now / No, Claude only | **No, Claude only** |
 
-**Me (while round 2 was running):**
-> current status?
-
-The agent answered from the workflow's progress journal and git, without interrupting the running agents.
-
 **Me (after approving round 3, before it launched: forwarding a note from a side agent, then my own words):**
 > Here is a note offered by a side agent:
 >
@@ -112,7 +108,7 @@ GCP refused the second 8-core VM, and the agent asked:
 |---|---|---|
 | GCP caps this project at 12 vCPUs in total, and the bench VM already uses 8, so a second 8-core VM is refused by quota. I've started copying the bench VM's disk, which any second VM needs. How should I add capacity? | 4-core VM now (recommended) / Raise quota, then 8-core / Both / No second VM | **Raise quota, then 8-core** |
 
-Around that question I also asked a side question with `/btw` (14:32 IST; see the note after my last prompt):
+Around that question I also asked a side question with `/btw` (14:32 IST):
 > /btw why is quota 12 core
 
 The record's answer is in the agent's question above: GCP caps the project at 12 vCPUs in total and Axion VMs at 8 per region.
@@ -132,19 +128,15 @@ Round 3 was approved but had not started. The agent asked:
 | You asked to start wrapping up. Round 3 (10 jobs) is approved but has not launched. With today's code, max beats xz -9e on size (3.8% on Silesia, only 0.1% on held-out) and on both speeds. Fast beats brotli -11 on both speeds but is 3.9% BIGGER on Silesia (1.2% on held-out), so fast's size goal is not met. What should happen before the write-up? | Wrap up now (Recommended): Skip round 3. The final code is today's code, and fast's size goal is reported as missed. Still to do: the fresh-data benchmark, README, prompts.md, then stop the VMs. About 1.5 hours. / One fast-track round first: Run only the 4 approved fast jobs (FL filters, DEC decoder, F2R context literals, PR parser) at the current speed floors, to try to close fast's 3.9% size gap. Adds about 2 hours; round 2 took 1 hour to climb plus 40 minutes to check. / Full round 3 first: Run all 10 approved jobs as planned, then wrap up. Adds about 2.5 to 3 hours. | **Full round 3 first** |
 | Which data should back the final claim? The held-out files were never readable by agents, but the list of them was, and the main agent used held-out results once to diagnose a regression. | Fresh set, picked now (Recommended): About 100 MB no agent or decision has touched, checksummed before any codec runs: 50 MB of Wikipedia from enwik9 (after enwik8; brotli's authors used Wikipedia), a MinGW-w64 toolchain package (they used Mingw) and a slice of Linux kernel source. Plus Canterbury per file, their 2015 method, labelled not blind. / Canterbury per file only: Answers 'brotli's own dataset' directly, scored their way (geometric mean over the 11 files). No fresh set; not blind, because the same bytes are in held-out. / No new data: Report Silesia and held-out only, with the caveats written out. | **Fresh set, picked now (Recommended)** |
 
-**Me (while the agent was preparing round 3):**
+**Me (while the agent was preparing round 3; a deadline I set myself, Runable gave none):**
 > Submission is 8 pm today
 
 Run as planned, round 3 needed 2.5 to 3 hours plus the checks, which would have ended too close to 20:00. The agent kept all ten jobs and time-boxed them (decision 38). It built the fresh set before any code ran on it (decision 37), with each part 50 MB, so the set is 150 MB, not the "about 100 MB" its option said.
 
-**Me (after interrupting the agent and switching the main session to Opus 5.5 at maximum effort):**
-> resume working
-
 **Me (while round 3's integrators ran):**
 > try formulating and designing the github repo as well rn
-> current status of project?
 
-The agent reported the round's status and proposed a repo design (name, description, topics and a README outline), then asked:
+The agent proposed a repo design (name, description, topics and a README outline), then asked:
 
 | Question | Options | My answer |
 |---|---|---|
@@ -152,33 +144,16 @@ The agent reported the round's status and proposed a repo design (name, descript
 | What should be pushed to the hillzip repo? The climb/*.jsonl journals cite commits on the 29 climb/* job branches. | main + climb/* (Recommended): All 30 branches: reviewers can open any job's branch and check the commits the journals cite. / main only: One clean branch; the cited job commits that were merged are still in main's history, the rejected ones are not. | **main + climb/* (Recommended)** |
 | Which license should the repo carry? | MIT (Recommended): Short permissive license; anyone can reuse the code with attribution. / No license: All rights reserved by default; people can read it but not legally reuse it. | **No license** |
 
-**Me (while the final checks ran):**
-> try to finish off faster, also current benchmarkresults?
-
 With everything committed, the agent asked (my email address is elided here):
 
 | Question | Options | My answer |
 |---|---|---|
 | Everything is committed (README with the final results, prompts.md, results). Publish now? This creates the public repo Sarthak195/hillzip and pushes main plus the 29 climb/* branches. Note: all 146 commits carry your git email [elided], which becomes publicly visible. Hiding it would mean rewriting every commit, which changes the commit IDs that the climb journals cite. | Publish now (Recommended): Create the public repo, push main + climb/*, set description and topics, then stop the 3 VMs (stop only, no deletes). / I'll review first: Nothing is pushed yet; you read README.md and prompts.md locally and tell me when to publish. | **I'll review first** |
 
-**Me (while reviewing):**
-> final verdict?
-
-> tables?
-
-> so, all in all explain the final result to make it easier to understand
-
-The agent answered each in the chat. Its verdict: max is a real result (about xz -9e's size while faster than xz both ways on Silesia and the blind set); fast beats brotli -11 only on the corpus it was tuned on; the process and the paca bug are the strongest parts. It then showed the result tables (the README's) and a plain-language summary.
-
 **Me:**
 > publish
 
 The plan the agent had stated: create the public repo, push main and the 29 climb/* branches, set the description and topics, then stop the three VMs (stop only, nothing deleted).
-
-**Me (after the repo was published):**
-> what was the comparison against paca
-
-The agent answered with paca's sizes on all four data sets, its speeds and its robustness results, and pushed a correction to the README: paca stores a CRC32C of the original data but never checks it.
 
 **Me:**
 > I wanted to beat paca, can we do that
@@ -200,11 +175,6 @@ After round 4 and its checks (section 3b), the agent asked before pushing again:
 |---|---|---|
 | Round 4 is committed locally: fast is now smaller than paca -9 and decompresses faster, on Silesia and on the blind set (paca still compresses 1.4-1.8x faster). The secret scan of the new commits is clean. Push the update to github.com/Sarthak195/hillzip (12 new commits on main plus the 5 climb/r4-* branches), then stop the 3 VMs? | Push and stop VMs (Recommended): Update the public repo with round 4, then turn the VMs' update timers back on and stop them (stop only, nothing deleted). / Push, keep VMs running: Update the public repo; the 3 VMs stay up for more work. / Don't push: Keep round 4 local only; the public repo stays at the earlier version. | **Push and stop VMs (Recommended)** |
 
-**Me (after the round-4 push):**
-> push to github
-
-Everything was already on GitHub (all 35 branches matched), so the agent logged this message and pushed that commit.
-
 **Me (after that push, 40 minutes before the deadline):**
 > add in more datasets to test all, and retest the proposed algos, might get a different result now, maybe paca doesnt corrupts files now, try to mimic paca's dataset too
 
@@ -213,18 +183,6 @@ The agent asked no questions, given the time left, and ran one more measurement 
 - the data paca benchmarks itself on: Silesia, enwik8, and the corpus its own `corpora/build_corpus.py` builds;
 - the held-out folder, head to head;
 - three new 50 MB slices cut like the blind set, at other offsets.
-
-While that pass ran, I asked two more side questions (19:09 and 19:15 IST):
-> /btw tell me why paca failed once
-
-> /btw current comparison wrt brotli
-
-The README answers both: "paca -9 corrupted the MinGW slice without an error" (in "Blind set, per file") and the Results and "More data sets" sections.
-
-**Me (during the same pass):**
-> add in all 3 btw questions in prompts.md
-
-Claude Code answers a `/btw` question beside the main conversation, so the agent doing the work never saw these questions, and they are not in the session transcript. The agent found them in Claude Code's local prompt history: four from this session, not three, plus an empty `/btw` at 19:18. It logged all four above, each where it was asked, with its time. Their answers were not in the transcript either, so only the questions are logged, each with a pointer to where the record answers it.
 
 After the pass, the agent asked before pushing:
 
@@ -274,37 +232,12 @@ Before each round the agent proposes concrete jobs from the per-file gaps agains
 |---|---|---|
 | Which model should write F0, the fast-track seed? | Opus (recommended by the agent) / Sonnet | **Sonnet** |
 
-**Round 1 results**, verified by the main agent re-running the trusted scorer on `main` (raw JSON in `results/r1/`). Speeds are compress / decompress in MB/s, single-thread CPU time:
-
-| Track | Corpus | Before | After round 1 | Competitor | Verdict |
-|---|---|---|---|---|---|
-| max | Silesia (climbed on) | 55,508,642 B, 3.36 / 101.4 | **48,280,261 B, 2.44 / 115.2** | xz -9e: 48,456,004 B, 2.21 / 97.1 | Beats xz on all three (size by 0.36%) |
-| max | Held-out (never seen) | 47,388,811 B, 1.97 / 94.7 | **39,920,384 B, 1.65 / 106.6** | xz -9e: 39,952,992 B, 1.59 / 90.9 | **Parity on size**: 0.08% smaller in total, but smaller on only 2 of 15 files (the ARM64 binary carries the whole margin). Faster on both speeds. |
-| fast | Silesia | none | 59,567,107 B, 3.66 / 561.7 | brotli -11: 49,564,563 B, 0.65 / 365.1 | Faster on both, 20.2% bigger |
-| fast | Held-out | none | 50,055,821 B, 2.02 / 424.2 | brotli -11: 41,220,541 B, 0.59 / 349.0 | Faster on both, 21.4% bigger |
-
-What the agents did:
-- **M1**, the optimal parser on a new binary-tree match finder, was the big win: -11.4% on its own.
-- **M3** made the decoder 29% faster with byte-identical output. Most of that came from forcing conditional-select instructions on ARM with inline assembly; pure C reached only 105 MB/s.
-- **M2**, matched literals, gained 1.5%, but alone it failed the decode gate. It fit once M3's speed-up was merged.
-- **The integrator** then added a one-byte "short rep" that was not in my plan. Without it the merge (48,679,638 B) would not have beaten xz.
-- **The fast seed** cleared its speed target (1.55x brotli's unpack speed) but starts 20% bigger.
-
-The agents' integrator reported 2.59 / 117.5 for max, and the main agent's re-score is the number above. Sizes match exactly, but compress speed moved 6% between two runs of the same build. So the main agent re-timed max against xz on an idle VM: one job at a time, interleaved file by file, fastest of 3 compress and 5 decompress runs (`bench/compare-vm.sh`, raw data in `results/r1/compare-xz-*.jsonl`):
-
-| Corpus | hz max | xz -9e | Speed margin |
-|---|---|---|---|
-| Silesia | 2.51 / 114.8 MB/s | 2.13 / 93.5 MB/s | +18% compress, +23% decompress; faster on 8/12 and 11/12 files |
-| Held-out | 1.76 / 111.6 MB/s | 1.60 / 91.6 MB/s | +10% compress, +22% decompress; faster on 13/15 and 15/15 files |
-
-The main agent also checked safety and portability itself (`results/r1/fuzz.txt`):
-- **Fuzzing:** max (ARM assembly path), max (plain-C fallback) and fast were built with AddressSanitizer and UndefinedBehaviorSanitizer and fed 2,100 corrupted streams each: byte flips, truncations, garbage bodies and forged sizes. There were 0 crashes, 0 sanitizer reports and 0 hangs; every case decoded or failed cleanly.
-- **Silent corruption:** 85 corrupted max streams and 218 corrupted fast streams decoded without an error. The format has no checksum yet; xz stores a CRC64.
-- **Portability:** both tracks build warning-free for x86-64 and round-trip under qemu with identical compressed sizes.
-
-The held-out per-file numbers have now been seen. Round 2 is planned from Silesia only, and a fresh, never-seen set will be fetched once for the final claim.
-
-Correction: when it first reported round 1, the main agent told me the held-out result showed "no overfitting". After checking the per-file numbers it corrected this to "parity on size" (the table above) and told me so.
+**Round 1 results**, verified by the main agent re-running the trusted scorer on `main` (raw data in `results/r1/`):
+- **max** reached 48,280,261 B, 0.36% under xz -9e's 48,456,004 B, and in a quiet re-time it was faster both ways (2.51 / 114.8 MB/s against 2.13 / 93.5). M1, the optimal parser, was the big win (-11.4% on its own); M3 made the decoder 29% faster with byte-identical output; M2 fit only once M3's speed-up was merged.
+- **The integrator** added a one-byte "short rep" that was not in my plan. Without it the merge (48,679,638 B) would not have beaten xz.
+- **fast**, the new seed, unpacked at 1.55x brotli's speed but started 20% bigger.
+- **Held-out:** max was only at parity on size (smaller on 2 of 15 files). The agent first told me "no overfitting", then corrected it to "parity on size" after checking the per-file numbers.
+- **Safety:** 2,100 corrupted streams per build under sanitizers gave no crash, sanitizer report or hang, but 85 max and 218 fast streams decoded without an error, because the format had no checksum yet (X1 in round 2 added one).
 
 **After round 1, the agent asked me:**
 
@@ -325,52 +258,13 @@ Correction: when it first reported round 1, the main agent told me the held-out 
 | F2 Context-modelled literals | fast | Several literal Huffman tables chosen by the previous byte's class | **Run** |
 | F3 tANS for sequences | fast | Fractional-bit tANS instead of Huffman for length and offset codes | **Run** |
 
-**Round 2 results**, verified by the main agent re-running the trusted scorer on `main` (raw JSON in `results/r2/`). Speeds are compress / decompress in MB/s, single-thread CPU time:
-
-| Track | Corpus | After round 1 | After round 2 | Competitor | Verdict |
-|---|---|---|---|---|---|
-| max | Silesia (climbed on) | 48,280,261 B, 2.44 / 115.2 | **46,612,419 B, 3.49 / 112.8** | xz -9e: 48,456,004 B, 2.21 / 97.1 | 3.8% smaller than xz, faster on both |
-| max | Silesia, xz given its best filter per file | | 46,612,419 B | xz -9e plus the best of its x86, ARM64 and delta filters, picked per file: 47,731,192 B | 2.3% smaller; smaller on 8 of 12 files (xz's x86 filter still wins on ooffice, by 0.4%) |
-| max | Held-out | 39,920,384 B | 39,908,209 B | xz -9e: 39,952,992 B | **Still parity on size** (0.11% smaller, smaller on 4 of 15 files) |
-| fast | Silesia | 59,567,107 B, 3.66 / 561.7 | **51,508,211 B, 2.00 / 429.8** | brotli -11: 49,564,563 B, 0.65 / 365.1 | 3.9% bigger than brotli; now smaller than zstd -19 (52.91 MB) and zstd -22 (52.38 MB) |
-| fast | Held-out | 50,055,821 B | 41,706,633 B | brotli -11: 41,220,541 B | 1.2% bigger (smaller on 1 of 15 files) |
-
-The main agent then re-timed both tracks against their competitors on the idle VM, with the same method as round 1: one job at a time, interleaved file by file, fastest of 3 compress and 5 decompress runs (`bench/compare-vm.sh`, raw data in `results/r2/compare-*.jsonl`):
-
-| Pair | Corpus | Size, hz vs competitor | hz (compress / decompress) | Competitor | Speed margin |
-|---|---|---|---|---|---|
-| max vs xz -9e | Silesia | 46,612,419 vs 48,456,004 bytes (-3.8%); smaller on 9/12 files | 3.58 / 113.5 MB/s | 2.24 / 95.8 MB/s | +60% compress, +18% decompress; faster on 12/12 and 11/12 files |
-| max vs xz -9e | Held-out | 39,908,209 vs 39,952,992 bytes (-0.11%); smaller on 4/15 files | 2.56 / 101.4 MB/s | 1.66 / 92.0 MB/s | +54% compress, +10% decompress; faster on 14/15 and 15/15 files |
-| fast vs brotli -11 | Silesia | 51,508,211 vs 49,564,563 bytes (+3.9%); smaller on 0/12 files | 2.09 / 431.5 MB/s | 0.66 / 355.8 MB/s | 3.2x compress, +21% decompress; faster on 12/12 and 10/12 files |
-| fast vs brotli -11 | Held-out | 41,706,633 vs 41,220,541 bytes (+1.2%); smaller on 1/15 files | 1.47 / 323.6 MB/s | 0.60 / 334.6 MB/s | 2.5x compress, but **3% slower to decompress in total**: faster on 14 of 15 files, slower on enwik8 (302 vs 364 MB/s), which is 62% of the held-out bytes |
-
-Two speed findings. On held-out, max's decompress lead over xz shrank from 22% after round 1 to 10%, while on Silesia it only went from 23% to 18%. And fast does not beat brotli on held-out yet: it is 1.2% bigger and 3% slower to decompress in total.
-
-One size finding matters more than the speeds: max's lead over xz is 3.8% on Silesia but only 0.11% on held-out, where max is smaller on just 4 of 15 files.
-
-What the agents did:
-- **M6** (filters) was the big win, about -3.4% in total. An x86 call/jump filter helps ooffice (14% smaller than after round 1); 16-bit sample predictors help the two medical images (mr 23% smaller, x-ray 15%). The filters switch on per 256 KiB block from data statistics.
-- **M4** made compression 43% faster with byte-identical output (8 match-finder searches in lockstep, NEON in the parser).
-- **M5** (new probability counters) gained only 0.045%, against its estimate of 0.5-1%.
-- **X1** added a CRC32C of the original data: 4 bytes per file. The max integrator found that the first combination failed round trips, because the filters rewrite the buffer in place, and moved the checksum before the filters (a combination fix, which the rules allow).
-- **F1** (optimal parser) gave -10.5% and **F3** (tANS for sequences) -3.65%. Together with X1, fast shrank 13.5%.
-- **F2** (context-modelled literals) worked alone (-1.5%) but pushed decode below the gate once combined (-0.7% at 372.5 MB/s against the 376 gate), so the integrator left it out. It is parked on branch `climb/r2-fast-merge-f2`.
-
-The main agent's own checks:
-- **Scope:** nothing outside `max/`, `fast/` and the climb journals changed; `main` holds exactly the two merge branches; the integrators' own commits are the X1 port and its fix.
-- **Rules on the VM:** 4 of 7 agents ran `ls /srv` despite the rule "never touch /srv". The permission checker blocked 3; the 4th saw only the folder name, because the held-out folder is readable by root only. No agent opened `results/` or this log. This is why the held-out set is protected by file permissions, not only by instructions.
-- **Held-out:** round 2's max gains are content-specific. The filters target x86 code and 16-bit images, and the held-out set has neither, so max moved only 0.03% there. On E.coli (DNA), M5 alone made max 1.8% bigger, while M6's detection correctly stayed off. That diagnosis used the held-out files, so the held-out set is no longer clean: the final claim will use a fresh, never-seen set.
-- **Fuzzing:** 4,320 corrupted streams for each of max, max with the plain-C path and fast, with sanitizers: 0 crashes, 0 sanitizer reports, 0 hangs. With the checksum, no corrupted stream decodes to wrong data any more (round 1: 85 + 218). Raw output: `results/r2/fuzz.txt`.
-- **Portability:** ARM and x86-64 builds write byte-identical streams for 9 inputs per track (including empty, 1-byte and random data) and decode each other's output, so the NEON, CRC and assembly paths agree with their C fallbacks (`results/r2/cross-arch.txt`).
-- **Incompressible data:** max expands random data by 1.5% (fast by 0.04%); xz stores such chunks raw.
-
-**Independent review of round 2** (workflow `prompts/workflows/verify-r2.js`, output in `results/r2/review.json`). Five reviewer sub-agents covered decoder safety in each track, the generic-only rule, integrator scope, and portability and undefined behaviour. Each finding then went to two skeptic sub-agents, one reading the code and one building a test; a stronger judge was on call for split votes but was never needed. No high or medium problems. 8 low-severity findings were confirmed and 2 refuted:
-- max accepts junk appended after a valid stream, and an empty stream with a nonzero filter-side length;
-- fast: formal C undefined behaviour in the context-table indexing (GCC and Clang compile it as intended), and a context can select a table marked unused, which only the checksum catches;
-- the image filter's row-width search stops at 4,096 samples, and a detected width is reused for up to 16 blocks, so a file holding two image widths keeps the first one (3.4% worse on a synthetic test);
-- max's 8-lane match search switches off for inputs over 64 MiB (slower, still correct), and a 4 GiB input fails with a misleading "out of memory".
-
-The integrator-scope reviewer confirmed that `main` equals the two merge branches. The generic-only reviewer found no constants tuned to Silesia and tested the filters on synthetic images, audio, float records, RGB and ELF binaries. Four planner sub-agents (per track, one asked for safe gains and one for bold bets) then drafted round-3 menus from Silesia data and the code only (`results/r2/round3-plans.json`).
+**Round 2 results**, verified the same way (raw data in `results/r2/`):
+- **max:** 46,612,419 B, 3.8% smaller than xz -9e on Silesia and faster both ways, but only 0.11% smaller on held-out (on 4 of 15 files). M6's format-aware filters were the big win (about -3.4%); M5 gained only 0.045% against its 0.5-1% estimate.
+- **fast:** 51,508,211 B, still 3.9% bigger than brotli -11 (but smaller than zstd -19 and -22). In the quiet head-to-head timing (`results/r2/compare-*.jsonl`) it was also 3% slower than brotli to decompress the held-out set in total. F2 worked alone but pushed decoding under the gate once combined, so the integrator left it out.
+- **X1** added a CRC32C of the original data; with it no corrupted stream decodes to wrong data any more.
+- **Rules:** 4 of 7 agents ran `ls /srv` despite the rule "never touch /srv". The held-out folder is root-only, so none saw more than its name. This is why the test data is protected by file permissions, not only by instructions.
+- **Held-out:** the main agent used the held-out files once, to diagnose M5's 1.8% regression on E.coli, so the held-out set was no longer clean and the final claim would need a fresh set.
+- **Review:** five reviewers, each finding checked by two skeptics (`results/r2/review.json`), found no high or medium problems and 8 low-severity ones. Four planners then drafted round 3's options from Silesia data only (`results/r2/round3-plans.json`).
 
 **After round 2, the agent asked me:**
 
@@ -381,8 +275,6 @@ The integrator-scope reviewer confirmed that `main` equals the two merge branche
 | The review found no high or medium problems and confirmed 8 low-severity ones; max also makes incompressible data 1.5% bigger. Which robustness jobs should round 3 include? | X2 Fix the 8 findings / X3 Store raw data raw / Neither this round (several allowed) | **X2, X3 and "Neither this round"**, all three ticked |
 | Follow-up, because that answer contradicts itself: which did I mean? | Both in round 3 / Both later, before final / X2 now, X3 later | **Both in round 3** |
 | How far should the climb go? Each round is about 1-1.5 hours of agent time plus about an hour of the main agent's checks. | Climb while it pays / Round 3, then finalize / Two more rounds | **Climb while it pays**: keep running rounds while a round gains at least 0.5% on a track, then finalize with a fresh test set, a quiet final benchmark and the README |
-
-The agent's follow-up question said round 3 would then have "12 jobs in total". The correct count is 10 jobs, plus the 2 integrators.
 
 **Round 3** (2026-12-05), planned from Silesia data, the review and the four planner menus. Max still trails xz on nci (+2.0%), xml (+0.8%) and samba (+0.4%); fast trails brotli on every file, most on osdb, xml, nci and mr (+5.9% to +6.8%).
 
@@ -401,55 +293,12 @@ The agent's follow-up question said round 3 would then have "12 jobs in total". 
 
 Offered but not chosen: header diet + bigger blocks and brotli-style tANS literals (fast). Not offered by the agent, which judged them smaller or riskier: more rep slots and free-in-decode control contexts, a sample-block coder for 16-bit images and dual-rate literal probabilities (max); a richer offset model and rep extensions (fast). All of them are in `results/r2/round3-plans.json`.
 
-**Round 3 results**, verified by the main agent re-running the trusted scorer on `main` on the integrators' VMs (raw JSON in `results/r3/`). Speeds are compress / decompress in MB/s, single-thread CPU time:
-
-| Track | Corpus | After round 2 | After round 3 | Competitor | Verdict |
-|---|---|---|---|---|---|
-| max | Silesia (climbed on) | 46,612,419 B, 3.49 / 112.8 | **46,108,996 B, 2.77 / 109.3** (hzb) | xz -9e: 48,456,004 B, gates 2.28 / 100 | 4.8% smaller than xz, clears both gates |
-| max | Held-out (sizes only) | 39,908,209 B | 39,566,796 B | xz -9e: 39,952,992 B | 0.97% smaller, on 14 of 15 files (E.coli is 0.1% bigger) |
-| fast | Silesia | 51,508,211 B, 2.00 / 429.8 | **48,560,452 B, 1.46 / 402.3** (hzb3) | brotli -11: 49,564,563 B, gates 0.67 / 376.1 | 2.0% smaller than brotli, clears both gates |
-| fast | Held-out (sizes only) | 41,706,633 B | 40,999,790 B | brotli -11: 41,220,541 B | 0.54% smaller in total, only because enwik8 is 2.2% smaller; bigger on the other 14 files |
-
-What the agents did (their own claims, from their branches; the integrators re-scored every claim before merging):
-- **FL** (fast: port max's filters) gave -4.3% alone (51,508,211 to 49,304,461 bytes), enough on its own to put fast under brotli -11's 49,564,563. The gains are on the x86 code and the two 16-bit images (mr -22%, x-ray -24%, ooffice -14%); decoding got about 0.3% slower.
-- **PR** (fast: a parser that prices the real context-selected codes) gave -1.54%, three times the planners' estimate, at 14% slower compression. Decoding measured 5.6% slower, although only the encoder changed: the parser now picks a different mix of tokens.
-- **DEC** (fast: faster decoder, same bytes) made decoding 15.6% faster (429.8 to 497.0 MB/s) by decoding sequences in chunks of 128 and prefetching match sources. Its profile showed the serial chain of table lookups is most of the time; the output write, the CRC and page faults are under 10%.
-- **F2R** (fast: context-modelled literals, parked in round 2) reached -0.98% but decoded at 345 to 371 MB/s, under the 376 gate. Its lite variant (at most 4 tables) gave -0.61% at 384.5 MB/s.
-- **M9** (max: literal context chosen per file from a menu) gave -0.82%, with decoding 4% slower (over its 3% budget, well above the gate).
-- **M8** (max: per-file tuning of the context bits and adaptation speeds) gave -0.53%, with compression 7% slower and decoding unchanged.
-- **M7** (max: deeper match search) gave only -0.10% (search depth 32 to 128), against the planners' 0.4%. Length-2 matches made files bigger, and a two-state parser would not fit the compress budget.
-- **M10** (max, the bold bet: split the stream, then mix literal predictors) found no decode speed in the split: batched and pipelined decoders were 3 to 15% slower, because the processor already overlaps the two dependency chains. Under its own rule it stopped before the mixer and advised against merging. It is the round's honest negative result.
-- **X2** fixed all 8 review findings, one commit each, with output unchanged.
-- **X3** stores incompressible chunks raw in both tracks: 1 MiB of random data now compresses to 1,048,602 bytes in max (was 1,064,320) and 1,048,595 in fast. Its first version cost Silesia 5,085 bytes, because a chunk stored raw does not train the model; only chunks that coding expands by more than 1.25% are now stored, and Silesia is unchanged.
-
-What the integrators merged:
-- **max** (Opus, all runs on hzb): M9 and M8 by hand (46,180,479 B), then M7's depth knob, swept: 128 gave 46,126,406, 192 gave 46,118,684, 256 gave 46,114,655, 512 gave 46,108,996 (kept, compression 2.79 MB/s) and 2048 gave 46,121,434. X3 was ported by hand onto the new header and all six max commits of X2 were kept, each at +0 bytes. M10 was not merged. The integrator noted that M8 and M9 overlap: M8 alone saved 246 KB, but only 48 KB on top of M9.
-- **fast** (Sonnet, all runs on hzb3): in the suggested order DEC, FL, F2R's lite variant (49,126,590 B), PR (48,560,452 B), then X3 and X2 at +0 bytes, with X2's filter fixes ported to fast's new filter code. F2R's full variant decoded at 367.6 MB/s on top of DEC and FL, under the 376.1 gate. The integrator also fixed a bug that FL brought in: the encoder wrote a 16-byte stream for empty input, which the decoder rejected as trailing data, so empty input did not round-trip (commit 9778ac8).
-- The first fast integration stopped at its first step: hzb3 measured main's decoding at 400.5 and 397.8 MB/s, 6.8 to 7.5% under the reference. Two minutes later the main agent measured 420.7 and 433.1 there. It added a retry rule (commit ac0d3a8) and relaunched (decision 43).
-
-The main agent's checks:
-- **Scope:** nothing outside `max/`, `fast/` and the climb journals changed during integration. The integrators' own commits are ports of approved jobs (X2 and X3 onto the merged code, M7's depth sweep, F2R's lite variant) plus the empty-input fix.
-- **Fuzzing:** 4,320 corrupted streams each for max, max on its portable C paths and fast, under AddressSanitizer and UndefinedBehaviorSanitizer. Every case ended in a clean accept (exit 0, after the CRC32C check: 77, 77 and 20 cases) or a clean reject (exit 1), with no crash, sanitizer report or hang. A planted heap overflow, the positive control, was caught each time. The first final run stopped at that control, because the check accepted only ASan's exit code and GCC's UBSan object-size check catches the overflow first; the agent fixed the check and re-ran the fuzz (`results/r3/fuzz.txt`, `bench/final/README.md`).
-- **Portability:** ARM and x86-64 builds write byte-identical streams for 9 inputs per track (including empty, 1-byte and random data) and decode each other's output (`results/r3/cross-arch.txt`).
-- **Incompressible data:** 1 MiB of random bytes now gives 1,048,596 B in fast (stored raw) and 1,056,833 B in max (+0.79%). M8's tuned adaptation brought max's expansion on random data under X3's 1.25% trigger, so max rarely stores chunks raw.
-
-**Final benchmark**, run once on `main` after the integration (decision 39; tables in the README, raw rows in `results/final/`). The blind set, 150 MB measured with all five codecs interleaved file by file:
-
-| Codec | Bytes | vs xz -9e | vs brotli -11 | Compress MB/s | Decompress MB/s |
-|---|---:|---:|---:|---:|---:|
-| hz max | 15,951,634 | +3.03% | -0.05% | 2.65 | 198.4 |
-| hz fast | 17,076,490 | +10.30% | +7.00% | 1.38 | 551.8 |
-| xz -9e | 15,482,124 | 0 | -2.99% | 2.36 | 172.5 |
-| brotli -11 | 15,959,881 | +3.09% | 0 | 0.73 | 656.9 |
-| paca -9 | 19,333,387 | +24.88% | +21.14% | 4.32 | 615.2 |
-
-- **max** beats xz on both speeds but is 3.0% bigger: 0.9% smaller on the Wikipedia slice, 1.7% bigger on the Linux source slice and 5.1% bigger on the MinGW package.
-- **fast** compresses 1.9 times faster than brotli but is 7.0% bigger and decompresses 16% slower.
-- **paca -9** failed its round trip on the MinGW package. Both steps exited 0, but 100 bytes of the output differ from the input, the first at byte 349,380, and a separate re-run reproduced it. paca checks a CRC32C of the compressed stream; it also stores a CRC32C of the original data but never checks it (`codec/paca_codec.c:1180`, see `results/paca/NOTES.md`), so nothing reported the error. This is paca built from commit 7253b5b with clang and a local patch (decision 26).
-- **Canterbury**, scored as brotli's authors did (geometric mean of the per-file ratios): brotli 4.394, max 4.326, xz 4.216, fast 4.124, paca 3.830. max is the smallest in total bytes.
-- **Silesia**, with all five codecs interleaved file by file: max 46,108,996 B (4.8% smaller than xz) at 2.92 / 112.4, against xz's 2.36 / 97.5; fast 48,560,452 B (2.0% smaller than brotli) at 1.54 / 395.5, against brotli's 0.66 / 359.2; paca -9 48,882,035 B at 3.48 / 490.5.
-
-The tracks beat their targets on the data they climbed on, and on fresh data they keep the speed wins but not the size wins. The agent told me this as measured, and no code changed after it. Two errors in the agent's own scripts surfaced during the run (a deploy step that held its ssh session open, and the fuzz control above); both are described in `bench/final/README.md`.
+**Round 3 results**, verified the same way (raw data in `results/r3/` and `results/final/`):
+- **max:** 46,108,996 B on Silesia, 4.8% smaller than xz -9e and clear of both speed gates. The integrator merged M9, M8, M7 (match-finder depth 512, the best of a sweep from 128 to 2048), X3 and X2. M10, the bold bet, found no decode speed in its split stream and advised against its own merge: the round's honest negative result.
+- **fast:** 48,560,452 B, 2.0% smaller than brotli -11 and clear of both gates. The integrator merged DEC (decoding 15.6% faster), FL (-4.3%), F2R's lite variant, PR (-1.54%), X3 and X2, and fixed a bug FL brought in: empty input did not round-trip.
+- **The blind test**, run once on `main` on 150 MB that no agent or decision had touched: max stayed faster than xz -9e both ways but came out 3.0% bigger; fast compressed 1.9 times faster than brotli -11 but was 7.0% bigger and decompressed 16% slower. The climb had overfit Silesia. The agent told me this as measured, and no code changed because of it (decision 39).
+- **paca -9** failed its round trip on the blind MinGW slice: both steps exited 0, but 100 bytes of the output differ from the input. paca stores a CRC32C of the original data but never checks it, so nothing reported the error (`results/paca/NOTES.md`).
+- **Two errors in the agent's own scripts** surfaced during the final run: a deploy step that held its ssh session open, and a fuzz positive control that accepted only AddressSanitizer's exit code (GCC's UBSan check caught the planted overflow first). Both were fixed and are described in `bench/final/README.md`.
 
 **Round 4** (2026-12-05, after the repo was published), aimed at paca -9 on Silesia. The target is paca -9 as measured on hzb3, plus the usual 3%: smaller than 48,882,035 bytes, compressing at 3.47 MB/s or faster and decompressing at 494 MB/s or faster. fast was at 48,560,452 bytes, 1.46 / 402 MB/s, so it had a 0.66% size margin to spend on speed. The agent asked:
 
@@ -457,59 +306,153 @@ The tracks beat their targets on the data they climbed on, and on fresh data the
 |---|---|---|
 | Round 4 (fast track only, aimed at paca -9: smaller than 48,882,035 B, pack >= 3.47 MB/s, unpack >= 494 MB/s; fast is now 48,560,452 B at 1.46 / 402). Proposers run until 18:45, the integrator merges by 19:25. Which jobs should run? | P1 Faster packing: Make the encoder 2x+ faster (fewer parser passes, shallower search, cheaper filter detection) while staying under paca's size; report the speed/size curve. / P2 Faster unpacking: Profile-led decoder speed-up toward 494 MB/s: the context-literal tables and PR's token mix cost decode speed (DEC alone hit 497). / P3 Decode-cost-aware parser: Price decode time as well as bits: prefer fewer, longer sequences, spending the 0.6% size margin under paca on unpacking speed. / P4 Bigger blocks: Try 256 KiB and 512 KiB blocks: fewer table builds and headers per byte, which can help size and both speeds. (several allowed) | **All four** |
 
-The usual acceptance rule only rewards smaller output, so the agent made the rule settable per round (commit bbad08f) and gave round 4 its own: a change counts only if the output stays under paca's size and it raises one speed without lowering the other (decode at least 3% faster with compression at most 3% slower, or compression at least 5% faster with decoding at most 2% slower), or makes the output smaller with both speeds held within 2%. The restarted VMs came back with new IP addresses, two of them swapped, so ssh warned that a host key had changed; the agent checked that each VM presented exactly the keys stored for its old address before updating the ssh settings. It also switched the VMs' update timers off again for the round.
+The usual acceptance rule only rewards smaller output, so the agent made the rule settable per round (commit bbad08f) and gave round 4 its own: stay under paca's size, and either raise one speed at a bounded cost to the other (decode at least 3% faster with compression at most 3% slower, or compression at least 5% faster with decoding at most 2% slower) or get smaller with both speeds held within 2% (decision 46).
 
-**Round 4 results**, all scores on hzb3 (raw JSON in `results/r4/`). Speeds are compress / decompress in MB/s:
+**Round 4 results**, all on hzb3 (raw data in `results/r4/`): the integrator merged P2 (decoding 402 to 582 MB/s with identical output; huge-page buffers removed most first-touch page faults) and P1 (compression 1.46 to 2.43 MB/s for 0.41% more bytes), and left out P3 and P4. fast ended at 48,760,783 B: 0.25% smaller than paca -9 on Silesia and 23% faster to decompress, but 28% slower to compress. On the blind set, measured a second time, fast is 10.8% smaller than paca -9, and against brotli -11 it now decompresses 28% faster, where round 3's fast was 16% slower. The fuzz of the new decoder and the x86-64 check were clean.
 
-| | Bytes | Speeds | Against paca -9 (48,882,035 B, 3.37 / 480 on hzb3) |
-|---|---:|---|---|
-| fast before round 4 | 48,560,452 | 1.48 / 404 | smaller; 2.3 times slower to compress; 16% slower to decompress |
-| **fast after round 4** (integrator; main agent's re-score: 2.43 / 590) | **48,760,783** | **2.42 / 589** | **0.25% smaller and 23% faster to decompress; 28% slower to compress** |
+**Extra data sets** (after round 4, at my request in section 3; no code changed; `results/x/summary.md`): paca's newest commit still corrupted the blind MinGW slice, and neither paca build finished compressing a new MinGW slice. On paca's own corpus paca was 12 to 15% smaller than max, from its CSV and float-tensor files. On enwik8 and the held-out folder max was the smallest of the five codecs, and on three new 50 MB slices it was 3.3% smaller than xz -9e in total.
 
-What the agents did:
-- **P2** (faster unpacking) took decoding from 402 to 582 MB/s with identical output and no format change. Huge-page-backed input and output buffers removed most first-touch page faults, which were about a third of the decoder's CPU time. The literal bit reader now stays in registers, empty literal runs are skipped, and the 16-bit inverse filter is faster. It also dropped the unused-table bookkeeping from the sequence loop: a malformed stream whose context selects an unused table now decodes to bounds-checked garbage that the CRC32C rejects. This undoes the stricter check that X2 added for review finding 4.
-- **P1** (faster packing) took compression from 1.46 to 2.43 MB/s for 0.41% more bytes: 2 parser passes instead of 3, match-finder depth 32 and nice length 128 (from 48 and 256), prefetching in the match finder, and a full literal-plan search only every 8th block. The binary-tree match finder is about 60% of encoding time and bound by computation, so 3.47 MB/s needs a cheaper match finder (hash chains, or searching fewer positions), not settings.
-- **P3** (decode-cost-aware parser) raised decoding by about 7.7% alone for 0.43% more bytes. On top of P2 and P1, the setting that stayed under paca's size gained only 3% in decoding and slowed compression, so it failed the rule.
-- **P4** (bigger blocks) did not help: sizes were flat or worse and decoding was not faster; only compression got faster (5% at 256 KiB). Not merged.
+**paca v4 check** (after the deadline, at my request in section 3; `bench/v4/`, `results/v4/`): a read-only review of the code (section 5), builds on all three VMs, benchmarks, and a fuzz of 51,000 corrupted streams. v4 -10 is smaller than max on Silesia (4.85%), the held-out folder (3.85%) and the blind set (6.39%), and max decompresses 1.1 to 3.0 times faster. The review's explanation of the MinGW corruption, a reversed skip test at `codec/paca_transforms.c:724`, was confirmed on a VM with a diagnostic build that flips only that line and is never benchmarked (decision 58). The fuzz found no AddressSanitizer report, crash or hang.
 
-The integrator merged P2, then P1, and left out P3 and P4. Its own notes: of paca's three numbers, fast now beats size and decompression speed, not compression speed.
+**Issues raised on paca** (6 Dec, at my request in section 3: "raise multiple issues in paca regarding this along with process to recreate those issues"). Posted from my GitHub account as runablehq/paca #1 to #6, after the agent re-ran every reproduction on a VM from a fresh clone (`bench/issues/`, `results/issues/`). The re-run widened #1 to levels -3 to -9, and a cross-decoding test showed that the one-line fix would break existing x86 archives, so #1 proposes a new transform id or format version instead. The six: #1 the x86 filter's skip test is reversed (wrong output with exit 0, or an encoder that never finishes); #2 `paca d` never checks the stored CRC32C of the original data; #3 the default gcc build fails on Linux aarch64; #4 UBSan reports misaligned access; #5 99.5% of -10's holdout gain over xz -6 comes from two generated files; #6 `make test-c` prints PASS even when the round trip fails. A workflow drafted them, with a fact checker and a maintainer-view reviewer per draft and an Opus judge on each draft with a blocking problem (section 5).
 
-The main agent's checks: its re-score of main on hzb3 matched (48,760,783 B, 2.43 / 590). With fast, paca -9 and brotli -11 interleaved file by file (`results/r4/summary.md`): on Silesia, fast is 0.25% smaller than paca at 2.60 / 583 against paca's 3.53 / 495; on the blind set, measured a second time, fast is 10.8% smaller than paca at 2.47 / 863 against 4.46 / 622, and 8.0% bigger than brotli (0.74 / 672). So fast beats paca on size and decompression speed, not on compression speed; against brotli it now decompresses 28% faster on the blind set, where round 3's fast was 16% slower. The fuzz of the new decoder (4,320 corrupted streams under ASan and UBSan) ended every case in a clean accept after the CRC32C check or a clean reject, with no crash, sanitizer report or hang, and the x86-64 build writes byte-identical streams for all 9 inputs. Scope: nothing outside `fast/` and the climb journal changed, and the integrator made no commits of its own.
+## 3c. Rounds 5 to 10, after the submission
 
-**Extra data sets** (after round 4, at my request in section 3). No code changed and no sub-agent ran. The main agent ran this pass itself on the three VMs (`bench/x/`), with one compress run and three decompress runs per codec and file. What it found (`results/x/summary.md`; tables in the README's "More data sets, after round 4"):
-- paca's newest commit, 93e6b64, writes the same bytes as 7253b5b on every file both builds finished. It still corrupts the blind MinGW slice: exit code 0 both ways, 100 bytes differ.
-- On paca's own corpus, paca is 12 to 15% smaller than max and 16 to 19% smaller than xz -9e and brotli -11, from its CSV and float-tensor files.
-- On enwik8 and the held-out folder, max is the smallest of the five codecs. fast beats brotli -11 on enwik8 but not on the held-out folder.
-- On three new 50 MB slices cut like the blind set, max is smaller than xz -9e on all three, 3.3% in total (on the blind set it was 3.0% bigger). fast is 1.0% bigger than brotli -11 (8.0% on the blind set).
-- Neither paca build finished compressing the new MinGW slice. They were stopped after 400 s and 155 s of CPU; paca needs 5 to 20 s for 50 MB elsewhere.
+Every round's plan is a file in [`prompts/workflows/`](prompts/workflows/) (`round-*.args.json`), and the plans written after round 6a also record the request of mine they serve and what I approved. Below are the prompts and answers that set each round's direction. Rounds 6b and 8 are not listed: their plans are `round-06b.args.json` and `round-08.args.json`. What the rounds produced, including what failed, is in [`README.md`](README.md) and [`results/`](results/); this section records only my steering.
 
-**paca v4 check** (after the submission deadline, at my request in section 3). No hillzip code changed. The agent ran four things at once: a read-only review of the v4 code, a build of v4 on all three VMs, the benchmarks, and then a fuzz (`bench/v4/`, `results/v4/`; tables in the README's "paca v4, pushed after the submission").
-- **Review** (`prompts/workflows/paca-v4-review.js`, section 5). It had 7 readers, 2 skeptics for each finding that mattered and a judge on split votes. 8 findings were confirmed, among them: no paca level checks the decoded data against its stored CRC32C; -9 runs the same encoder source as the commits tested before; on paca's published holdout, 99.5% of -10's lead over xz -6 comes from two generated files. The judge cap (4) left 6 findings unresolved, and the script logged them. The most important unresolved one was the reviewers' explanation of the MinGW corruption: the x86 filter's skip test at `codec/paca_transforms.c:724` is the reverse of the LZMA SDK's. Three independent simulations by the reviewers reproduced both the wrong bytes and the endless loop.
-- **Build.** paca's default `make` fails on Linux with gcc 13, at the Apple-only `tbl.16b` syntax in the new Turbo assembly. `make all CC=clang` builds with no warnings and round-trips a sample at all ten levels. The review also showed that the JIT has been compiled in on Linux since 93e6b64, which corrects a line in `results/paca/NOTES.md` (correction added there).
-- **Benchmarks.** v4 -10 is smaller than max on Silesia (4.85%), the held-out folder (3.85%), the blind set (6.39%) and two of the new slices (1.28%). It is bigger on the MinGW slice at 100 MB (2.2%), and max decompresses 1.1 to 3.0 times faster. fast is smaller than -8 on those four data sets, and -8 decompresses 7 to 19% faster. v4 -9 is byte for byte the old -9.
-- **Root cause, tested.** v4 -9, and the new -6 and -8, decode the blind MinGW slice wrong with exit code 0 and never finish compressing the MinGW slice at 100 MB. A diagnostic build with only line 724 flipped to the LZMA test round-trips both slices at all three levels and compresses the 100 MB slice in 3 to 26 s. That build is never benchmarked (decision 58).
-- **Fuzz.** Two rounds, 51,000 corrupted streams over levels 1, 6, 8, 9 and 10 (24,000 with paca's checksums recomputed so they reach the block decoders). No AddressSanitizer report, crash or hang, through the normal build and through an ASan build of paca's portable C path for -1, -6 and -8. UBSan: misaligned struct accesses and one null-pointer offset on valid streams, nothing new on corrupted ones. Round 1 had two gaps that round 2 closed (decision 60): the checksum repair did not know Turbo frames, and the UBSan build could not decode valid -6, -8 and -9 streams. The agent found the second one only when it read round 1's warnings afterwards: the harness had warned and carried on.
-- **Mistakes on the way, none of which changed a measurement.** Two scripts the agent patched with Python on Windows reached the VMs with Windows line endings, so the first launch measured nothing; the agent caught it in the logs and relaunched. The cleanup before the relaunch killed its own shell (its `pkill -f` pattern matched its own command line). That left a done marker from the failed launch, so the stall watchdog exited and the fuzz jobs started waiting early. The fuzz waits on the same exclusive lock as the benchmarks, so nothing overlapped, and the watchdog was restarted before the MinGW slice ran.
+### Round 5: a third track, aimed at paca -10
 
-**Issues raised on paca** (6 Dec, at my request in section 3: "raise multiple issues in paca regarding this along with process to recreate those issues"). Posted from my GitHub account as runablehq/paca #1 to #6, after the agent re-ran every reproduction on hillzip-bench from a fresh clone at d49c133, as hzext (`bench/issues/`, `results/issues/`). The VM was stopped afterwards.
-- **Re-running the steps as written changed the issues.** The x86 filter bug affects levels -3 to -9, not only -6, -8 and -9: -3, -4, -5 and -7 had never been tested. The hang does not need the 50 MB slice: its first 1 MiB is enough (prefix bisection), and no single file from the package hangs on its own, because the filter uses the block's position in the input. The fuzz's one null-pointer report did not reproduce on the input the agent re-checked (the first 1 MiB of the MinGW tar). The fuzz's valid set also had Silesia excerpts and random bytes, and the report was never traced to one input, so the UBSan issue leaves it out.
-- **The one-line fix would break old archives.** A follow-up run cross-decoded streams between the unpatched and the fixed build. For x86 input, each decoder reads the other's streams wrong (27 to 1,274 bytes), still with exit 0; other input gives identical streams. So issue #1 proposes a new transform id or format version instead of the bare flip.
-- **The six issues.**
-  - #1: x86 filter skip test reversed, giving wrong output with exit 0 and an encoder that never finishes.
-  - #2: `paca d` never checks the stored CRC32C of the original data.
-  - #3: the default gcc build fails on Linux aarch64; the same error appears in paca's own CI.
-  - #4: UBSan reports misaligned access, from 64-byte-aligned structs allocated with `calloc`.
-  - #5: 99.5% of -10's holdout gain over xz -6 comes from two generated files (a reporting suggestion).
-  - #6: `make test-c` prints PASS even when the round trip fails.
-- **How they were written** (`prompts/workflows/paca-issues.js`, section 5).
-  - A drafter per issue, working from `results/issues/facts.md` and the VM logs.
-  - Then a fact checker and a maintainer-view reviewer per draft.
-  - An Opus judge on each draft with a blocking problem (all six had one).
-  - One fix round, then one consistency pass over all six.
-  - The agent then checked every line reference and CI claim itself and applied the consistency fixes.
-  - The issues name no other project, link nothing in this repo and contain no personal details.
+**Me (6 Dec):**
+> try working on making hz better than paca, run up all 3 vms and more if u could to test and run up all tests on all vms to find average, max, and min values too
+
+| Question (agent) | Options offered | My answer |
+|---|---|---|
+| Goal for the paca -10 fight. paca -10 is 4.85% smaller than max on Silesia (43.87 MB vs 46.11 MB) but decodes at 67 MB/s against max's 107. Its lead comes from text (XWRT + BWT), record/float data (sao, osdb) and CSV. max must decode at 100 MB/s or more to keep beating xz, which rules out BWT for max. Which goal should round 5 use? | New ultra track (Recommended) / Retarget max at paca -10 / Keep max's xz gates | **New ultra track (Recommended)** |
+| Which max/ultra jobs should round 5 run? (Each one is a proposer in its own worktree, scored on the 3 VMs.) | Word transform for text / Structured-data transform / Order-2 mixed literal model / BWT text mode (several allowed) | **Word transform for text, Structured-data transform, Order-2 mixed literal model, BWT text mode** |
+| Which fast jobs should round 5 run? fast already beats paca -9 on size (by 0.25%) and on decode (583 vs 495 MB/s), but compresses at 2.6 MB/s against paca's 3.5. It needs about 43% more encoder speed while keeping that 0.25% size margin. | Lockstep match finder / Encoder stage cuts / Win back size / Faster decode vs paca -8 (several allowed) | **Lockstep match finder, Encoder stage cuts, Win back size, Faster decode vs paca -8** |
+| More VMs: the GCP project caps all regions together at 12 vCPUs, and the three 4-core bench VMs use all 12. To run more, Google has to raise the quota. New billing accounts are often refused or kept waiting for days, and each extra VM costs about $0.20 an hour. What should I do? | Stay with 3 VMs (Recommended) / Request 24 vCPUs too | **"make the 3 vms 2 core, dont make more vms"** (my own answer) |
+
+**Me (6 Dec, after round 5):**
+> have we tried on paca's test set? and give me a final table result of all important codecs on all params and prepare for final submission
+
+The agent checked our copy of paca's benchmark corpus against its published checksums and rebuilt the domains that differed. The final tables are in `results/r5/final.md`.
+
+**Me (7 Dec):**
+> rewrite the readme on github, take inspiration from brotli and paca readme
+
+### Round 6: a bigger data set
+
+**Me (7 Dec):**
+> can we make something better than ultra?, maybe have a larger dataset to make our model for?
+
+| Question (agent) | Options offered | My answer |
+|---|---|---|
+| Which round 6 job bundle should run on ultra? (The binding limit is ultra's 0.42 s of spare decode time on Silesia. Estimates have already been cut by the reviewers and none is measured. U6-1 speed fixes and U6-4 MinGW fix would also be ported to max.) | B: fix + new coders (Recommended) / A: fix and calibrate / C: B + CSV + leftovers | **C: B + CSV + leftovers** |
+| What data should round 6 climb and test on? (Today every round climbs on Silesia only, 212 MB. The plan: agents score on Silesia plus a sample of new data; the old off-Silesia sets become validation; a fresh test set is frozen, kept root-only on the VMs, and scored once at the end. Sources are public and checked for overlap with every existing set.) | Lite 300 MB + fresh test (Recommended) / Full 600 MB + fresh test / Fresh test set only | **Full 600 MB + fresh test** |
+| Do you also want a size-only track (context mixing, lpaq-class) that ignores speed? It would be about 20% smaller than ultra on enwik8, but compresses and decompresses at about 1 MB/s, about 70x too slow to decode under the project's rule, so it would get its own scoreboard. | No, keep the rule (Recommended) / Yes, as a separate track / Later, after round 6 | **No, keep the rule (Recommended)** |
+| Which speed rule should apply to data outside Silesia? (Today the gates are on Silesia only: ultra must compress >= 2.60 and decompress >= 70.2 MB/s there. paca -10 compresses much faster than ultra on text, CSV and tensors, so per-domain gates against paca would block most jobs.) | Silesia gates + no regressions (Recommended) / Per-domain gates vs paca -10 | **Silesia gates + no regressions (Recommended)** |
+| Round 6's speed rule says no domain may get slower than today's ultra. But two approved jobs deliberately trade decode speed for size on text: U6-2 moves more text blocks to BWT, and U6-3 adds a stronger BWT coder. On the 50 MB Wikipedia slice, for example, decode would drop from about 163 MB/s to about 70 MB/s, which is still faster than paca -10's 68. How should the per-domain speed check work? | Allow slower down to paca (Recommended) / Never slower than today / Silesia gates only | **Allow slower down to paca (Recommended)** |
+
+**Me (after round 6a, forwarding a note from a side agent with my replies written into it, then my own words):**
+> Here is a note offered by a side agent:
+>
+> > Heads up · Ultra's 1.15% smaller result on the standard test files comes almost entirely from one file, and 7 of the 11 new data categories didn't change.
+> >
+> > **Round 6a's gain is narrow, not broad**
+> > - **Silesia** (the standard test set): ultra dropped 500,111 bytes, and **492,564 of those (98%) came from one file, sao**, a star catalogue. The new record coder now handles that kind of fixed-size record data.
+> > - **The new data sample**: only 4 of 11 categories got smaller: executables (-7%), records (-12%), DNA (-8%) and small files (-2%).
+> > - **Unchanged**: text, source code, tables, JSON/XML, AI model weights and images.- why?
+> > - The two jobs aimed at text and CSV tables never ran. CSV tables are where paca still beats ultra by up to 61%.- why did it not run?
+> > - **Before you call ultra "better across the board"** in a README or a report, wait until those jobs run.
+>
+> I thought that a new 4th codec would be built
+
+The two jobs had not run because their agents saw only my latest message, a status question, and would not start without an approval. Since then every brief opens with the request and approval it serves.
+
+### Round 7: a fourth codec, built for speed
+
+| Question (agent) | Options offered | My answer |
+|---|---|---|
+| Should round 6 build a new 4th codec next to fast, max and ultra? The candidate is a context-mixing codec: about 15 to 25% smaller than ultra (estimate from published lpaq-class results, not yet measured here), but about 1 MB/s to compress and decompress, so it cannot beat paca -10's speeds (2.6 / 70 MB/s). | CM codec, own target (Recommended) / CM codec, size only / No 4th codec | **"my main focus is having high compress and decompress speeds"** (my own answer) |
+| What should the speed-focused 4th codec aim for? Today all three hillzip codecs compress at about 3.5 MB/s (fast decodes at 713 MB/s at 48.8 MB on Silesia; ultra decodes at 87 MB/s at 42.8 MB). Mainstream fast codecs compress 100+ MB/s. | Measure first, then pick / zstd/lz4 class / ultra size, fast compress / Faster existing codecs | **Measure first, then pick** |
+
+The agent measured 36 codec levels on Silesia (lz4, zstd, gzip, brotli, xz, paca and hz), then asked:
+
+| Question (agent) | Options offered | My answer |
+|---|---|---|
+| Which competitor should the new speed-focused 4th codec beat on size AND both speeds (Silesia, single-thread, gates re-measured on all 3 VMs plus 3% margin)? Measured on one VM: zstd -3 is 66.5 MB at 248 MB/s compress / 724 MB/s decompress; zstd -9 is 59.2 MB at 60 / 729; paca -6 is 55.4 MB at 23.5 / 682; paca -1 is 93.0 MB at 439 / 1,138. | zstd -3 (Recommended) / zstd -9 / paca -6 / paca -1 | **zstd -3 (Recommended)** |
+
+Round 6a had also left three regressions on data its sample missed. The agent traced each to its job and fixed all three, then asked:
+
+| Question (agent) | Options offered | My answer |
+|---|---|---|
+| The perl-tar fix for ultra restores a -9.8% size regression on one TRAIN source tarball, but makes ultra's Silesia compression 17% slower (3.50 to 2.91 MB/s; gate 2.60). The other two fixes are free. What should be merged? | Free fixes now (Recommended) / All three now | **Free fixes now (Recommended)** |
+
+At the end of 7 Dec the agent's list of open items included this line (the agent's words):
+> turbo's margin is thin: 0.9% smaller on Silesia. Another turbo round could widen it, or aim at a faster target such as zstd -1.
+
+**Me (my reply, written on that line; it set round 8's direction):**
+> if u cant do much with compression ratio, focus on speed then
+
+### Round 9: pricing speed against size
+
+On 8 Dec, round 9's U9-2 made an MRI volume in the training set smaller but changed nothing on the scored data. The agent asked:
+
+| Question (agent) | Options offered | My answer |
+|---|---|---|
+| Round 9's U9-2 (ultra) was not merged because Silesia and the c6 sample come out byte-identical, so the rule sees no gain. It does make a training-set MRI volume 11% smaller at no decode cost, which may help on the sets we can't see. It also raises ultra's stream version to 9. Merge it? | Merge U9-2 (Recommended) / Leave it out | **Merge U9-2 (Recommended)** |
+
+**Me (8 Dec, forwarding a note from a side agent, then my own words):**
+> Here is a note offered by a side agent:
+>
+> > Heads up · Ultra's new text coder made Silesia only 0.3% smaller but slowed its decompression about 10%, with no gain on the 11-domain sample.
+> >
+> > **Ultra's round 9 gain cost 10% decode speed**
+> > - Round 9 merged U9-1, the stronger text coder, into ultra.
+> > - **Gain:** Silesia shrank by 133,870 bytes (0.3%). All of it came from two files, dickens and webster.
+> > - **Cost:** ultra's Silesia decompress speed fell from about 82 to 73.9 MB/s. The gate (paca -10's speed) is 70.2, so only about 5% headroom is left.
+> > - **The 11-domain sample score didn't move.** The coder was too slow for the per-domain speed floors, so it was never used there. That sample is the check that gains carry over to data the project wasn't tuned on.
+> > - **Consider whether this trade is worth keeping** before the README refresh. Any future ultra idea that costs decode time is now blocked.
+>
+> NAHH, 0.3 pecent compression for 10% speed, nope, cant do that, compression ratio doesnt seem to be that important of an incentive at that cost
+
+U9-1 was reverted. U9-2 stayed, because it cost no speed.
+
+### Round 10 and the final run
+
+The next morning the agent turned that answer into a rule:
+
+| Question (agent) | Options offered | My answer |
+|---|---|---|
+| For ultra and max, how much speed may a size gain cost? The rule would be: a change's speed loss (%) may be at most N times its size gain (%), checked on Silesia and the 11-domain sample, compress and decode both. For reference, U9-1 was 33x (0.3% for 10%). Max's mode-4 predictor is about 27x (Silesia 0.1% smaller, decode 2.6% slower). Turbo's round 8 rule was 8x. | 8x, same as turbo (Recommended) / 4x / 2x / No speed loss | **4x** |
+
+Round 10's ultra and max jobs aimed only at decoding speed, with byte-identical output, and turbo tried a new byte-lane format (plan: `prompts/workflows/round-10.args.json`). Then:
+
+| Question (agent) | Options offered | My answer |
+|---|---|---|
+| How should the final numbers be produced before the push? Round 10 itself ends about 16:45 to 17:00 either way. | B: re-time changed codecs (Recommended) / A: no new timing run / C: full final run | **C: full final run** |
+| Turbo's byte lanes (T10-1) hit every size goal but failed the speed floors you approved. Size: c6 model weights 9.6% smaller at both levels, objective 0.981 to 0.971 (level 0) and 0.968 to 0.945 (level 1), Silesia 0.33% and 1.82% smaller. Speed: compressing model weights ran at 0.88x of today against the 0.93x floor and decompressing at 0.96x against 0.97x. Lane-free domains compressed at 0.97x to 0.99x against 0.995x, maybe partly jitter. What should happen to it? | Leave it out (Recommended) / Merge anyway / Speed it up later | **Leave it out (Recommended)** |
+| On Dec 7 you reserved the frozen test set (274 MB, 13 domains, never seen by any agent) for 'the one final run', and the README says it's unscored. Score it in tonight's final run? Without it, the final run is about 2 h 45 min (push about 21:00). | Yes, 1 pass (Recommended) / Yes, 3 passes / No, keep it unscored | **Yes, 1 pass (Recommended)** |
+
+**Me (9 Dec, forwarding a note from a side agent, then my own words):**
+> Here is a note offered by a side agent:
+>
+> > Heads up · The final timing run being set up copies round 5's data sets, which leave out the secret test set you reserved for it.
+> >
+> > **Final run may skip your reserved test set**
+> > - In round 6 you had a fresh **test set** built: about 270 MB of files that no codec was ever tuned on, kept secret. You agreed it would be measured **only once, in the final run**.
+> > - It's the honest check that the gains hold on new data. The README currently lists "test set unscored" as a known limit.
+> > - The final-run command being prepared copies round 5's data sets (Silesia, the held-out and blind files, the paca files). The test set isn't one of them, and nobody has mentioned it this session.
+> > - Including it would push the run past the 2 h 45 min estimate.
+> > - **Tell the main agent whether to include it** before the run starts (after round 10 finishes).
+>
+> sure do that too, no time constraint
+
+The note was out of date: the test set was already in the run, with the one pass I had chosen above. The agent read my "no time constraint" as three passes for it, like every other set (commit 9a9b7d2).
 
 ## 4. Decision log
+
+Rows 1 to 65 cover rounds 1 to 4 and the paca checks; row 52, which logged the `/btw` side questions, is left out of this selection. From round 5 on, my decisions are the answers in section 3c.
 
 | # | Decision | Made by | Why |
 |---|---|---|---|
@@ -564,7 +507,6 @@ The main agent's checks: its re-score of main on hzb3 matched (48,760,783 B, 2.4
 | 49 | Build paca's newest commit (93e6b64, pushed on 2026-12-05) with only `-D_GNU_SOURCE` added, as for the old build | Agent | Without the flag, `-std=c11` on glibc hides `posix_memalign` and the build stops; anything more would be our patch, not paca |
 | 50 | In this pass, one compress run and three decompress runs per codec and file, against three and five in the main tables | Agent | To finish before 20:00. Sizes are exact; speeds are rougher |
 | 51 | Run paca's corpus builder one domain at a time, as `hzext` | Agent | Its binaries domain needs macOS libraries and failed on Linux, and its HTML domain found no manuals and wrote an empty file. The other five domains built |
-| 52 | Log all four `/btw` side questions, each where it was asked | Me ("all 3 btw questions"), agent (it found four) | The questions came from Claude Code's prompt history, since `/btw` keeps them out of the transcript |
 | 53 | Check paca v4 (d49c133) on the VMs: code review, build, benchmarks on seven data sets, the MinGW slices again, and a fuzz of the new decoders | Me ("paca seems to have an update, check that", then "Full check on VMs") | See sections 3 and 3b |
 | 54 | Build v4 with `make all CC=clang` and nothing else | Agent | paca's default `make` (gcc 13) fails on the Turbo assembly's Apple-only syntax; clang builds it with no warnings and was also the choice for the old builds (decision 26) |
 | 55 | Measure v4 at -1, -6, -8, -9 and -10 against max, fast, xz -9e and brotli -11, with the 7253b5b -9 build in the same Silesia run | Agent | -10 is v4's smallest level, -8 is the one paca pitches against zstd -19, -9 is the default, and -6 and -1 cover the fast end. The old -9 in the same run shows whether v4 changed -9's speed |
