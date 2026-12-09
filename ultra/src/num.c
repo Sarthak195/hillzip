@@ -332,23 +332,16 @@ static inline __attribute__((always_inline)) void img_loop(int dec, int mode, un
 #define IMG_NEON 1
 /* The same sample loop for modes 1 to 4 with the dot products, norms and weight updates in NEON vectors; it gives the same
  * numbers as img_loop (all of the predictor's sums are taken modulo 2^64 or are exact, so their order does not matter).
- * The taps are regrouped into lanes of four, by row: stage one over X, stage two over E, (dy, dx) per lane below; a lane
- * that is not among the mode's taps keeps a zero weight and a zero input (it is masked). The newest tap of each stage,
- * (0, -1), is scalar, and so is everything on the path from one decoded sample to the next prediction. A weight w (uint64)
- * times an input x is L * x + 2^32 * (H * x mod 2^32) modulo 2^64, with L and H its low and high halves. Stage one uses
- * sum wt * (X - ref) = sum wt * X - ref * sum wt, so that its products need no sign. */
-static const int8_t V1DY[16] = { 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 0, 0, 0, 0 };
-static const int8_t V1DX[16] = { -2, -1, 0, 1, 2, 3, 4, 5, -2, -1, 0, 1, -5, -4, -3, -2 };
-static const int8_t V2DY[16] = { 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 0, 0 };
-static const int8_t V2DX[16] = { -3, -2, -1, 0, 1, 2, 3, 4, -2, -1, 0, 1, 2, 0, -3, -2 };
-static uint32x4_t lane_mask(const int8_t *ly, const int8_t *lx, const int8_t *ty, const int8_t *tx, int n) {
-    uint32_t mk[4];
-    for (int k = 0; k < 4; k++) {
-        mk[k] = 0;
-        for (int j = 1; j < n; j++) if (ty[j] == ly[k] && tx[j] == lx[k]) mk[k] = ~0u;
-    }
-    return vld1q_u32(mk);
-}
+ * The taps other than the newest, (0, -1), are regrouped into vectors of four lanes. Lanes (dy, dx):
+ *   stage one, 14 taps: (1,-2..1) | (1,2..5) | (2,-2..1) | (0,-5..-2); 10 taps: (1,-2..1) | (2,-1..2) | (1,2) (0,-2) - -
+ *   stage two, 16 taps: (1,-3..0) | (1,1..4) | (2,-2..1) | (2,2) (3,0) (0,-3) (0,-2); 8 taps: (1,-2..1) | (1,2) (2,0) (0,-2) -
+ * A lane that is not among the mode's taps keeps a zero weight and a zero input (it is masked; live1 and live2 give the
+ * live lanes, bit k for lane k). The newest taps, and everything on the path from one decoded sample to the next
+ * prediction, are scalar. A weight w (uint64) times an input x is L * x + 2^32 * (H * x mod 2^32) modulo 2^64, with L and H
+ * its low and high halves. Stage one uses sum wt * (X - ref) = sum wt * X - ref * sum wt, so that its products need no sign. */
+static inline unsigned live1(int nt) { return nt == 14 ? 0xEF3Fu : 0x37Fu; }
+static inline unsigned live2(int n2) { return n2 == 16 ? 0xFF7Fu : 0x7Fu; }
+#define LMASK(b, k) ((uint32x4_t){ 0u - ((b) >> (4 * (k)) & 1u), 0u - ((b) >> (4 * (k) + 1) & 1u), 0u - ((b) >> (4 * (k) + 2) & 1u), 0u - ((b) >> (4 * (k) + 3) & 1u) })
 /* lo += L * x (64-bit lanes), hi += H * x (32-bit lanes), for the weights w01, w23 of four lanes and unsigned inputs x */
 #define VDOT(w01, w23, x) do { \
         uint32x4_t L_ = vuzp1q_u32(vreinterpretq_u32_u64(w01), vreinterpretq_u32_u64(w23)), H_ = vuzp2q_u32(vreinterpretq_u32_u64(w01), vreinterpretq_u32_u64(w23)); \
@@ -361,17 +354,17 @@ static uint32x4_t lane_mask(const int8_t *ly, const int8_t *lx, const int8_t *ty
         lo = vmlal_u32(lo, vget_low_u32(L_), vget_low_u32(x_)); lo2 = vmlal_high_u32(lo2, L_, x_); \
         hi = vsubq_u32(vmlaq_u32(hi, H_, x_), vandq_u32(L_, vreinterpretq_u32_s32(vshrq_n_s32(xs, 31)))); \
     } while (0)
-/* w += (pq * pu) >> 12 per lane, exactly (pq * pu fits 63 bits; pq fits 52) */
-static inline __attribute__((always_inline)) void vupd(uint64x2_t *wv, const int32x4_t *pu, int64_t pq) {
+/* w += (pq * pu) >> 12 per lane, exactly (pq * pu fits 63 bits; pq fits 52), for nv vectors of four lanes */
+static inline __attribute__((always_inline)) void vupd(uint64x2_t *wv, const int32x4_t *pu, int64_t pq, int nv) {
     if (pq == (int64_t)(int32_t)pq) {
         int32x4_t q = vdupq_n_s32((int32_t)pq);
-        for (int k = 0; k < 4; k++) {
+        for (int k = 0; k < nv; k++) {
             wv[2 * k] = vaddq_u64(wv[2 * k], vreinterpretq_u64_s64(vshrq_n_s64(vmull_s32(vget_low_s32(pu[k]), vget_low_s32(q)), 12)));
             wv[2 * k + 1] = vaddq_u64(wv[2 * k + 1], vreinterpretq_u64_s64(vshrq_n_s64(vmull_high_s32(pu[k], q), 12)));
         }
     } else {
         int32x4_t qh = vdupq_n_s32((int32_t)(pq >> 21)), ql = vdupq_n_s32((int32_t)(pq & 0x1FFFFF));
-        for (int k = 0; k < 4; k++) {
+        for (int k = 0; k < nv; k++) {
             int64x2_t a0 = vaddq_s64(vshlq_n_s64(vmull_s32(vget_low_s32(pu[k]), vget_low_s32(qh)), 21), vmull_s32(vget_low_s32(pu[k]), vget_low_s32(ql)));
             int64x2_t a1 = vaddq_s64(vshlq_n_s64(vmull_high_s32(pu[k], qh), 21), vmull_high_s32(pu[k], ql));
             wv[2 * k] = vaddq_u64(wv[2 * k], vreinterpretq_u64_s64(vshrq_n_s64(a0, 12)));
@@ -384,10 +377,10 @@ static inline __attribute__((always_inline)) void img_loop_v(int dec, int mode, 
     int t0 = ic->t0, t1 = ic->t1; const unsigned icm = ic->icm;
     size_t nb = ic->cbd ? ic->cbd[1] : (size_t)-1, ci = 0;
     if (ic->cbd) { maxv = ic->cmx[0]; t0 = ic->ct0[0]; t1 = ic->ct1[0]; }
-    const int nt = MODE_TAPS[mode], n2 = MODE_TAPS2[mode];
+    const int nt = MODE_TAPS[mode], n2 = MODE_TAPS2[mode], nv1 = nt == 14 ? 4 : 3, nv2 = n2 == 16 ? 4 : 2;
     const ptrdiff_t W = (ptrdiff_t)w;
-    uint32x4_t mk1[4], mk2[4];
-    for (int k = 0; k < 4; k++) { mk1[k] = lane_mask(V1DY + 4 * k, V1DX + 4 * k, TDY, TDX, nt); mk2[k] = lane_mask(V2DY + 4 * k, V2DX + 4 * k, RDY, RDX, n2); }
+    const unsigned lv1 = live1(nt), lv2 = live2(n2);
+    const uint32x4_t mk1[4] = { LMASK(lv1, 0), LMASK(lv1, 1), LMASK(lv1, 2), LMASK(lv1, 3) }, mk2[4] = { LMASK(lv2, 0), LMASK(lv2, 1), LMASK(lv2, 2), LMASK(lv2, 3) };
     uint64x2_t w1[8], w2[8];
     for (int k = 0; k < 8; k++) w1[k] = w2[k] = vdupq_n_u64(0);
     w1[1] = vsetq_lane_u64(1u << 23, w1[1], 0); /* tap (1, 0), lane 2 */
@@ -395,35 +388,46 @@ static inline __attribute__((always_inline)) void img_loop_v(int dec, int mode, 
     int32x4_t pu[4], pu2[4]; int32_t pu0 = 0, pu20 = 0; int64_t pq = 0, pq2 = 0;
     for (int k = 0; k < 4; k++) pu[k] = pu2[k] = vdupq_n_s32(0);
     uint64_t wacc = 0; unsigned wnb = 0; size_t wpos = 0;
-    /* carried in registers: X[i - 1], X[i - 5 .. i - 2], R[i - 1], R[i - 2], E[i - 1 .. i - 3] */
-    unsigned xa = X[-1], r_1 = R[-1], r_2 = R[-2];
+    /* carried in registers: X[i - 1], X[i - 2], X[i - 5 .. i - 2], R[i - 1], R[i - 2], E[i - 1 .. i - 3] */
+    unsigned xa = X[-1], xb = X[-2], r_1 = R[-1], r_2 = R[-2];
     uint32x4_t xd = vmovl_u16(vld1_u16(X - 5));
     int32_t e_1 = E[-1], e_2 = E[-2], e_3 = E[-3];
     for (size_t i = 0; i < m; i++) {
         if (i == nb) {
             ci++; nb = ic->cbd[ci + 1]; maxv = ic->cmx[ci]; t0 = ic->ct0[ci]; t1 = ic->ct1[ci]; chunk_switch(X, i, w, ic, ci);
-            xa = X[i - 1]; xd = vmovl_u16(vld1_u16(X + i - 5));
+            xa = X[i - 1]; xb = X[i - 2]; xd = vmovl_u16(vld1_u16(X + i - 5));
         }
         unsigned a = xa, b = X[i - W];
         int p, ref = (int)((a + b) >> 1);
-        uint16x8_t xr1 = vld1q_u16(X + i - W - 2);
-        uint32x4_t xv[4] = { vmovl_u16(vget_low_u16(xr1)), vmovl_high_u16(xr1), vmovl_u16(vld1_u16(X + i - 2 * W - 2)), xd };
-        uint64x2_t lo = vdupq_n_u64(0), lo2 = vdupq_n_u64(0); uint32x4_t hi = vdupq_n_u32(0);
-        VDOT(w1[0], w1[1], xv[0]); VDOT(w1[2], w1[3], xv[1]); VDOT(w1[4], w1[5], xv[2]); VDOT(w1[6], w1[7], xv[3]);
-        uint64x2_t ws = vaddq_u64(vaddq_u64(vaddq_u64(w1[0], w1[1]), vaddq_u64(w1[2], w1[3])), vaddq_u64(vaddq_u64(w1[4], w1[5]), vaddq_u64(w1[6], w1[7])));
+        uint32x4_t xv[4];
+        if (nt == 14) {
+            uint16x8_t xr1 = vld1q_u16(X + i - W - 2);
+            xv[0] = vmovl_u16(vget_low_u16(xr1)); xv[1] = vmovl_high_u16(xr1); xv[2] = vmovl_u16(vld1_u16(X + i - 2 * W - 2)); xv[3] = xd;
+        } else {
+            xv[0] = vmovl_u16(vld1_u16(X + i - W - 2)); xv[1] = vmovl_u16(vld1_u16(X + i - 2 * W - 1));
+            xv[2] = vsetq_lane_u32(X[i - W + 2], vdupq_n_u32(xb), 0);
+        }
+        uint64x2_t lo = vdupq_n_u64(0), lo2 = vdupq_n_u64(0), ws = vaddq_u64(w1[0], w1[1]); uint32x4_t hi = vdupq_n_u32(0);
+        for (int k = 0; k < nv1; k++) VDOT(w1[2 * k], w1[2 * k + 1], xv[k]);
+        for (int k = 2; k < 2 * nv1; k += 2) ws = vaddq_u64(ws, vaddq_u64(w1[k], w1[k + 1]));
         uint64_t S = vaddvq_u64(vaddq_u64(lo, lo2)) + ((uint64_t)vaddvq_u32(hi) << 32), Wsum = w10 + vaddvq_u64(ws);
         uint64_t acc = S + w10 * a - (uint64_t)ref * Wsum;
         int64_t pr = (int64_t)acc >> 24, c2 = 0;
         int32x4_t ev[4];
         if (n2) {
-            ev[0] = vandq_s32(vld1q_s32(E + i - W - 3), vreinterpretq_s32_u32(mk2[0]));
-            ev[1] = vandq_s32(vld1q_s32(E + i - W + 1), vreinterpretq_s32_u32(mk2[1]));
-            ev[2] = vandq_s32(vld1q_s32(E + i - 2 * W - 2), vreinterpretq_s32_u32(mk2[2]));
-            int32x4_t t = vdupq_n_s32(E[i - 2 * W + 2]);
-            t = vsetq_lane_s32(E[i - 3 * W], t, 1); t = vsetq_lane_s32(e_3, t, 2); t = vsetq_lane_s32(e_2, t, 3);
-            ev[3] = vandq_s32(t, vreinterpretq_s32_u32(mk2[3]));
+            if (n2 == 16) {
+                ev[0] = vld1q_s32(E + i - W - 3);
+                ev[1] = vandq_s32(vld1q_s32(E + i - W + 1), vreinterpretq_s32_u32(mk2[1]));
+                ev[2] = vld1q_s32(E + i - 2 * W - 2);
+                int32x4_t t = vdupq_n_s32(E[i - 2 * W + 2]);
+                t = vsetq_lane_s32(E[i - 3 * W], t, 1); t = vsetq_lane_s32(e_3, t, 2); ev[3] = vsetq_lane_s32(e_2, t, 3);
+            } else {
+                ev[0] = vld1q_s32(E + i - W - 2);
+                int32x4_t t = vdupq_n_s32(0);
+                t = vsetq_lane_s32(E[i - W + 2], t, 0); t = vsetq_lane_s32(E[i - 2 * W], t, 1); ev[1] = vsetq_lane_s32(e_2, t, 2);
+            }
             lo = vdupq_n_u64(0); lo2 = vdupq_n_u64(0); hi = vdupq_n_u32(0);
-            VDOTS(w2[0], w2[1], ev[0]); VDOTS(w2[2], w2[3], ev[1]); VDOTS(w2[4], w2[5], ev[2]); VDOTS(w2[6], w2[7], ev[3]);
+            for (int k = 0; k < nv2; k++) VDOTS(w2[2 * k], w2[2 * k + 1], ev[k]);
             uint64_t a2 = vaddvq_u64(vaddq_u64(lo, lo2)) + ((uint64_t)vaddvq_u32(hi) << 32);
             c2 = (int64_t)(a2 + w20 * (uint64_t)(int64_t)e_1);
         }
@@ -454,23 +458,23 @@ static inline __attribute__((always_inline)) void img_loop_v(int dec, int mode, 
         }
         unsigned ra = (unsigned)(r < 0 ? -r : r);
         R[i] = (uint16_t)ra; r_2 = r_1; r_1 = ra;
-        xd = vextq_u32(xd, vdupq_n_u32(a), 1); xa = v; /* X[i - 1] joins the lanes of row 0 */
+        xd = vextq_u32(xd, vdupq_n_u32(a), 1); xb = a; xa = v; /* X[i - 1] joins the lanes of row 0 */
         /* the weights learn with a delay of one sample (see img_loop) */
-        vupd(w1, pu, pq); w10 += (uint64_t)((pq * pu0) >> 12);
+        vupd(w1, pu, pq, nv1); w10 += (uint64_t)((pq * pu0) >> 12);
         int64_t e2 = (int64_t)v - ref - pr;
         e2 = e2 < -(1 << 16) ? -(1 << 16) : e2 > (1 << 16) ? (1 << 16) : e2;
         int32x4_t rq = vdupq_n_s32(ref);
-        for (int k = 0; k < 4; k++) pu[k] = vandq_s32(vsubq_s32(vreinterpretq_s32_u32(xv[k]), rq), vreinterpretq_s32_u32(mk1[k]));
+        for (int k = 0; k < nv1; k++) pu[k] = vandq_s32(vsubq_s32(vreinterpretq_s32_u32(xv[k]), rq), vreinterpretq_s32_u32(mk1[k]));
         pu0 = (int32_t)a - ref;
         pq = 0;
         if (e2) {
             uint64x2_t sq = vdupq_n_u64(0);
-            for (int k = 0; k < 4; k++) { uint32x4_t uu = vreinterpretq_u32_s32(pu[k]); sq = vpadalq_u32(sq, vmulq_u32(uu, uu)); }
+            for (int k = 0; k < nv1; k++) { uint32x4_t uu = vreinterpretq_u32_s32(pu[k]); sq = vpadalq_u32(sq, vmulq_u32(uu, uu)); }
             int64_t nn = 16 + (int64_t)pu0 * pu0 + (int64_t)vaddvq_u64(sq);
             pq = (e2 * NLMS_K * 4096) / nn; /* Q12 */
         }
         if (n2) {
-            vupd(w2, pu2, pq2); w20 += (uint64_t)((pq2 * pu20) >> 12);
+            vupd(w2, pu2, pq2, nv2); w20 += (uint64_t)((pq2 * pu20) >> 12);
             int64_t e1 = (int64_t)((uint64_t)(((int64_t)v - ref) * 16777216) - acc) >> 16; /* Q8 */
             e1 = e1 < -(1 << 22) ? -(1 << 22) : e1 > (1 << 22) ? (1 << 22) : e1;
             E[i] = (int32_t)e1;
@@ -478,10 +482,10 @@ static inline __attribute__((always_inline)) void img_loop_v(int dec, int mode, 
             e2s = e2s < -(1 << 24) ? -(1 << 24) : e2s > (1 << 24) ? (1 << 24) : e2s;
             int64x2_t sq = vmull_s32(vget_low_s32(ev[0]), vget_low_s32(ev[0]));
             sq = vmlal_high_s32(sq, ev[0], ev[0]);
-            for (int k = 1; k < 4; k++) { sq = vmlal_s32(sq, vget_low_s32(ev[k]), vget_low_s32(ev[k])); sq = vmlal_high_s32(sq, ev[k], ev[k]); }
+            for (int k = 1; k < nv2; k++) { sq = vmlal_s32(sq, vget_low_s32(ev[k]), vget_low_s32(ev[k])); sq = vmlal_high_s32(sq, ev[k], ev[k]); }
             int64_t nn2 = 65536 + (int64_t)e_1 * e_1 + vaddvq_s64(sq);
             pq2 = (e2s * NLMS_K2 * 4096) / nn2;
-            for (int k = 0; k < 4; k++) pu2[k] = ev[k];
+            for (int k = 0; k < nv2; k++) pu2[k] = ev[k];
             pu20 = e_1;
             e_3 = e_2; e_2 = e_1; e_1 = (int32_t)e1;
         }
@@ -490,6 +494,7 @@ static inline __attribute__((always_inline)) void img_loop_v(int dec, int mode, 
 }
 #undef VDOT
 #undef VDOTS
+#undef LMASK
 #endif
 
 /* The samples x (padded with zeros on both sides), and for a run the scratch arrays r (residual magnitudes), e (second-stage
