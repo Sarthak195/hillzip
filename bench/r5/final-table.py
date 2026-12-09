@@ -30,7 +30,9 @@ SETS = [  # set, label
     ('blind', 'Blind set (3 slices of 50 MB)'),
     ('newslices', 'New slices (2 of 50 MB)'),
     ('mingw100', 'MinGW slice at 100 MB'),
-]
+] + [(f'test6__{d}', f'Test set: {d}') for d in  # the frozen test set (round 10's final run, tag test10): one set per domain
+     ('exe', 'genomic', 'images', 'incompressible', 'records', 'small', 'source', 'structured', 'tabular', 'tensors',
+      'tensors-q', 'text', 'unseen')]
 NAMES = {'hz-ultra': 'hz ultra', 'hz-max': 'hz max', 'hz-fast': 'hz fast', 'hz-turbo': 'hz turbo', 'pv4-10': 'paca -10',
          'pv4-9': 'paca -9', 'pv4-8': 'paca -8', 'xz-9e': 'xz -9e', 'brotli-11': 'brotli -11', 'zstd-19': 'zstd -19',
          'zstd-3': 'zstd -3', 'hz-turbo@1': 'hz turbo -1', 'zstd-1': 'zstd -1'}
