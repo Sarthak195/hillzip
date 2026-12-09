@@ -246,15 +246,88 @@ HZ_AI void bw_code(rc_enc *e, rc_dec *d, const int dec, bw_model *m, const uint8
 }
 
 static void bw_code_enc(rc_enc *e, bw_model *m, const uint8_t *L, size_t n) { bw_code(e, NULL, 0, m, L, n, NULL, 0, NULL, NULL, 0, NULL); }
-static void bw_code_dec32(rc_dec *d, bw_model *m, size_t n, void *tab, uint32_t *next, const uint32_t *end, uint32_t primary, int *bad) {
-    bw_code(NULL, d, 1, m, NULL, n, tab, 0, next, end, primary, bad);
-}
-static void bw_code_dec64(rc_dec *d, bw_model *m, size_t n, void *tab, uint32_t *next, const uint32_t *end, uint32_t primary, int *bad) {
-    bw_code(NULL, d, 1, m, NULL, n, tab, 1, next, end, primary, bad);
+
+/* Decoder loop: the same model and the same bits as bw_code with dec = 1, but with the coder state in locals
+ * (written back once) and the stream read from a copy that is padded with 64 zero bytes, so the end of the
+ * stream is tested once per symbol instead of once per renormalisation byte. One symbol takes at most 9 bit
+ * decodes of at most 2 bytes each, so a read never gets more than 18 bytes past the stream's end, and a symbol
+ * that did start past the end ends the block with err set (as the byte-wise check did). */
+typedef struct { uint32_t next, end; } bw_bk;
+#define BW_NORM(rng, cd, ip) do { if ((rng) < RC_TOP) { (rng) <<= 8; (cd) = ((cd) << 8) | *(ip)++; \
+    if ((rng) < RC_TOP) { (rng) <<= 8; (cd) = ((cd) << 8) | *(ip)++; } } } while (0)
+#define BW_PUT(TYPE) do { bw_bk *bk = &bks[c]; uint32_t w = bk->next; \
+    if (w < bk->end) { TYPE *tp = (TYPE *)tab; tp[w] = (TYPE)((((uint64_t)i + (i >= primary)) << 8) | c); bk->next = w + 1; } \
+    else *bad = 1; } while (0)
+HZ_AI void bw_dec(rc_dec *d, bw_model *m, size_t n, void *tab, const int wide, bw_bk *bks, uint32_t primary, int *bad) {
+    uint32_t range = d->range, code = d->code;
+    const uint8_t *ip = d->p, *lim = d->end;
+    unsigned prev = 0, q = 0, hist = 0;
+    uint32_t rl = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned c;
+        if (__builtin_expect(ip > lim, 0)) { d->err = 1; break; }
+        if (i > 0) {
+            unsigned rb = rl_bucket(rl);
+            uint16_t *pa = &m->runa[prev * 16 + rb], *pb = &m->runb[rb * 256 + (hist & 255)];
+            uint32_t bound = (range >> 16) * (((uint32_t)*pa + *pb) >> 1);
+            unsigned f;
+            if (code < bound) { range = bound; f = 0; upd(pa, 0, BW_RA); upd(pb, 0, BW_RB); }
+            else { code -= bound; range -= bound; f = 1; upd(pa, 1, BW_RA); upd(pb, 1, BW_RB); }
+            BW_NORM(range, code, ip);
+            hist = (hist << 1) | f;
+            if (f) { rl++; c = prev; goto put; }
+        }
+        {
+            uint16_t *ta = m->syma[prev], *tbb = m->symb[q];
+            unsigned t = 1;
+#pragma GCC unroll 8
+            for (int k = 0; k < 8; k++) {
+                uint16_t *pa = &ta[t], *pb = &tbb[t];
+                uint32_t bound = (range >> 16) * (((uint32_t)*pa + *pb) >> 1);
+                if (code < bound) { range = bound; upd(pa, 0, BW_SA); upd(pb, 0, BW_SB); t <<= 1; }
+                else { code -= bound; range -= bound; upd(pa, 1, BW_SA); upd(pb, 1, BW_SB); t = (t << 1) | 1; }
+                BW_NORM(range, code, ip);
+            }
+            c = t & 255;
+        }
+        q = prev; prev = c; rl = 1;
+    put:
+        if (wide) BW_PUT(uint64_t); else BW_PUT(uint32_t);
+    }
+    if (ip > lim) d->err = 1;
+    d->range = range; d->code = code; d->p = ip;
 }
 
-/* Walk k chains through tab (entries: next row << 8 | symbol of this row), writing out[0..n). */
-#define WALK(TYPE)                                                                       do {                                                                                     const TYPE *tb_ = (const TYPE *)tab;                                                 size_t pos[BWT_CHAINS], r[BWT_CHAINS], len[BWT_CHAINS], mn = n;                      for (unsigned j = 0; j < k; j++) {                                                       pos[j] = j * n / k; len[j] = (j + 1) * n / k - pos[j]; r[j] = row[j];                if (len[j] < mn) mn = len[j];                                                    }                                                                                    for (size_t s = 0; s < mn; s++)                                                          for (unsigned j = 0; j < k; j++) {                                                       TYPE v = tb_[r[j]];                                                                  out[pos[j]++] = (uint8_t)v; r[j] = (size_t)(v >> 8);                             }                                                                                for (unsigned j = 0; j < k; j++)                                                         for (size_t s = mn; s < len[j]; s++) {                                                   TYPE v = tb_[r[j]];                                                                  out[pos[j]++] = (uint8_t)v; r[j] = (size_t)(v >> 8);                             }                                                                            } while (0)
+/* Walk k chains through tab (entries: next row << 8 | symbol of this row), writing out[0..n). Chain j writes
+ * out[j * n / k ...) and starts at row[j]; the load of a chain's next entry is prefetched as soon as its row is
+ * known, so the walk is not limited by what the core's window can reach over the k chains. */
+HZ_AI void bw_walk(const void *tab, const int wide, uint8_t *out, size_t n, unsigned k, const uint32_t *row) {
+#define TB(r) (wide ? (uint64_t)((const uint64_t *)tab)[r] : (uint64_t)((const uint32_t *)tab)[r])
+/* prefetch into L2 (locality 2): measured faster than L1 (3) or L3 (1) hints on the bench core */
+#define PF(r) do { if (wide) __builtin_prefetch((const uint64_t *)tab + (r), 0, 2); else __builtin_prefetch((const uint32_t *)tab + (r), 0, 2); } while (0)
+    struct { size_t r; uint8_t *o; } ch[BWT_CHAINS];
+    size_t len[BWT_CHAINS], mn = n;
+    for (unsigned j = 0; j < k; j++) {
+        size_t b0 = j * n / k;
+        len[j] = (j + 1) * n / k - b0; ch[j].r = row[j]; ch[j].o = out + b0;
+        if (len[j] < mn) mn = len[j];
+    }
+    for (size_t s = 0; s < mn; s++)
+        for (unsigned j = 0; j < k; j++) {
+            uint64_t v = TB(ch[j].r);
+            ch[j].o[s] = (uint8_t)v;
+            ch[j].r = (size_t)(v >> 8);
+            PF(ch[j].r);
+        }
+    for (unsigned j = 0; j < k; j++)
+        for (size_t s = mn; s < len[j]; s++) {
+            uint64_t v = TB(ch[j].r);
+            ch[j].o[s] = (uint8_t)v;
+            ch[j].r = (size_t)(v >> 8);
+        }
+#undef TB
+#undef PF
+}
 
 /* ---------------- block coder ---------------- */
 static void *big_alloc(size_t bytes) {
@@ -362,25 +435,32 @@ int bwt_decode_block(const uint8_t *in, size_t in_n, uint8_t *out, size_t n) {
     bw_model *m = (bw_model *)malloc(sizeof *m);
     int wide = n + 1 > ((size_t)1 << 24);
     void *tab = big_alloc((n + 1) * (wide ? 8 : 4));
+    size_t sn = (size_t)(iend - ip);
+    uint8_t *pad = (uint8_t *)malloc(sn + 64);
     int rc = -1, bad = 0;
-    if (!m || !tab) goto done;
+    if (!m || !tab || !pad) goto done;
+    memcpy(pad, ip, sn);
+    memset(pad + sn, 0, 64);
     rc_dec d;
-    if (rc_dec_init(&d, ip, (size_t)(iend - ip)) < 0) goto done;
+    if (rc_dec_init(&d, pad, sn) < 0) goto done;
     model_init(m);
     {
         uint32_t cn[256];
         for (int c = 0; c < 256; c++) cn[c] = S[c + 1] - S[c];
         model_init_tree(m, cn);
     }
+    bw_bk bks[256];
+    for (int c = 0; c < 256; c++) { bks[c].next = next[c]; bks[c].end = S[c + 1]; }
     /* row 0 (the sentinel's) loops on itself; a forged chain start can only make garbage, never stray */
-    if (wide) { ((uint64_t *)tab)[0] = 0; bw_code_dec64(&d, m, n, tab, next, S + 1, primary, &bad); }
-    else { ((uint32_t *)tab)[0] = 0; bw_code_dec32(&d, m, n, tab, next, S + 1, primary, &bad); }
+    if (wide) ((uint64_t *)tab)[0] = 0; else ((uint32_t *)tab)[0] = 0;
+    if (wide) bw_dec(&d, m, n, tab, 1, bks, primary, &bad);
+    else bw_dec(&d, m, n, tab, 0, bks, primary, &bad);
     /* n symbols went into buckets of total size n with none overfull: every row is written */
     if (d.err || bad) goto done;
-    if (wide) WALK(uint64_t);
-    else WALK(uint32_t);
+    if (wide) bw_walk(tab, 1, out, n, k, row);
+    else bw_walk(tab, 0, out, n, k, row);
     rc = 0;
 done:
-    free(m); free(tab);
+    free(m); free(tab); free(pad);
     return rc;
 }
