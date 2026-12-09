@@ -15,7 +15,8 @@ sleep 20
 # paca's Mac arena files (web.html and binary.macho rebuilt from Homebrew bottles); waits for final10 on each VM's lock
 bash bench/r5/stats-run.sh arena10 pacatrain=/srv/pc/train-mac pacaholdout=/srv/pc/holdout-mac
 sleep 20
-# the frozen TEST set (owner, 2026-12-09: "Yes, 1 pass"): scored once, one pass on each VM; one set per domain folder
+# the frozen TEST set, scored once in this run (owner, 2026-12-09: first "Yes, 1 pass", then "no time constraint", so
+# 3 passes like every other set); one set per domain folder
 T=""; for d in exe genomic images incompressible records small source structured tabular tensors tensors-q text unseen; do T="$T test6__$d=/srv/test6/$d"; done
-PASSES=1 bash bench/r5/stats-run.sh test10 $T
+bash bench/r5/stats-run.sh test10 $T
 TZ=IST-5:30 date +%H:%M
