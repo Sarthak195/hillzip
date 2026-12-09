@@ -147,28 +147,76 @@ static int plan_from_side(wplan *pl, const uint8_t *side, size_t side_n) {
 
 size_t wrt_side_tlen(const uint8_t *side, size_t side_n) { return side_n < W_HDR + 1 ? 0 : rd32(side + 1); }
 
+typedef struct { uint32_t off; uint16_t def; uint8_t len; } wdent; /* def: follower index (0..255), or 256 for none (no elide) */
+
 int wrt_decode(const uint8_t *t, size_t tn, const uint8_t *side, size_t side_n, uint8_t *out, size_t on) {
     wplan pl;
     if (plan_from_side(&pl, side, side_n) < 0 || rd32(side + 1) != tn) return -1;
     size_t dl = rd32(side + 5), nw = rd32(side + 9);
     if (dl > tn || nw > dl) return -1;
-    uint32_t *wo = (uint32_t *)malloc((nw ? nw : 1) * sizeof *wo);
-    uint8_t *wl = (uint8_t *)malloc(nw ? nw : 1), *wd = (uint8_t *)malloc(nw ? nw : 1);
-    if (!wo || !wl || !wd) { free(wo); free(wl); free(wd); return -1; }
+    wdent *we = (wdent *)malloc((nw ? nw : 1) * sizeof *we);
+    if (!we) return -1;
     int rc = -1;
     size_t p = 0;
     for (size_t k = 0; k < nw; k++) {
         size_t s = p;
         while (p < dl && is_let(t[p])) p++;
         if (p >= dl || p - s > 255) goto done;
-        wo[k] = (uint32_t)s; wl[k] = (uint8_t)(p - s);
-        wd[k] = t[p] == ' ' ? 0 : t[p]; /* the byte after the letters ends the entry and gives the default follower */
+        we[k].off = (uint32_t)s; we[k].len = (uint8_t)(p - s);
+        we[k].def = pl.elide ? (t[p] == ' ' ? 0 : t[p]) : 256; /* the byte after the letters ends the entry and gives the default follower */
         p++;
     }
     if (p != dl) goto done;
     {
         size_t i = dl, o = 0;
         unsigned flag = 0;
+        /* fast loop: while 16 input bytes and 48 output bytes are left, a word is copied as a fixed 32 byte block (the bytes
+         * past its end are overwritten by what follows) and its follower as a 4 byte block; the dictionary words are in
+         * bounds because 32 bytes follow the dictionary. A word longer than 32 bytes and the end of either buffer go to the
+         * careful loop below. */
+        if (tn - dl >= 32) {
+            uint32_t rbase[256]; uint32_t fs32[257]; uint16_t ov[256]; uint8_t flen[257];
+            for (unsigned b = 0; b < 256; b++) {
+                unsigned c = pl.cls[b], x = pl.idx[b];
+                rbase[b] = c == C_T1 ? x : c == C_T2 ? pl.k1 + (x << 8) : c == C_T3 ? pl.k1 + (pl.k2 << 8) + (x << 16) : 0;
+                ov[b] = !pl.elide ? 0 : c == C_NOSP ? 257 : c == C_FOL ? (uint16_t)(x + 1) : 0;
+            }
+            for (unsigned f = 0; f < 257; f++) {
+                if (f < pl.nfs) { uint8_t q[4] = { 0, 0, 0, 0 }; memcpy(q, pl.fstr[f], pl.fl[f]); memcpy(&fs32[f], q, 4); flen[f] = (uint8_t)pl.fl[f]; }
+                else { fs32[f] = 0; flen[f] = f == 256 ? 0 : 255; }
+            }
+            const uint8_t *cls = pl.cls;
+            for (;;) {
+                if (tn - i < 16 || on - o < 48) break;
+                size_t i0 = i;
+                unsigned b = t[i++], c = cls[b];
+                if (c == C_LIT) { out[o++] = (uint8_t)b; continue; }
+                unsigned fl = 0;
+                if (c < C_T1) {
+                    if (c != C_CAP && c != C_UP) goto done; /* a lone NOSP or FOL marker */
+                    fl = c; b = t[i++]; c = cls[b];
+                    if (c < C_T1 || c > C_T3) goto done; /* a flag must precede a word code */
+                } else if (c > C_T3) goto done;
+                unsigned nb = c - C_T1;
+                size_t rank = rbase[b] + (((unsigned)t[i] << 8 | t[i + 1]) >> (8 * (2 - nb)));
+                i += nb;
+                if (rank >= nw) goto done;
+                const wdent *e = &we[rank];
+                size_t l = e->len;
+                if (l > 32) { i = i0; break; }
+                const uint8_t *w = t + e->off;
+                memcpy(out + o, w, 16); memcpy(out + o + 16, w + 16, 16);
+                if (fl) {
+                    if (fl == C_UP) { for (size_t j = 0; j < l; j++) out[o + j] = (uint8_t)(is_lo(w[j]) ? w[j] - 32 : w[j]); }
+                    else out[o] = (uint8_t)(is_lo(w[0]) ? w[0] - 32 : w[0]);
+                }
+                o += l;
+                unsigned f = e->def, v = ov[t[i]];
+                if (v) { i++; f = v - 1; }
+                if (flen[f] > 3) goto done;
+                memcpy(out + o, &fs32[f], 4); o += flen[f];
+            }
+        }
         while (i < tn) {
             unsigned b = t[i++], c = pl.cls[b];
             if (c == C_LIT) {
@@ -193,9 +241,9 @@ int wrt_decode(const uint8_t *t, size_t tn, const uint8_t *side, size_t side_n, 
                 i += 2;
             }
             if (rank >= nw) goto done;
-            size_t l = wl[rank];
+            size_t l = we[rank].len;
             if (on - o < l) goto done;
-            const uint8_t *w = t + wo[rank];
+            const uint8_t *w = t + we[rank].off;
             if (flag == C_UP) {
                 for (size_t j = 0; j < l; j++) out[o + j] = (uint8_t)(is_lo(w[j]) ? w[j] - 32 : w[j]);
             } else {
@@ -204,7 +252,7 @@ int wrt_decode(const uint8_t *t, size_t tn, const uint8_t *side, size_t side_n, 
             }
             o += l; flag = 0;
             if (pl.elide) {
-                int f = wd[rank];
+                int f = we[rank].def;
                 if (i < tn) {
                     unsigned nb = t[i], nc = pl.cls[nb];
                     if (nc == C_NOSP) { i++; f = -1; }
@@ -219,7 +267,7 @@ int wrt_decode(const uint8_t *t, size_t tn, const uint8_t *side, size_t side_n, 
         rc = (o == on && !flag) ? 0 : -1;
     }
 done:
-    free(wo); free(wl); free(wd);
+    free(we);
     return rc;
 }
 

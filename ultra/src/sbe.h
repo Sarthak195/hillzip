@@ -40,20 +40,30 @@ double sbe_cost_bits(const uint32_t *h, unsigned nsym, size_t n, double scale);
 typedef struct { uint16_t sym, f, bias, pad; } sbe_de;
 size_t sbe_mc_bound(size_t n, unsigned nsym, unsigned nctx);
 int sbe_mc_encode(const uint16_t *sym, const uint8_t *ctx, size_t n, unsigned nsym, unsigned nctx, uint8_t *out, size_t cap, size_t *outn);
-typedef struct { sbe_de *de; unsigned r; uint64_t x; const uint8_t *p, *end; int err; } sbe_mc;
+/* The decode table holds 4 byte entries (sym 6 bits | f 13 | bias 13) when nsym <= 64 (pk 1), else sbe_de entries (pk 0). */
+typedef struct { void *de; unsigned r, pk; uint64_t x; const uint8_t *p, *end; int err; } sbe_mc;
 /* Parses the tables and the initial state; returns 0 or -1 (malformed, out of memory). sbe_mc_close frees the tables. */
 int sbe_mc_open(sbe_mc *d, const uint8_t *in, size_t in_n, unsigned nsym, unsigned nctx);
 void sbe_mc_close(sbe_mc *d);
 /* After the last symbol: 0 when the stream was consumed exactly (and nothing was read past its end), else -1; *used = bytes used. */
 int sbe_mc_finish(const sbe_mc *d, const uint8_t *in, size_t *used);
 static inline unsigned sbe_mc_get(sbe_mc *d, unsigned ctx) {
-    sbe_de e = d->de[((size_t)ctx << d->r) + (d->x & ((1u << d->r) - 1))];
-    d->x = (uint64_t)e.f * (d->x >> d->r) + e.bias;
+    size_t ix = ((size_t)ctx << d->r) + (d->x & ((1u << d->r) - 1));
+    unsigned sym;
+    if (d->pk) {
+        uint32_t e = ((const uint32_t *)d->de)[ix];
+        d->x = (uint64_t)((e >> 13) & 0x1FFF) * (d->x >> d->r) + (e & 0x1FFF);
+        sym = e >> 26;
+    } else {
+        sbe_de e = ((const sbe_de *)d->de)[ix];
+        d->x = (uint64_t)e.f * (d->x >> d->r) + e.bias;
+        sym = e.sym;
+    }
     if (d->x < (1ull << 31)) {
         if (d->end - d->p < 4) { d->err = 1; d->x |= 1ull << 31; }
         else { d->x = d->x << 32 | (uint32_t)d->p[0] | (uint32_t)d->p[1] << 8 | (uint32_t)d->p[2] << 16 | (uint32_t)d->p[3] << 24; d->p += 4; }
     }
-    return e.sym;
+    return sym;
 }
 
 #endif
